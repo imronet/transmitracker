@@ -32,6 +32,7 @@ export interface EvaluationContext {
   calibrationStates: LegCalibrationStateRow[];
   holidayOverrides: HolidayOverrideRow[];
   activeChannels: NotificationChannelRow[];
+  skippedCommuteIds: string[];
 }
 
 export interface UpsertCommutePlanTodayInput {
@@ -58,6 +59,26 @@ export async function listHolidayOverrides(sql: DbSql): Promise<HolidayOverrideR
 }
 
 /**
+ * Lists commute IDs whose plan on `serviceDate` already has a `'skipped'`
+ * check-in in `public.trip_checkins`.
+ */
+export async function listSkippedCommuteIdsForDate(
+  sql: DbSql,
+  serviceDate: string
+): Promise<string[]> {
+  const rows = await sql<{ commute_id: string }[]>`
+    SELECT DISTINCT p.commute_id
+    FROM public.commute_plans_today AS p
+    INNER JOIN public.trip_checkins AS tc
+      ON tc.plan_id = p.id
+    WHERE p.service_date = ${serviceDate}::date
+      AND tc.event_key = 'skipped'
+    ORDER BY p.commute_id ASC
+  `;
+  return rows.map((row) => row.commute_id);
+}
+
+/**
  * Loads all relational state required for a deterministic schedule evaluation tick
  * for the resolved `dayGroup` using compact, targeted queries:
  * - enabled commutes with ordered `commute_legs` (`seq ASC`)
@@ -66,12 +87,14 @@ export async function listHolidayOverrides(sql: DbSql): Promise<HolidayOverrideR
  * - matching `leg_calibration_state` for those legs and `dayGroup`
  * - `holiday_overrides`
  * - active and verified `notification_channels`
+ * - commute IDs marked as `'skipped'` in `trip_checkins` for `serviceDate` (when provided)
  */
 export async function loadEvaluationContext(
   sql: DbSql,
-  dayGroup: DayGroup
+  dayGroup: DayGroup,
+  serviceDate?: string
 ): Promise<EvaluationContext> {
-  const [commuteRows, holidayOverrides, activeChannels] = await Promise.all([
+  const [commuteRows, holidayOverrides, activeChannels, skippedCommuteIds] = await Promise.all([
     sql<CommuteRow[]>`
       SELECT *
       FROM public.commutes
@@ -85,7 +108,10 @@ export async function loadEvaluationContext(
       WHERE active = true
         AND verified = true
       ORDER BY updated_at ASC, id ASC
-    `
+    `,
+    serviceDate !== undefined
+      ? listSkippedCommuteIdsForDate(sql, serviceDate)
+      : Promise.resolve([] as string[])
   ]);
 
   if (commuteRows.length === 0) {
@@ -96,7 +122,8 @@ export async function loadEvaluationContext(
       legProfiles: [],
       calibrationStates: [],
       holidayOverrides,
-      activeChannels
+      activeChannels,
+      skippedCommuteIds
     };
   }
 
@@ -206,7 +233,8 @@ export async function loadEvaluationContext(
     legProfiles,
     calibrationStates,
     holidayOverrides,
-    activeChannels
+    activeChannels,
+    skippedCommuteIds
   };
 }
 

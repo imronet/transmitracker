@@ -9,6 +9,22 @@ export interface UpsertWorkerHeartbeatInput {
 }
 
 /**
+ * Loads a worker heartbeat row by `workerName`, or `null` if none exists yet.
+ */
+export async function getWorkerHeartbeat(
+  sql: DbSql,
+  workerName: string
+): Promise<WorkerHeartbeatRow | null> {
+  const rows = await sql<WorkerHeartbeatRow[]>`
+    SELECT *
+    FROM public.worker_heartbeats
+    WHERE worker_name = ${workerName}
+    LIMIT 1
+  `;
+  return rows[0] ?? null;
+}
+
+/**
  * Inserts or updates a worker heartbeat record in `public.worker_heartbeats`.
  */
 export async function upsertWorkerHeartbeat(

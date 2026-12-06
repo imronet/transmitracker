@@ -6,15 +6,26 @@ import { fileURLToPath } from "node:url";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
 import {
   claimOutboxBatch,
+  completeTelegramPairing,
+  createTelegramPairingRequest,
   enqueueNotification,
+  findVerifiedTelegramChannelByChatId,
   getActiveGtfsSnapshot,
   getActiveTransitLegTargets,
   getNotificationChannelsByIds,
+  getPlanContextForCheckin,
+  getVerifiedTelegramChannelById,
+  getWorkerHeartbeat,
+  hashPairingCode,
   listHolidayOverrides,
+  listSkippedCommuteIdsForDate,
+  listTripCheckins,
   loadEvaluationContext,
   markOutboxDeadLetter,
   markOutboxFailed,
   markOutboxSent,
+  recordLegObservationAndRecalibrate,
+  recordTripCheckin,
   requeueStaleOutbox,
   rescheduleOutboxRetry,
   upsertCommutePlanToday,
@@ -22,6 +33,7 @@ import {
   upsertWorkerHeartbeat,
   type DbSql
 } from "./index.js";
+import { recomputeCalibrationFromHistory } from "@transmitracker/core";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(CURRENT_DIR, "../../../supabase/migrations");
@@ -87,10 +99,15 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0003_route_patterns.sql"),
     "utf8"
   );
+  const migration0004 = await readFile(
+    path.join(MIGRATIONS_DIR, "0004_trip_checkins.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
   await db.exec(migration0003);
+  await db.exec(migration0004);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -611,7 +628,7 @@ describe("US-002 SQL migrations on PGlite", () => {
     assert.equal(staleCount, 0);
   });
 
-  it("verifies 0003_route_patterns migration and RLS enforcement on all 14 public tables", async () => {
+  it("verifies 0003 and 0004 migrations and RLS enforcement on all 15 public tables", async () => {
     const tablesRes = await db.query<{ tablename: string; rowsecurity: boolean }>(
       `SELECT tablename, rowsecurity
        FROM pg_tables
@@ -633,10 +650,11 @@ describe("US-002 SQL migrations on PGlite", () => {
       "tracked_route_patterns",
       "tracked_routes",
       "tracked_stops",
+      "trip_checkins",
       "worker_heartbeats"
     ];
 
-    assert.equal(tablesRes.rows.length, 14);
+    assert.equal(tablesRes.rows.length, 15);
     assert.deepEqual(
       tablesRes.rows.map((r) => r.tablename),
       expectedTables
@@ -1132,5 +1150,314 @@ describe("US-002 SQL migrations on PGlite", () => {
     assert.equal(plan2.mode, "calibrated_schedule");
     assert.equal(new Date(plan2.computed_leave_at).getTime(), leave2.getTime());
     assert.deepEqual(plan2.breakdown_json, { totalBudgetedMin: 50 });
+  });
+
+  it("verifies US-008 migration 0004 RLS matrix, Telegram pairing lifecycle, idempotent check-ins, and calibration upsert on PGlite", async () => {
+    const createAdapter = (runner: { query: PGlite["query"] }): DbSql => {
+      const fn = async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+        const res = await runner.query(text, values);
+        return res.rows;
+      };
+      (fn as unknown as { begin?: unknown }).begin = async <T>(
+        cb: (txSql: DbSql) => Promise<T>
+      ): Promise<T> => db.transaction(async (tx) => cb(createAdapter(tx)));
+      return fn as unknown as DbSql;
+    };
+    const pgliteSql = createAdapter(db);
+
+    await db.query("DELETE FROM public.trip_checkins");
+    await db.query("DELETE FROM public.leg_observations");
+    await db.query("DELETE FROM public.leg_calibration_state");
+    await db.query("DELETE FROM public.notification_outbox");
+    await db.query("DELETE FROM public.notification_channels");
+
+    // Verify indexes on public.trip_checkins
+    const idxRes = await db.query<{ indexname: string }>(
+      `SELECT indexname
+       FROM pg_indexes
+       WHERE schemaname = 'public'
+         AND tablename = 'trip_checkins'
+       ORDER BY indexname ASC`
+    );
+    const indexNames = idxRes.rows.map((r) => r.indexname);
+    assert.ok(indexNames.includes("idx_trip_checkins_plan_recorded"));
+    assert.ok(indexNames.includes("idx_trip_checkins_leg"));
+
+    // 1. Pairing lifecycle: valid code, replay rejection, expired code, invalid code
+    const t0 = new Date("2026-07-14T12:00:00.000Z");
+    const req1 = await createTelegramPairingRequest(pgliteSql, 15, t0);
+    assert.equal(req1.pairingCode.length, 8);
+    assert.equal(req1.expiresAt.toISOString(), "2026-07-14T12:15:00.000Z");
+
+    // Verify only hash is stored, never plaintext pairing code
+    const storedBefore = await db.query<{
+      pairing_code_hash: string | null;
+      verified: boolean;
+      active: boolean;
+    }>(
+      `SELECT pairing_code_hash, verified, active
+       FROM public.notification_channels
+       WHERE id = $1::uuid`,
+      [req1.channelId]
+    );
+    assert.equal(storedBefore.rows[0]?.pairing_code_hash, hashPairingCode(req1.pairingCode));
+    assert.equal(storedBefore.rows[0]?.verified, false);
+    assert.equal(storedBefore.rows[0]?.active, true);
+
+    // Invalid code fails
+    const badPair = await completeTelegramPairing(
+      pgliteSql,
+      "WRONGCOD",
+      { chatId: "777001", username: "owner", firstName: "Ronet" },
+      new Date("2026-07-14T12:05:00.000Z")
+    );
+    assert.equal(badPair, null);
+
+    // Valid code (case-insensitive + trimmed) succeeds and clears pairing fields
+    const paired = await completeTelegramPairing(
+      pgliteSql,
+      `  ${req1.pairingCode.toLowerCase()}  `,
+      { chatId: "777001", username: "owner_handle", firstName: "Owner" },
+      new Date("2026-07-14T12:05:00.000Z")
+    );
+    assert.ok(paired);
+    assert.equal(paired.id, req1.channelId);
+    assert.equal(paired.verified, true);
+    assert.equal(paired.active, true);
+    assert.equal(paired.pairing_code_hash, null);
+    assert.equal(paired.pairing_expires_at, null);
+    assert.equal(paired.destination_json.chat_id, "777001");
+    assert.equal(paired.destination_json.username, "owner_handle");
+    assert.equal(paired.destination_json.first_name, "Owner");
+
+    // Replay with the same code is strictly rejected
+    const replay = await completeTelegramPairing(
+      pgliteSql,
+      req1.pairingCode,
+      { chatId: "999999", username: "attacker" },
+      new Date("2026-07-14T12:06:00.000Z")
+    );
+    assert.equal(replay, null);
+
+    // Expired pairing code is rejected
+    const reqExpired = await createTelegramPairingRequest(pgliteSql, 10, t0);
+    const expiredAttempt = await completeTelegramPairing(
+      pgliteSql,
+      reqExpired.pairingCode,
+      { chatId: "777002" },
+      new Date("2026-07-14T12:10:01.000Z")
+    );
+    assert.equal(expiredAttempt, null);
+
+    // 2. Chat ID and channel ID verification + revocation enforcement
+    const byChat = await findVerifiedTelegramChannelByChatId(pgliteSql, "777001");
+    assert.ok(byChat);
+    assert.equal(byChat.id, req1.channelId);
+    assert.equal(await findVerifiedTelegramChannelByChatId(pgliteSql, "888888"), null);
+
+    const byIdActive = await getVerifiedTelegramChannelById(pgliteSql, req1.channelId);
+    assert.ok(byIdActive);
+
+    // Revoke channel (active = false) -> both lookups must return null
+    await db.query(
+      `UPDATE public.notification_channels SET active = false WHERE id = $1::uuid`,
+      [req1.channelId]
+    );
+    assert.equal(await getVerifiedTelegramChannelById(pgliteSql, req1.channelId), null);
+    assert.equal(await findVerifiedTelegramChannelByChatId(pgliteSql, "777001"), null);
+
+    // Re-enable for remaining tests
+    await db.query(
+      `UPDATE public.notification_channels SET active = true WHERE id = $1::uuid`,
+      [req1.channelId]
+    );
+
+    // 3. Seed plan + check-ins + verify RLS matrix on trip_checkins
+    const existingCommutes = await db.query<{ id: string }>(
+      "SELECT id FROM public.commutes WHERE enabled = true ORDER BY created_at ASC LIMIT 1"
+    );
+    const commuteId = existingCommutes.rows[0]?.id;
+    assert.ok(commuteId);
+
+    const transitLegRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.commute_legs
+       WHERE commute_id = $1::uuid AND leg_type = 'transit'
+       ORDER BY seq ASC LIMIT 1`,
+      [commuteId]
+    );
+    const transitLegId = transitLegRes.rows[0]?.id;
+    assert.ok(transitLegId);
+
+    const plan = await upsertCommutePlanToday(pgliteSql, {
+      commuteId,
+      serviceDate: "2026-07-16",
+      computedLeaveAt: new Date("2026-07-16T12:15:00.000Z"),
+      mode: "theoretical_schedule",
+      breakdownJson: { serviceDay: { dayGroup: "weekday" } }
+    });
+
+    const firstDep = await recordTripCheckin(pgliteSql, {
+      planId: plan.id,
+      eventKey: "departed",
+      recordedAt: new Date("2026-07-16T12:16:00.000Z"),
+      telegramCallbackId: "cb-1"
+    });
+    assert.equal(firstDep.inserted, true);
+    assert.equal(firstDep.row.event_key, "departed");
+
+    // Duplicate event_key on same plan is idempotent
+    const dupDep = await recordTripCheckin(pgliteSql, {
+      planId: plan.id,
+      eventKey: "departed",
+      recordedAt: new Date("2026-07-16T12:17:00.000Z"),
+      telegramCallbackId: "cb-2"
+    });
+    assert.equal(dupDep.inserted, false);
+    assert.equal(dupDep.row.id, firstDep.row.id);
+    assert.equal(dupDep.row.telegram_callback_id, "cb-1");
+
+    // RLS matrix on public.trip_checkins: anon, intruder, inactive owner, active owner
+    await runAsRole(db, "anon", null, async (tx) => {
+      const read = await tx.query("SELECT * FROM public.trip_checkins");
+      assert.equal(read.rows.length, 0);
+      await expectTxError(
+        tx,
+        `INSERT INTO public.trip_checkins (plan_id, event_key) VALUES ('${plan.id}', 'anon_ev')`,
+        /row-level security/i
+      );
+    });
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+      async (tx) => {
+        const read = await tx.query("SELECT * FROM public.trip_checkins");
+        assert.equal(read.rows.length, 0);
+        await expectTxError(
+          tx,
+          `INSERT INTO public.trip_checkins (plan_id, event_key) VALUES ('${plan.id}', 'intruder_ev')`,
+          /row-level security/i
+        );
+      }
+    );
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INACTIVE_UID, email: INACTIVE_EMAIL },
+      async (tx) => {
+        const read = await tx.query("SELECT * FROM public.trip_checkins");
+        assert.equal(read.rows.length, 0);
+      }
+    );
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        const read = await tx.query("SELECT * FROM public.trip_checkins");
+        assert.equal(read.rows.length, 1);
+      }
+    );
+
+    // 4. listTripCheckins ordering + skipped commute lookup
+    await recordTripCheckin(pgliteSql, {
+      planId: plan.id,
+      eventKey: "skipped",
+      recordedAt: new Date("2026-07-16T12:18:00.000Z"),
+      telegramCallbackId: "cb-skip"
+    });
+    const allCheckins = await listTripCheckins(pgliteSql, plan.id);
+    assert.deepEqual(
+      allCheckins.map((c) => c.event_key),
+      ["departed", "skipped"]
+    );
+
+    const skippedIds = await listSkippedCommuteIdsForDate(pgliteSql, "2026-07-16");
+    assert.deepEqual(skippedIds, [commuteId]);
+
+    const evalCtxWithDate = await loadEvaluationContext(pgliteSql, "weekday", "2026-07-16");
+    assert.deepEqual(evalCtxWithDate.skippedCommuteIds, [commuteId]);
+
+    // 5. getPlanContextForCheckin
+    const planCtx = await getPlanContextForCheckin(pgliteSql, plan.id);
+    assert.ok(planCtx);
+    assert.equal(planCtx.commuteName, "Office Weekday");
+    assert.equal(planCtx.dayGroup, "weekday");
+    assert.deepEqual(
+      planCtx.legs.map((l) => l.seq),
+      [1, 2]
+    );
+    assert.equal(planCtx.routesById["CAT-R1"]?.short_name, "HK635");
+    assert.deepEqual(planCtx.routesById["CAT-R1"]?.rider_codes, ["HK635", "H635", "K635"]);
+    assert.equal(planCtx.legProfiles.length, 1);
+
+    // 6. getWorkerHeartbeat
+    const hbMissing = await getWorkerHeartbeat(pgliteSql, "telegram-poller");
+    assert.equal(hbMissing, null);
+    await upsertWorkerHeartbeat(pgliteSql, {
+      workerName: "telegram-poller",
+      metaJson: { last_update_id: 42 }
+    });
+    const hbLoaded = await getWorkerHeartbeat(pgliteSql, "telegram-poller");
+    assert.ok(hbLoaded);
+    assert.equal(hbLoaded.meta_json.last_update_id, 42);
+
+    // 7. End-to-end recordLegObservationAndRecalibrate matching core replay exactly
+    const sampleRawMinutes = [22, 24, 23, 25, 24, 90, 42]; // 90 = rejected_outlier (>2.5*20), 42 = clamped (>med+2.5*sigma)
+    const schedMin = 20;
+    let lastRecal: Awaited<ReturnType<typeof recordLegObservationAndRecalibrate>> | null = null;
+    for (let i = 0; i < sampleRawMinutes.length; i += 1) {
+      lastRecal = await recordLegObservationAndRecalibrate(pgliteSql, {
+        planId: plan.id,
+        legId: transitLegId,
+        dayGroup: "weekday",
+        hourBucket: 7,
+        rawMinutes: sampleRawMinutes[i]!,
+        schedMinutes: schedMin,
+        recordedAt: new Date(Date.UTC(2026, 6, 16, 12, i, 0))
+      });
+    }
+
+    const expected = recomputeCalibrationFromHistory(
+      sampleRawMinutes.map((rawMinutes) => ({ rawMinutes, schedMinutes: schedMin }))
+    );
+
+    assert.ok(lastRecal);
+    assert.equal(lastRecal.observation.status, "clamped");
+    assert.equal(lastRecal.calibrationState.n_valid, expected.state.nValid);
+    assert.equal(
+      Number(lastRecal.calibrationState.ewma_bias_min),
+      Number(expected.state.ewmaBiasMin.toFixed(2))
+    );
+    assert.equal(
+      Number(lastRecal.calibrationState.robust_sigma_min),
+      Number(expected.state.robustSigmaMin.toFixed(2))
+    );
+    assert.equal(
+      Number(lastRecal.calibrationState.rolling_p85_min),
+      Number(expected.state.rollingP85Min!.toFixed(2))
+    );
+
+    const obsStatuses = await db.query<{ status: string }>(
+      `SELECT status
+       FROM public.leg_observations
+       WHERE leg_id = $1::uuid AND day_group = 'weekday' AND hour_bucket = 7
+       ORDER BY recorded_at ASC`,
+      [transitLegId]
+    );
+    assert.deepEqual(
+      obsStatuses.rows.map((r) => r.status),
+      expected.results.map((r) => r.status)
+    );
   });
 });

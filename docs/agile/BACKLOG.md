@@ -15,7 +15,7 @@
 
 - **US-006** `[Done]`: Streaming GTFS downloader and selective `stop_times.txt` filter (bounded memory, zero full-file load).
 - **US-007** `[Done]`: Worker deterministic alert evaluator, channel-agnostic SKIP LOCKED outbox dispatcher, and 24/7 runtime coordinator.
-- **US-008** `[Todo]`: Telegram Bot notification dispatcher with idempotent retry loop.
+- **US-008** `[Done]`: Telegram Bot adapter (pull-only long polling, secure one-time pairing, 1-tap calibration callbacks, and outbox delivery).
 
 ## Sprint 3 - Web PWA & Owner Dashboard (`apps/web`)
 

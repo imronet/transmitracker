@@ -8,9 +8,19 @@ import { createLogger, type WorkerLogger } from "./logger.js";
 import {
   createDefaultAdapterRegistry,
   runOutboxTick,
+  type ChannelAdapter,
   type ChannelAdapterRegistry,
   type OutboxTickSummary
 } from "./outbox-dispatcher.js";
+import { TelegramChannelAdapter } from "./telegram/adapter.js";
+import {
+  DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC,
+  TelegramBotClient
+} from "./telegram/api.js";
+import {
+  createTelegramPollerLoop,
+  type TelegramPollerLoop
+} from "./telegram/poller.js";
 
 export const DEFAULT_EVALUATOR_INTERVAL_MS = 60_000;
 export const DEFAULT_OUTBOX_POLL_INTERVAL_MS = 15_000;
@@ -19,6 +29,15 @@ export const DEFAULT_GTFS_SYNC_HOUR_BOGOTA = 3;
 export const DEFAULT_GTFS_SYNC_MINUTE_BOGOTA = 30;
 export const DEFAULT_GTFS_DATA_DIR = "/tmp/transmitracker-gtfs";
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+export { DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC };
+
+function parseOptionalTrimmedString(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
 function parseEnvBoolean(value: unknown): unknown {
   if (typeof value === "boolean") {
@@ -66,7 +85,17 @@ export const WorkerEnvConfigSchema = z.object({
     .min(0)
     .max(59)
     .default(DEFAULT_GTFS_SYNC_MINUTE_BOGOTA),
-  GTFS_DATA_DIR: z.string().trim().min(1).default(DEFAULT_GTFS_DATA_DIR)
+  GTFS_DATA_DIR: z.string().trim().min(1).default(DEFAULT_GTFS_DATA_DIR),
+  TELEGRAM_BOT_TOKEN: z.preprocess(
+    parseOptionalTrimmedString,
+    z.string().min(1).optional()
+  ),
+  TELEGRAM_POLL_TIMEOUT_SEC: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(60)
+    .default(DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC)
 });
 
 export interface WorkerRuntimeConfig {
@@ -77,6 +106,8 @@ export interface WorkerRuntimeConfig {
   gtfsSyncHourBogota: number;
   gtfsSyncMinuteBogota: number;
   gtfsDataDir: string;
+  telegramBotToken?: string | undefined;
+  telegramPollTimeoutSec?: number | undefined;
 }
 
 /**
@@ -92,7 +123,9 @@ export function parseWorkerConfig(
     ENABLE_GTFS_DAILY_SYNC: env.ENABLE_GTFS_DAILY_SYNC,
     GTFS_SYNC_HOUR_BOGOTA: env.GTFS_SYNC_HOUR_BOGOTA,
     GTFS_SYNC_MINUTE_BOGOTA: env.GTFS_SYNC_MINUTE_BOGOTA,
-    GTFS_DATA_DIR: env.GTFS_DATA_DIR
+    GTFS_DATA_DIR: env.GTFS_DATA_DIR,
+    TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_POLL_TIMEOUT_SEC: env.TELEGRAM_POLL_TIMEOUT_SEC
   });
 
   return {
@@ -102,7 +135,9 @@ export function parseWorkerConfig(
     enableGtfsDailySync: parsed.ENABLE_GTFS_DAILY_SYNC,
     gtfsSyncHourBogota: parsed.GTFS_SYNC_HOUR_BOGOTA,
     gtfsSyncMinuteBogota: parsed.GTFS_SYNC_MINUTE_BOGOTA,
-    gtfsDataDir: parsed.GTFS_DATA_DIR
+    gtfsDataDir: parsed.GTFS_DATA_DIR,
+    telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
+    telegramPollTimeoutSec: parsed.TELEGRAM_POLL_TIMEOUT_SEC
   };
 }
 
@@ -206,6 +241,8 @@ export interface WorkerRuntimeDependencies {
   evaluatorTickFn?: ((now: Date) => Promise<EvaluatorTickSummary | void>) | undefined;
   outboxTickFn?: ((now: Date) => Promise<OutboxTickSummary | void>) | undefined;
   gtfsSyncFn?: ((zipPath: string, now: Date) => Promise<GtfsSyncSummary | void>) | undefined;
+  telegramFetch?: typeof fetch | undefined;
+  telegramPoller?: TelegramPollerLoop | undefined;
 }
 
 export interface WorkerRuntime {
@@ -213,6 +250,7 @@ export interface WorkerRuntime {
   stop(reason?: string): Promise<{ timedOut: boolean }>;
   isRunning(): boolean;
   getLastGtfsSyncedServiceDate(): string | null;
+  isTelegramEnabled(): boolean;
 }
 
 /**
@@ -248,7 +286,47 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
     return ownedSql;
   };
 
-  const adapters = deps.adapters ?? createDefaultAdapterRegistry(logger);
+  const telegramToken = deps.config.telegramBotToken?.trim() || undefined;
+  const telegramPollTimeoutSec =
+    deps.config.telegramPollTimeoutSec ?? DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC;
+  const telegramEnabled = telegramToken !== undefined;
+
+  let telegramApi: TelegramBotClient | null = null;
+  if (telegramToken !== undefined) {
+    telegramApi = new TelegramBotClient({
+      token: telegramToken,
+      fetchFn: deps.telegramFetch
+    });
+  }
+
+  let adapters: ChannelAdapterRegistry;
+  if (deps.adapters) {
+    adapters = deps.adapters;
+  } else {
+    const registry = createDefaultAdapterRegistry(logger);
+    if (telegramApi !== null) {
+      const telegramAdapter: ChannelAdapter = new TelegramChannelAdapter({
+        sql: getSql(),
+        api: telegramApi,
+        logger
+      });
+      registry.set("telegram", telegramAdapter);
+    }
+    adapters = registry;
+  }
+
+  const telegramPoller: TelegramPollerLoop | null =
+    deps.telegramPoller ??
+    (telegramApi !== null
+      ? createTelegramPollerLoop({
+          sql: getSql(),
+          api: telegramApi,
+          logger,
+          pollTimeoutSec: telegramPollTimeoutSec,
+          now: nowFn
+        })
+      : null);
+
   let lastGtfsSyncedServiceDate: string | null = null;
   let running = false;
   let stopPromise: Promise<{ timedOut: boolean }> | null = null;
@@ -334,13 +412,23 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
         enableGtfsDailySync: deps.config.enableGtfsDailySync,
         gtfsSyncHourBogota: deps.config.gtfsSyncHourBogota,
         gtfsSyncMinuteBogota: deps.config.gtfsSyncMinuteBogota,
-        gtfsDataDir: deps.config.gtfsDataDir
+        gtfsDataDir: deps.config.gtfsDataDir,
+        telegramEnabled,
+        telegramPollTimeoutSec: telegramEnabled ? telegramPollTimeoutSec : null
       });
 
       evaluatorLoop.start();
       outboxLoop.start();
       if (deps.config.enableGtfsDailySync) {
         gtfsLoop.start();
+      }
+      if (telegramPoller !== null) {
+        telegramPoller.start();
+      } else {
+        logger.info(
+          "runtime",
+          "TELEGRAM_BOT_TOKEN not configured; using LoggingFallbackAdapter and skipping Telegram poller"
+        );
       }
     },
 
@@ -359,7 +447,8 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
         const drainPromise = Promise.all([
           evaluatorLoop.stop(),
           outboxLoop.stop(),
-          gtfsLoop.stop()
+          gtfsLoop.stop(),
+          telegramPoller !== null ? telegramPoller.stop() : Promise.resolve()
         ]);
 
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -415,6 +504,10 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
 
     getLastGtfsSyncedServiceDate(): string | null {
       return lastGtfsSyncedServiceDate;
+    },
+
+    isTelegramEnabled(): boolean {
+      return telegramEnabled;
     }
   };
 }

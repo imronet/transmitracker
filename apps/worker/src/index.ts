@@ -63,6 +63,7 @@ export {
   runEvaluatorTick,
   type AlertBreakdownLegSummary,
   type AlertStage,
+  type AlertTransitLegDescriptor,
   type DepartureAlertStage,
   type EvaluatorDependencies,
   type EvaluatorTickSummary,
@@ -93,6 +94,7 @@ export {
   DEFAULT_GTFS_SYNC_MINUTE_BOGOTA,
   DEFAULT_OUTBOX_POLL_INTERVAL_MS,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC,
   WorkerEnvConfigSchema,
   createWorkerRuntime,
   parseWorkerConfig,
@@ -102,6 +104,62 @@ export {
   type WorkerRuntimeConfig,
   type WorkerRuntimeDependencies
 } from "./runtime.js";
+
+export {
+  DEFAULT_TELEGRAM_API_BASE_URL,
+  DEFAULT_TELEGRAM_REQUEST_TIMEOUT_MS,
+  TelegramApiError,
+  TelegramBotClient,
+  isAbortError,
+  sanitizeTelegramErrorText,
+  type TelegramAnswerCallbackQueryParams,
+  type TelegramBotClientOptions,
+  type TelegramCallbackQuery,
+  type TelegramChat,
+  type TelegramEditMessageReplyMarkupParams,
+  type TelegramGetUpdatesParams,
+  type TelegramInlineKeyboardButton,
+  type TelegramInlineKeyboardMarkup,
+  type TelegramMessage,
+  type TelegramSendMessageParams,
+  type TelegramUpdate,
+  type TelegramUser
+} from "./telegram/api.js";
+
+export {
+  MAX_CALLBACK_DATA_BYTES,
+  assertValidCallbackDataLength,
+  buildNextInlineKeyboard,
+  callbackActionToEventKey,
+  decodeCallbackData,
+  encodeCallbackData,
+  type CallbackAction,
+  type TransitLegButtonDescriptor
+} from "./telegram/callbacks.js";
+
+export {
+  TelegramChannelAdapter,
+  formatDepartureAlertMessage,
+  type TelegramChannelAdapterOptions
+} from "./telegram/adapter.js";
+
+export {
+  DEFAULT_POLL_CONFLICT_BACKOFF_MS,
+  DEFAULT_POLL_ERROR_BACKOFF_MS,
+  TELEGRAM_POLLER_WORKER_NAME,
+  TELEGRAM_POLL_ALLOWED_UPDATES,
+  createTelegramPollerLoop,
+  loadPersistedLastUpdateId,
+  runTelegramPollOnce,
+  type TelegramPollOnceResult,
+  type TelegramPollerDependencies,
+  type TelegramPollerLoop
+} from "./telegram/poller.js";
+
+export {
+  runPairTelegramCli,
+  type PairTelegramCliOptions
+} from "./telegram/pair-cli.js";
 
 export function getWorkerHeartbeat(): ServiceHealth {
   return createServiceHealth("worker");

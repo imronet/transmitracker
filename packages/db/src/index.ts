@@ -21,6 +21,7 @@ export {
 
 export {
   listHolidayOverrides,
+  listSkippedCommuteIdsForDate,
   loadEvaluationContext,
   upsertCommutePlanToday,
   type CommuteWithLegs,
@@ -30,9 +31,32 @@ export {
 } from "./commutes.js";
 
 export {
+  getWorkerHeartbeat,
   upsertWorkerHeartbeat,
   type UpsertWorkerHeartbeatInput
 } from "./heartbeats.js";
+
+export {
+  DEFAULT_PAIRING_TTL_MINUTES,
+  PAIRING_CODE_LENGTH,
+  completeTelegramPairing,
+  createTelegramPairingRequest,
+  findVerifiedTelegramChannelByChatId,
+  getPlanContextForCheckin,
+  getVerifiedTelegramChannelById,
+  hashPairingCode,
+  listTripCheckins,
+  recordLegObservationAndRecalibrate,
+  recordTripCheckin,
+  type PlanCheckinContext,
+  type PlanCheckinRouteInfo,
+  type RecordLegObservationInput,
+  type RecordLegObservationResult,
+  type RecordTripCheckinInput,
+  type RecordTripCheckinResult,
+  type TelegramPairingChatInfo,
+  type TelegramPairingRequest
+} from "./telegram.js";
 
 export {
   DEFAULT_CATALOG_BATCH_SIZE,
@@ -71,5 +95,6 @@ export type {
   TrackedRouteRow,
   TrackedStopRow,
   TransitSystem,
+  TripCheckinRow,
   WorkerHeartbeatRow
 } from "./schema.js";
