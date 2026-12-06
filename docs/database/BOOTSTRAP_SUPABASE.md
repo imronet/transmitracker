@@ -14,6 +14,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 
 1. `supabase/migrations/0001_initial_schema.sql`
 2. `supabase/migrations/0002_rls_and_outbox_functions.sql`
+3. `supabase/migrations/0003_route_patterns.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -28,6 +29,7 @@ supabase db push
 1. Open **SQL Editor** in your Supabase project dashboard.
 2. Paste and execute the full contents of `supabase/migrations/0001_initial_schema.sql`.
 3. Paste and execute the full contents of `supabase/migrations/0002_rls_and_outbox_functions.sql`.
+4. Paste and execute the full contents of `supabase/migrations/0003_route_patterns.sql`.
 
 ## 3. Authorize the Single Owner Account
 
@@ -63,7 +65,7 @@ Configure your runtime environment variables (see `.env.example`):
 Run the following checks in the SQL Editor (as `postgres`) after applying migrations:
 
 ```sql
--- Confirm RLS is enabled on all 13 public tables
+-- Confirm RLS is enabled on all 14 public tables
 SELECT tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'public'

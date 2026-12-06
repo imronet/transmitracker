@@ -19,6 +19,21 @@ export {
   type UpsertWorkerHeartbeatInput
 } from "./heartbeats.js";
 
+export {
+  DEFAULT_CATALOG_BATCH_SIZE,
+  getActiveGtfsSnapshot,
+  getActiveTransitLegTargets,
+  upsertGtfsCatalogSync,
+  type GtfsCatalogSyncPayload,
+  type GtfsCatalogSyncResult,
+  type GtfsSnapshotInput,
+  type RouteLegProfileUpsertInput,
+  type TrackedRoutePatternUpsertInput,
+  type TrackedRouteUpsertInput,
+  type TrackedStopUpsertInput,
+  type TransitLegTarget
+} from "./catalog.js";
+
 export type {
   CommuteLegRow,
   CommutePlanTodayRow,
@@ -37,6 +52,7 @@ export type {
   OutboxStatus,
   PlanMode,
   RouteLegProfileRow,
+  TrackedRoutePatternRow,
   TrackedRouteRow,
   TrackedStopRow,
   TransitSystem,
