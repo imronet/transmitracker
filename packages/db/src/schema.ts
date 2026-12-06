@@ -54,6 +54,14 @@ export interface TrackedStopRow {
   updated_at: Date;
 }
 
+export interface TrackedRoutePatternRow {
+  route_id: string;
+  direction_id: 0 | 1;
+  headsign: string | null;
+  stop_ids: string[];
+  updated_at: Date;
+}
+
 export interface RouteLegProfileRow {
   route_id: string;
   origin_stop_id: string;

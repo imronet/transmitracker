@@ -7,14 +7,17 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "tsc && node --test dist/index.test.js"
+    "test": "tsc && node --test dist/index.test.js dist/gtfs/downloader.test.js dist/gtfs/parser.test.js dist/gtfs/sync.test.js"
   },
   "dependencies": {
     "@transmitracker/core": "workspace:*",
-    "@transmitracker/db": "workspace:*"
+    "@transmitracker/db": "workspace:*",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.14",
     "@types/node": "^22.13.10",
+    "@types/yauzl": "^3.4.0",
     "typescript": "^5.8.2"
   }
 }

@@ -6,9 +6,12 @@ import { fileURLToPath } from "node:url";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
 import {
   claimOutboxBatch,
+  getActiveGtfsSnapshot,
+  getActiveTransitLegTargets,
   markOutboxFailed,
   markOutboxSent,
   requeueStaleOutbox,
+  upsertGtfsCatalogSync,
   upsertWorkerHeartbeat,
   type DbSql
 } from "./index.js";
@@ -73,9 +76,14 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0002_rls_and_outbox_functions.sql"),
     "utf8"
   );
+  const migration0003 = await readFile(
+    path.join(MIGRATIONS_DIR, "0003_route_patterns.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
+  await db.exec(migration0003);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -594,5 +602,303 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     const staleCount = await requeueStaleOutbox(pgliteSql, 120);
     assert.equal(staleCount, 0);
+  });
+
+  it("verifies 0003_route_patterns migration and RLS enforcement on all 14 public tables", async () => {
+    const tablesRes = await db.query<{ tablename: string; rowsecurity: boolean }>(
+      `SELECT tablename, rowsecurity
+       FROM pg_tables
+       WHERE schemaname = 'public'
+       ORDER BY tablename ASC`
+    );
+
+    const expectedTables = [
+      "commute_legs",
+      "commute_plans_today",
+      "commutes",
+      "gtfs_snapshots",
+      "holiday_overrides",
+      "leg_calibration_state",
+      "leg_observations",
+      "notification_channels",
+      "notification_outbox",
+      "route_leg_profiles",
+      "tracked_route_patterns",
+      "tracked_routes",
+      "tracked_stops",
+      "worker_heartbeats"
+    ];
+
+    assert.equal(tablesRes.rows.length, 14);
+    assert.deepEqual(
+      tablesRes.rows.map((r) => r.tablename),
+      expectedTables
+    );
+    for (const row of tablesRes.rows) {
+      assert.equal(row.rowsecurity, true, `Expected RLS enabled on public.${row.tablename}`);
+    }
+
+    // Seed a parent route and route pattern as superuser
+    await db.query(
+      `INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+       VALUES ('R-PAT-1', 'B11', ARRAY['B11'], 'troncal')
+       ON CONFLICT (route_id) DO NOTHING`
+    );
+    await db.query(
+      `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+       VALUES ('R-PAT-1', 0, 'Portal Norte', ARRAY['S1', 'S2', 'S3'])
+       ON CONFLICT (route_id, direction_id) DO UPDATE SET stop_ids = EXCLUDED.stop_ids`
+    );
+
+    // Reject invalid direction_id outside (0, 1)
+    await assert.rejects(
+      db.query(
+        `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+         VALUES ('R-PAT-1', 2, 'Invalid Dir', ARRAY['S1'])`
+      ),
+      /check constraint/i
+    );
+
+    // Verify RLS matrix on tracked_route_patterns: anon, intruder, inactive owner, active owner
+    await runAsRole(db, "anon", null, async (tx) => {
+      const read = await tx.query("SELECT * FROM public.tracked_route_patterns");
+      assert.equal(read.rows.length, 0);
+      await expectTxError(
+        tx,
+        `INSERT INTO public.tracked_route_patterns (route_id, direction_id, stop_ids)
+         VALUES ('R-PAT-1', 1, ARRAY['S3', 'S2'])`,
+        /row-level security/i
+      );
+    });
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+      async (tx) => {
+        const read = await tx.query("SELECT * FROM public.tracked_route_patterns");
+        assert.equal(read.rows.length, 0);
+        await expectTxError(
+          tx,
+          `INSERT INTO public.tracked_route_patterns (route_id, direction_id, stop_ids)
+           VALUES ('R-PAT-1', 1, ARRAY['S3', 'S2'])`,
+          /row-level security/i
+        );
+      }
+    );
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INACTIVE_UID, email: INACTIVE_EMAIL },
+      async (tx) => {
+        const read = await tx.query("SELECT * FROM public.tracked_route_patterns");
+        assert.equal(read.rows.length, 0);
+      }
+    );
+
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        const read = await tx.query<{ route_id: string; direction_id: number; stop_ids: string[] }>(
+          "SELECT route_id, direction_id, stop_ids FROM public.tracked_route_patterns WHERE route_id = 'R-PAT-1'"
+        );
+        assert.equal(read.rows.length, 1);
+        assert.deepEqual(read.rows[0]?.stop_ids, ["S1", "S2", "S3"]);
+
+        await tx.query(
+          `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+           VALUES ('R-PAT-1', 1, 'Portal Sur', ARRAY['S3', 'S2', 'S1'])`
+        );
+        await tx.query(
+          "DELETE FROM public.tracked_route_patterns WHERE route_id = 'R-PAT-1' AND direction_id = 1"
+        );
+      }
+    );
+  });
+
+  it("verifies typed catalog sync helpers (getActiveGtfsSnapshot, getActiveTransitLegTargets, upsertGtfsCatalogSync) on PGlite", async () => {
+    const createAdapter = (runner: { query: PGlite["query"] }): DbSql => {
+      const fn = async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+        const res = await runner.query(text, values);
+        return res.rows;
+      };
+      (fn as unknown as { begin?: unknown }).begin = async <T>(
+        cb: (txSql: DbSql) => Promise<T>
+      ): Promise<T> => db.transaction(async (tx) => cb(createAdapter(tx)));
+      return fn as unknown as DbSql;
+    };
+
+    const pgliteSql = createAdapter(db);
+
+    const beforeSnapshot = await getActiveGtfsSnapshot(pgliteSql);
+    assert.equal(beforeSnapshot, null);
+
+    // Sync #1 with small batchSize=2 to exercise chunked multi-batch upserts
+    const sync1 = await upsertGtfsCatalogSync(pgliteSql, {
+      batchSize: 2,
+      snapshot: {
+        versionDate: "2026-12-06",
+        sourceUrl: "https://gtfs.transmilenio.gov.co/GTFS.zip",
+        sha256: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66667777888899990000"
+      },
+      routes: [
+        {
+          routeId: "CAT-R1",
+          shortName: "HK635",
+          longName: "Usme - Fontibon",
+          riderCodes: ["HK635", "H635", "K635"],
+          system: "zonal_urbano",
+          directionLabel: "Usme - Fontibon"
+        },
+        {
+          routeId: "CAT-R2",
+          shortName: "C25",
+          longName: "Portal Suba - Portal 20 de Julio",
+          riderCodes: ["C25"],
+          system: "troncal",
+          directionLabel: "Portal Suba"
+        },
+        {
+          routeId: "CAT-R3",
+          shortName: "C25",
+          longName: "Zonal Suba",
+          riderCodes: ["C25"],
+          system: "zonal_urbano",
+          directionLabel: "Suba"
+        }
+      ],
+      stops: [
+        { stopId: "CAT-S1", code: "100A01", name: "Stop One", lat: 4.65, lon: -74.06, parentStation: null },
+        { stopId: "CAT-S2", code: "100A02", name: "Stop Two", lat: 4.66, lon: -74.07, parentStation: null },
+        { stopId: "CAT-S3", code: "100A03", name: "Stop Three", lat: 4.67, lon: -74.08, parentStation: "CAT-P1" }
+      ],
+      routePatterns: [
+        { routeId: "CAT-R1", directionId: 0, headsign: "Fontibon", stopIds: ["CAT-S1", "CAT-S2", "CAT-S3"] },
+        { routeId: "CAT-R1", directionId: 1, headsign: "Usme", stopIds: ["CAT-S3", "CAT-S2", "CAT-S1"] },
+        { routeId: "CAT-R2", directionId: 0, headsign: "Portal Suba", stopIds: ["CAT-S1", "CAT-S3"] }
+      ],
+      legProfiles: [
+        {
+          routeId: "CAT-R1",
+          originStopId: "CAT-S1",
+          destStopId: "CAT-S3",
+          dayGroup: "weekday",
+          hourBucket: 7,
+          schedHeadwayMin: 10,
+          schedRuntimeMin: 24.5,
+          firstDepSec: 18000,
+          lastDepSec: 82800,
+          operates: true
+        },
+        {
+          routeId: "CAT-R1",
+          originStopId: "CAT-S1",
+          destStopId: "CAT-S3",
+          dayGroup: "sunday_holiday",
+          hourBucket: 7,
+          schedHeadwayMin: null,
+          schedRuntimeMin: null,
+          firstDepSec: null,
+          lastDepSec: null,
+          operates: false
+        }
+      ]
+    });
+
+    assert.equal(sync1.snapshot.is_active, true);
+    assert.equal(sync1.snapshot.version_date, "2026-12-06");
+    assert.equal(sync1.routesUpserted, 3);
+    assert.equal(sync1.stopsUpserted, 3);
+    assert.equal(sync1.routePatternsUpserted, 3);
+    assert.equal(sync1.legProfilesUpserted, 2);
+
+    const active1 = await getActiveGtfsSnapshot(pgliteSql);
+    assert.ok(active1);
+    assert.equal(active1.id, sync1.snapshot.id);
+    assert.equal(active1.sha256, sync1.snapshot.sha256);
+
+    // Seed commute_legs (transit + walk) and verify getActiveTransitLegTargets deduplicates cleanly
+    const commuteRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
+       VALUES ('Catalog Target Commute', 28800, 31)
+       RETURNING id`
+    );
+    const commuteId = commuteRes.rows[0]?.id;
+    assert.ok(commuteId);
+
+    const commute2Res = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
+       VALUES ('Duplicate Target Commute', 32400, 31)
+       RETURNING id`
+    );
+    const commute2Id = commute2Res.rows[0]?.id;
+    assert.ok(commute2Id);
+
+    await db.query(
+      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1, 1, 'walk', NULL, NULL, NULL, 5),
+         ($1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
+         ($2, 1, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
+         ($2, 2, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15)`,
+      [commuteId, commute2Id]
+    );
+
+    const targets = await getActiveTransitLegTargets(pgliteSql);
+    assert.deepEqual(targets, [
+      { routeId: "CAT-R1", originStopId: "CAT-S1", destStopId: "CAT-S3" },
+      { routeId: "CAT-R2", originStopId: "CAT-S1", destStopId: "CAT-S3" }
+    ]);
+
+    // Sync #2 flips active snapshot atomically and updates existing rows
+    const sync2 = await upsertGtfsCatalogSync(pgliteSql, {
+      snapshot: {
+        versionDate: "2026-12-07",
+        sourceUrl: "https://storage.googleapis.com/gtfs-estaticos/GTFS_20261207.zip",
+        sha256: "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+      },
+      routes: [
+        {
+          routeId: "CAT-R1",
+          shortName: "HK635",
+          longName: "Usme - Fontibon Updated",
+          riderCodes: ["HK635", "H635", "K635"],
+          system: "zonal_urbano",
+          directionLabel: "Updated"
+        }
+      ],
+      stops: [],
+      routePatterns: [
+        { routeId: "CAT-R1", directionId: 0, headsign: "Fontibon Express", stopIds: ["CAT-S1", "CAT-S3"] }
+      ],
+      legProfiles: []
+    });
+
+    const activeSnapshots = await db.query<{ id: string; is_active: boolean }>(
+      "SELECT id, is_active FROM public.gtfs_snapshots ORDER BY loaded_at ASC"
+    );
+    assert.equal(activeSnapshots.rows.length, 2);
+    assert.equal(activeSnapshots.rows.filter((s) => s.is_active).length, 1);
+
+    const active2 = await getActiveGtfsSnapshot(pgliteSql);
+    assert.ok(active2);
+    assert.equal(active2.id, sync2.snapshot.id);
+    assert.equal(active2.version_date, "2026-12-07");
+
+    const updatedPattern = await db.query<{ headsign: string; stop_ids: string[] }>(
+      "SELECT headsign, stop_ids FROM public.tracked_route_patterns WHERE route_id = 'CAT-R1' AND direction_id = 0"
+    );
+    assert.equal(updatedPattern.rows[0]?.headsign, "Fontibon Express");
+    assert.deepEqual(updatedPattern.rows[0]?.stop_ids, ["CAT-S1", "CAT-S3"]);
   });
 });
