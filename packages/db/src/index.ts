@@ -8,11 +8,26 @@ export {
 
 export {
   claimOutboxBatch,
+  enqueueNotification,
+  getNotificationChannelsByIds,
+  markOutboxDeadLetter,
   markOutboxFailed,
   markOutboxSent,
   requeueStaleOutbox,
-  type DbSql
+  rescheduleOutboxRetry,
+  type DbSql,
+  type EnqueueNotificationInput
 } from "./outbox.js";
+
+export {
+  listHolidayOverrides,
+  loadEvaluationContext,
+  upsertCommutePlanToday,
+  type CommuteWithLegs,
+  type EvaluationContext,
+  type TrackedRouteInfo,
+  type UpsertCommutePlanTodayInput
+} from "./commutes.js";
 
 export {
   upsertWorkerHeartbeat,

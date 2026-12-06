@@ -1,4 +1,8 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createServiceHealth, type ServiceHealth } from "@transmitracker/core";
+import { createLogger } from "./logger.js";
+import { startWorkerFromEnv } from "./runtime.js";
 
 export {
   DEFAULT_DOWNLOAD_TIMEOUT_MS,
@@ -38,18 +42,86 @@ export {
   type RunGtfsSyncOptions
 } from "./gtfs/sync.js";
 
+export {
+  REDACTED_VALUE,
+  createLogger,
+  redactLogMeta,
+  type CreateLoggerOptions,
+  type LogLevel,
+  type StructuredLogEntry,
+  type WorkerLogger
+} from "./logger.js";
+
+export {
+  ALERT_STAGE_OFFSETS_MIN,
+  DEPARTURE_ALERT_GRACE_MIN,
+  EVALUATOR_WORKER_NAME,
+  INACTIVE_SERVICE_WARNING_LEAD_MIN,
+  bogotaServiceDateSecToUtcDate,
+  buildNotificationDedupeKey,
+  isCommuteActiveOnDay,
+  runEvaluatorTick,
+  type AlertBreakdownLegSummary,
+  type AlertStage,
+  type DepartureAlertStage,
+  type EvaluatorDependencies,
+  type EvaluatorTickSummary,
+  type NotificationAlertPayload
+} from "./evaluator.js";
+
+export {
+  DEFAULT_OUTBOX_BATCH_SIZE,
+  DEFAULT_OUTBOX_MAX_CONCURRENCY,
+  DEFAULT_OUTBOX_STALE_AFTER_SECONDS,
+  LoggingFallbackAdapter,
+  OUTBOX_DISPATCHER_WORKER_NAME,
+  computeRetryBackoffSeconds,
+  createDefaultAdapterRegistry,
+  runOutboxTick,
+  type ChannelAdapter,
+  type ChannelAdapterRegistry,
+  type ChannelSendResult,
+  type OutboxDispatcherDependencies,
+  type OutboxTickSummary
+} from "./outbox-dispatcher.js";
+
+export {
+  DEFAULT_EVALUATOR_INTERVAL_MS,
+  DEFAULT_GTFS_DATA_DIR,
+  DEFAULT_GTFS_SYNC_CHECK_INTERVAL_MS,
+  DEFAULT_GTFS_SYNC_HOUR_BOGOTA,
+  DEFAULT_GTFS_SYNC_MINUTE_BOGOTA,
+  DEFAULT_OUTBOX_POLL_INTERVAL_MS,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  WorkerEnvConfigSchema,
+  createWorkerRuntime,
+  parseWorkerConfig,
+  shouldRunDailyGtfsSync,
+  startWorkerFromEnv,
+  type WorkerRuntime,
+  type WorkerRuntimeConfig,
+  type WorkerRuntimeDependencies
+} from "./runtime.js";
+
 export function getWorkerHeartbeat(): ServiceHealth {
   return createServiceHealth("worker");
 }
 
-function main(): void {
-  const heartbeat = getWorkerHeartbeat();
-  console.log(JSON.stringify(heartbeat));
+function isDirectEntrypoint(): boolean {
+  if (!process.argv[1]) {
+    return false;
+  }
+  return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 }
 
-const isMainModule =
-  process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
-
-if (isMainModule) {
-  main();
+if (isDirectEntrypoint()) {
+  try {
+    startWorkerFromEnv();
+  } catch (err: unknown) {
+    const logger = createLogger();
+    logger.error("runtime", "Worker failed to start", {
+      error: err instanceof Error ? err.message : String(err)
+    });
+    process.exitCode = 1;
+  }
 }

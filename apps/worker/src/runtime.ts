@@ -1,0 +1,449 @@
+import path from "node:path";
+import { toBogotaDateParts } from "@transmitracker/core";
+import { createDbClient, type DbSql } from "@transmitracker/db";
+import { z } from "zod";
+import { runEvaluatorTick, type EvaluatorTickSummary } from "./evaluator.js";
+import { runGtfsSync, type GtfsSyncSummary } from "./gtfs/sync.js";
+import { createLogger, type WorkerLogger } from "./logger.js";
+import {
+  createDefaultAdapterRegistry,
+  runOutboxTick,
+  type ChannelAdapterRegistry,
+  type OutboxTickSummary
+} from "./outbox-dispatcher.js";
+
+export const DEFAULT_EVALUATOR_INTERVAL_MS = 60_000;
+export const DEFAULT_OUTBOX_POLL_INTERVAL_MS = 15_000;
+export const DEFAULT_GTFS_SYNC_CHECK_INTERVAL_MS = 60_000;
+export const DEFAULT_GTFS_SYNC_HOUR_BOGOTA = 3;
+export const DEFAULT_GTFS_SYNC_MINUTE_BOGOTA = 30;
+export const DEFAULT_GTFS_DATA_DIR = "/tmp/transmitracker-gtfs";
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+
+function parseEnvBoolean(value: unknown): unknown {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1" || normalized === "yes") {
+      return true;
+    }
+    if (normalized === "false" || normalized === "0" || normalized === "no") {
+      return false;
+    }
+  }
+  return value;
+}
+
+export const WorkerEnvConfigSchema = z.object({
+  DATABASE_URL_SESSION: z
+    .string()
+    .trim()
+    .min(1, "DATABASE_URL_SESSION is required"),
+  EVALUATOR_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .default(DEFAULT_EVALUATOR_INTERVAL_MS),
+  OUTBOX_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .default(DEFAULT_OUTBOX_POLL_INTERVAL_MS),
+  ENABLE_GTFS_DAILY_SYNC: z
+    .preprocess(parseEnvBoolean, z.boolean())
+    .default(true),
+  GTFS_SYNC_HOUR_BOGOTA: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(23)
+    .default(DEFAULT_GTFS_SYNC_HOUR_BOGOTA),
+  GTFS_SYNC_MINUTE_BOGOTA: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(59)
+    .default(DEFAULT_GTFS_SYNC_MINUTE_BOGOTA),
+  GTFS_DATA_DIR: z.string().trim().min(1).default(DEFAULT_GTFS_DATA_DIR)
+});
+
+export interface WorkerRuntimeConfig {
+  databaseUrlSession: string;
+  evaluatorIntervalMs: number;
+  outboxPollIntervalMs: number;
+  enableGtfsDailySync: boolean;
+  gtfsSyncHourBogota: number;
+  gtfsSyncMinuteBogota: number;
+  gtfsDataDir: string;
+}
+
+/**
+ * Parses and validates worker runtime environment variables using Zod.
+ */
+export function parseWorkerConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): WorkerRuntimeConfig {
+  const parsed = WorkerEnvConfigSchema.parse({
+    DATABASE_URL_SESSION: env.DATABASE_URL_SESSION,
+    EVALUATOR_INTERVAL_MS: env.EVALUATOR_INTERVAL_MS,
+    OUTBOX_POLL_INTERVAL_MS: env.OUTBOX_POLL_INTERVAL_MS,
+    ENABLE_GTFS_DAILY_SYNC: env.ENABLE_GTFS_DAILY_SYNC,
+    GTFS_SYNC_HOUR_BOGOTA: env.GTFS_SYNC_HOUR_BOGOTA,
+    GTFS_SYNC_MINUTE_BOGOTA: env.GTFS_SYNC_MINUTE_BOGOTA,
+    GTFS_DATA_DIR: env.GTFS_DATA_DIR
+  });
+
+  return {
+    databaseUrlSession: parsed.DATABASE_URL_SESSION,
+    evaluatorIntervalMs: parsed.EVALUATOR_INTERVAL_MS,
+    outboxPollIntervalMs: parsed.OUTBOX_POLL_INTERVAL_MS,
+    enableGtfsDailySync: parsed.ENABLE_GTFS_DAILY_SYNC,
+    gtfsSyncHourBogota: parsed.GTFS_SYNC_HOUR_BOGOTA,
+    gtfsSyncMinuteBogota: parsed.GTFS_SYNC_MINUTE_BOGOTA,
+    gtfsDataDir: parsed.GTFS_DATA_DIR
+  };
+}
+
+/**
+ * Determines whether the daily America/Bogota GTFS sync should run for `now`
+ * given the configured Bogota hour/minute and the last synced Bogota service date.
+ */
+export function shouldRunDailyGtfsSync(
+  now: Date,
+  syncHourBogota: number,
+  syncMinuteBogota: number,
+  lastSyncedServiceDate: string | null
+): { shouldRun: boolean; serviceDate: string } {
+  const bogota = toBogotaDateParts(now);
+  if (lastSyncedServiceDate === bogota.isoDate) {
+    return { shouldRun: false, serviceDate: bogota.isoDate };
+  }
+
+  const targetSec = syncHourBogota * 3600 + syncMinuteBogota * 60;
+  return {
+    shouldRun: bogota.secondsOfDay >= targetSec,
+    serviceDate: bogota.isoDate
+  };
+}
+
+interface NonOverlappingLoop {
+  start(): void;
+  stop(): Promise<void>;
+}
+
+function createNonOverlappingLoop(options: {
+  name: string;
+  intervalMs: number;
+  runTick: () => Promise<void>;
+  logger: WorkerLogger;
+}): NonOverlappingLoop {
+  let stopped = false;
+  let started = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let activeTick: Promise<void> | null = null;
+
+  const scheduleNext = (): void => {
+    if (stopped) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      execute();
+    }, options.intervalMs);
+  };
+
+  const execute = (): void => {
+    if (stopped || activeTick !== null) {
+      return;
+    }
+
+    activeTick = (async () => {
+      try {
+        await options.runTick();
+      } catch (err: unknown) {
+        options.logger.error(options.name, "Tick execution failed", {
+          error: err instanceof Error ? err.message : String(err)
+        });
+      } finally {
+        activeTick = null;
+        scheduleNext();
+      }
+    })();
+  };
+
+  return {
+    start(): void {
+      if (started || stopped) {
+        return;
+      }
+      started = true;
+      execute();
+    },
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (activeTick !== null) {
+        await activeTick;
+      }
+    }
+  };
+}
+
+export interface WorkerRuntimeDependencies {
+  config: WorkerRuntimeConfig;
+  sql?: DbSql | undefined;
+  closeDb?: (() => Promise<void>) | undefined;
+  logger?: WorkerLogger | undefined;
+  adapters?: ChannelAdapterRegistry | undefined;
+  now?: (() => Date) | undefined;
+  shutdownTimeoutMs?: number | undefined;
+  gtfsSyncCheckIntervalMs?: number | undefined;
+  evaluatorTickFn?: ((now: Date) => Promise<EvaluatorTickSummary | void>) | undefined;
+  outboxTickFn?: ((now: Date) => Promise<OutboxTickSummary | void>) | undefined;
+  gtfsSyncFn?: ((zipPath: string, now: Date) => Promise<GtfsSyncSummary | void>) | undefined;
+}
+
+export interface WorkerRuntime {
+  start(): void;
+  stop(reason?: string): Promise<{ timedOut: boolean }>;
+  isRunning(): boolean;
+  getLastGtfsSyncedServiceDate(): string | null;
+}
+
+/**
+ * Creates the 24/7 worker runtime coordinator with:
+ * - Non-overlapping evaluator loop (default 60s)
+ * - Non-overlapping outbox dispatcher loop (default 15s)
+ * - Daily America/Bogota GTFS sync loop (default 03:30, once per Bogota serviceDate)
+ * - Bounded graceful shutdown closing the Postgres pool cleanly
+ */
+export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRuntime {
+  const logger = deps.logger ?? createLogger();
+  const nowFn = deps.now ?? (() => new Date());
+  const shutdownTimeoutMs = Math.max(
+    50,
+    Math.trunc(deps.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS)
+  );
+  const gtfsCheckIntervalMs = Math.max(
+    10,
+    Math.trunc(deps.gtfsSyncCheckIntervalMs ?? DEFAULT_GTFS_SYNC_CHECK_INTERVAL_MS)
+  );
+
+  let ownedSql: DbSql | null = null;
+  const getSql = (): DbSql => {
+    if (deps.sql) {
+      return deps.sql;
+    }
+    if (!ownedSql) {
+      ownedSql = createDbClient({
+        connectionString: deps.config.databaseUrlSession,
+        profile: "session"
+      });
+    }
+    return ownedSql;
+  };
+
+  const adapters = deps.adapters ?? createDefaultAdapterRegistry(logger);
+  let lastGtfsSyncedServiceDate: string | null = null;
+  let running = false;
+  let stopPromise: Promise<{ timedOut: boolean }> | null = null;
+
+  const evaluatorTickFn =
+    deps.evaluatorTickFn ??
+    (async (now: Date) => {
+      await runEvaluatorTick({ sql: getSql(), logger }, now);
+    });
+
+  const outboxTickFn =
+    deps.outboxTickFn ??
+    (async (now: Date) => {
+      await runOutboxTick({ sql: getSql(), adapters, logger }, now);
+    });
+
+  const gtfsSyncFn =
+    deps.gtfsSyncFn ??
+    (async (zipPath: string, now: Date) => {
+      await runGtfsSync({
+        sql: getSql(),
+        zipPath,
+        now: () => now
+      });
+    });
+
+  const evaluatorLoop = createNonOverlappingLoop({
+    name: "evaluator",
+    intervalMs: deps.config.evaluatorIntervalMs,
+    logger,
+    runTick: async () => {
+      await evaluatorTickFn(nowFn());
+    }
+  });
+
+  const outboxLoop = createNonOverlappingLoop({
+    name: "outbox-dispatcher",
+    intervalMs: deps.config.outboxPollIntervalMs,
+    logger,
+    runTick: async () => {
+      await outboxTickFn(nowFn());
+    }
+  });
+
+  const gtfsLoop = createNonOverlappingLoop({
+    name: "gtfs-sync",
+    intervalMs: gtfsCheckIntervalMs,
+    logger,
+    runTick: async () => {
+      const currentNow = nowFn();
+      const decision = shouldRunDailyGtfsSync(
+        currentNow,
+        deps.config.gtfsSyncHourBogota,
+        deps.config.gtfsSyncMinuteBogota,
+        lastGtfsSyncedServiceDate
+      );
+      if (!decision.shouldRun) {
+        return;
+      }
+
+      const zipPath = path.join(deps.config.gtfsDataDir, "GTFS.zip");
+      logger.info("gtfs-sync", "Starting scheduled daily GTFS sync", {
+        serviceDate: decision.serviceDate,
+        zipPath
+      });
+      await gtfsSyncFn(zipPath, currentNow);
+      lastGtfsSyncedServiceDate = decision.serviceDate;
+      logger.info("gtfs-sync", "Completed scheduled daily GTFS sync", {
+        serviceDate: decision.serviceDate
+      });
+    }
+  });
+
+  return {
+    start(): void {
+      if (running || stopPromise !== null) {
+        return;
+      }
+      running = true;
+      logger.info("runtime", "Starting TransMiTracker worker runtime", {
+        evaluatorIntervalMs: deps.config.evaluatorIntervalMs,
+        outboxPollIntervalMs: deps.config.outboxPollIntervalMs,
+        enableGtfsDailySync: deps.config.enableGtfsDailySync,
+        gtfsSyncHourBogota: deps.config.gtfsSyncHourBogota,
+        gtfsSyncMinuteBogota: deps.config.gtfsSyncMinuteBogota,
+        gtfsDataDir: deps.config.gtfsDataDir
+      });
+
+      evaluatorLoop.start();
+      outboxLoop.start();
+      if (deps.config.enableGtfsDailySync) {
+        gtfsLoop.start();
+      }
+    },
+
+    async stop(reason = "manual"): Promise<{ timedOut: boolean }> {
+      if (stopPromise !== null) {
+        return stopPromise;
+      }
+
+      running = false;
+      stopPromise = (async () => {
+        logger.info("runtime", "Initiating graceful worker shutdown", {
+          reason,
+          shutdownTimeoutMs
+        });
+
+        const drainPromise = Promise.all([
+          evaluatorLoop.stop(),
+          outboxLoop.stop(),
+          gtfsLoop.stop()
+        ]);
+
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        let timedOut = false;
+
+        const timeoutPromise = new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, shutdownTimeoutMs);
+        });
+
+        await Promise.race([drainPromise, timeoutPromise]);
+        if (timeoutHandle !== null) {
+          clearTimeout(timeoutHandle);
+        }
+
+        if (timedOut) {
+          logger.warn("runtime", "Shutdown timeout reached while awaiting active ticks", {
+            reason,
+            shutdownTimeoutMs
+          });
+        }
+
+        try {
+          if (deps.closeDb) {
+            await deps.closeDb();
+          } else if (ownedSql) {
+            await ownedSql.end({ timeout: 5 });
+          } else if (deps.sql && typeof deps.sql.end === "function") {
+            await deps.sql.end({ timeout: 5 });
+          }
+        } catch (err: unknown) {
+          logger.error("runtime", "Error while closing Postgres pool", {
+            error: err instanceof Error ? err.message : String(err)
+          });
+        }
+
+        logger.info("runtime", "Worker shutdown completed", {
+          reason,
+          timedOut
+        });
+
+        return { timedOut };
+      })();
+
+      return stopPromise;
+    },
+
+    isRunning(): boolean {
+      return running;
+    },
+
+    getLastGtfsSyncedServiceDate(): string | null {
+      return lastGtfsSyncedServiceDate;
+    }
+  };
+}
+
+/**
+ * Parses configuration from environment variables, starts the worker runtime,
+ * and registers SIGINT and SIGTERM handlers for graceful shutdown.
+ */
+export function startWorkerFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): WorkerRuntime {
+  const logger = createLogger();
+  const config = parseWorkerConfig(env);
+  const runtime = createWorkerRuntime({ config, logger });
+
+  const handleSignal = (signal: NodeJS.Signals): void => {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+    void runtime.stop(signal).finally(() => {
+      process.exitCode = 0;
+    });
+  };
+
+  const onSigint = (): void => handleSignal("SIGINT");
+  const onSigterm = (): void => handleSignal("SIGTERM");
+
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  runtime.start();
+  return runtime;
+}

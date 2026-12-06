@@ -6,11 +6,18 @@ import { fileURLToPath } from "node:url";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
 import {
   claimOutboxBatch,
+  enqueueNotification,
   getActiveGtfsSnapshot,
   getActiveTransitLegTargets,
+  getNotificationChannelsByIds,
+  listHolidayOverrides,
+  loadEvaluationContext,
+  markOutboxDeadLetter,
   markOutboxFailed,
   markOutboxSent,
   requeueStaleOutbox,
+  rescheduleOutboxRetry,
+  upsertCommutePlanToday,
   upsertGtfsCatalogSync,
   upsertWorkerHeartbeat,
   type DbSql
@@ -900,5 +907,230 @@ describe("US-002 SQL migrations on PGlite", () => {
     );
     assert.equal(updatedPattern.rows[0]?.headsign, "Fontibon Express");
     assert.deepEqual(updatedPattern.rows[0]?.stop_ids, ["CAT-S1", "CAT-S3"]);
+  });
+
+  it("verifies US-007 typed helpers (enqueueNotification, rescheduleOutboxRetry, markOutboxDeadLetter, loadEvaluationContext, upsertCommutePlanToday) on PGlite", async () => {
+    const pgliteSql = (async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ): Promise<unknown[]> => {
+      let text = strings[0] ?? "";
+      for (let i = 0; i < values.length; i += 1) {
+        text += `$${i + 1}${strings[i + 1] ?? ""}`;
+      }
+      const res = await db.query(text, values);
+      return res.rows;
+    }) as unknown as DbSql;
+
+    // Clean state for deterministic assertions
+    await db.query("DELETE FROM public.notification_outbox");
+    await db.query("DELETE FROM public.notification_channels");
+    await db.query("DELETE FROM public.commute_plans_today");
+    await db.query("DELETE FROM public.leg_calibration_state");
+    await db.query("DELETE FROM public.commute_legs");
+    await db.query("DELETE FROM public.commutes");
+    await db.query("DELETE FROM public.holiday_overrides");
+
+    // Seed channels: one active+verified, one inactive, one unverified
+    const chVerified = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('telegram', '{"chat_id":"10001"}'::jsonb, true, true)
+       RETURNING id`
+    );
+    const chInactive = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('telegram', '{"chat_id":"10002"}'::jsonb, true, false)
+       RETURNING id`
+    );
+    const chUnverified = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)
+       RETURNING id`
+    );
+    const verifiedChannelId = chVerified.rows[0]?.id;
+    const inactiveChannelId = chInactive.rows[0]?.id;
+    const unverifiedChannelId = chUnverified.rows[0]?.id;
+    assert.ok(verifiedChannelId);
+    assert.ok(inactiveChannelId);
+    assert.ok(unverifiedChannelId);
+
+    // 1. enqueueNotification idempotency
+    const dueNow = new Date(Date.now() - 5_000);
+    const inserted = await enqueueNotification(pgliteSql, {
+      dedupeKey: "us007-test:2026-07-14:t30:ch1",
+      channelId: verifiedChannelId,
+      payloadJson: { stage: "t30", commuteName: "Morning" },
+      scheduledFor: dueNow,
+      maxAttempts: 3
+    });
+    assert.ok(inserted);
+    assert.equal(inserted.dedupe_key, "us007-test:2026-07-14:t30:ch1");
+    assert.equal(inserted.status, "pending");
+    assert.equal(inserted.max_attempts, 3);
+
+    const duplicate = await enqueueNotification(pgliteSql, {
+      dedupeKey: "us007-test:2026-07-14:t30:ch1",
+      channelId: verifiedChannelId,
+      payloadJson: { stage: "t30", duplicate: true },
+      scheduledFor: dueNow
+    });
+    assert.equal(duplicate, null);
+
+    // 2. getNotificationChannelsByIds
+    const loadedChannels = await getNotificationChannelsByIds(pgliteSql, [
+      verifiedChannelId,
+      inactiveChannelId,
+      verifiedChannelId
+    ]);
+    assert.equal(loadedChannels.length, 2);
+
+    // 3. claim -> rescheduleOutboxRetry -> reclaim -> markOutboxDeadLetter
+    const claimed1 = await claimOutboxBatch(pgliteSql, 5);
+    assert.equal(claimed1.length, 1);
+    const item = claimed1[0];
+    assert.ok(item);
+    assert.equal(item.status, "processing");
+    assert.equal(item.attempts, 1);
+
+    const retryAt = new Date(Date.now() + 60_000);
+    const rescheduled = await rescheduleOutboxRetry(
+      pgliteSql,
+      item.id,
+      retryAt,
+      "transient_503"
+    );
+    assert.ok(rescheduled);
+    assert.equal(rescheduled.status, "pending");
+    assert.equal(rescheduled.locked_at, null);
+    assert.equal(rescheduled.last_error, "transient_503");
+    assert.equal(new Date(rescheduled.scheduled_for).getTime(), retryAt.getTime());
+
+    // Should not be claimed while scheduled_for is in the future
+    const claimedFuture = await claimOutboxBatch(pgliteSql, 5);
+    assert.equal(claimedFuture.length, 0);
+
+    // Force due and reclaim
+    await db.query(
+      `UPDATE public.notification_outbox
+       SET scheduled_for = now() - interval '1 second'
+       WHERE id = $1::uuid`,
+      [item.id]
+    );
+    const claimed2 = await claimOutboxBatch(pgliteSql, 5);
+    assert.equal(claimed2.length, 1);
+    assert.equal(claimed2[0]?.attempts, 2);
+
+    const dead = await markOutboxDeadLetter(pgliteSql, item.id, "permanent_403");
+    assert.ok(dead);
+    assert.equal(dead.status, "dead_letter");
+    assert.equal(dead.locked_at, null);
+    assert.equal(dead.last_error, "permanent_403");
+
+    // 4. loadEvaluationContext
+    const enabledCommute = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ('Office Weekday', 28800, 62, 5, 1.40, true)
+       RETURNING id`
+    );
+    const disabledCommute = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
+       VALUES ('Disabled Commute', 32400, 62, false)
+       RETURNING id`
+    );
+    const enabledId = enabledCommute.rows[0]?.id;
+    const disabledId = disabledCommute.rows[0]?.id;
+    assert.ok(enabledId);
+    assert.ok(disabledId);
+
+    // Insert legs out of seq order to verify seq ASC ordering
+    const leg2Res = await db.query<{ id: string }>(
+      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 24.5)
+       RETURNING id`,
+      [enabledId]
+    );
+    const leg1Res = await db.query<{ id: string }>(
+      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1, 1, 'walk', NULL, NULL, NULL, 6.0)
+       RETURNING id`,
+      [enabledId]
+    );
+    await db.query(
+      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1, 1, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15.0)`,
+      [disabledId]
+    );
+    const transitLegId = leg2Res.rows[0]?.id;
+    assert.ok(transitLegId);
+    assert.ok(leg1Res.rows[0]?.id);
+
+    await db.query(
+      `INSERT INTO public.leg_calibration_state (leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min)
+       VALUES
+         ($1, 'weekday', 7, 6, 2.50, 3.10),
+         ($1, 'saturday', 7, 2, 1.00, 2.00)`,
+      [transitLegId]
+    );
+
+    await db.query(
+      `INSERT INTO public.holiday_overrides (holiday_date, is_holiday, reason, ciclovia_override)
+       VALUES ('2026-07-15', true, 'Special Local Holiday', false)`
+    );
+
+    const overridesOnly = await listHolidayOverrides(pgliteSql);
+    assert.equal(overridesOnly.length, 1);
+    assert.equal(overridesOnly[0]?.holiday_date, "2026-07-15");
+
+    const ctx = await loadEvaluationContext(pgliteSql, "weekday");
+    assert.equal(ctx.dayGroup, "weekday");
+    assert.equal(ctx.commutes.length, 1);
+    assert.equal(ctx.commutes[0]?.commute.id, enabledId);
+    assert.deepEqual(
+      ctx.commutes[0]?.legs.map((l) => l.seq),
+      [1, 2]
+    );
+    assert.equal(ctx.routesById["CAT-R1"]?.system, "zonal_urbano");
+    assert.equal(ctx.routesById["CAT-R1"]?.short_name, "HK635");
+    assert.equal(ctx.routesById["CAT-R2"], undefined);
+    // Only weekday profiles for CAT-R1 (CAT-S1 -> CAT-S3)
+    assert.equal(ctx.legProfiles.length, 1);
+    assert.equal(ctx.legProfiles[0]?.day_group, "weekday");
+    assert.equal(ctx.legProfiles[0]?.hour_bucket, 7);
+    // Only weekday calibration state
+    assert.equal(ctx.calibrationStates.length, 1);
+    assert.equal(ctx.calibrationStates[0]?.day_group, "weekday");
+    assert.equal(ctx.calibrationStates[0]?.n_valid, 6);
+    assert.equal(ctx.holidayOverrides.length, 1);
+    assert.equal(ctx.holidayOverrides[0]?.holiday_date, "2026-07-15");
+    // Only active AND verified channels
+    assert.equal(ctx.activeChannels.length, 1);
+    assert.equal(ctx.activeChannels[0]?.id, verifiedChannelId);
+
+    // 5. upsertCommutePlanToday (insert then update on conflict)
+    const leave1 = new Date("2026-07-14T12:15:00.000Z");
+    const plan1 = await upsertCommutePlanToday(pgliteSql, {
+      commuteId: enabledId,
+      serviceDate: "2026-07-14",
+      computedLeaveAt: leave1,
+      mode: "theoretical_schedule",
+      breakdownJson: { totalBudgetedMin: 45 }
+    });
+    assert.equal(plan1.commute_id, enabledId);
+    assert.equal(plan1.service_date, "2026-07-14");
+    assert.equal(plan1.mode, "theoretical_schedule");
+    assert.equal(new Date(plan1.computed_leave_at).getTime(), leave1.getTime());
+
+    const leave2 = new Date("2026-07-14T12:10:00.000Z");
+    const plan2 = await upsertCommutePlanToday(pgliteSql, {
+      commuteId: enabledId,
+      serviceDate: "2026-07-14",
+      computedLeaveAt: leave2,
+      mode: "calibrated_schedule",
+      breakdownJson: { totalBudgetedMin: 50 }
+    });
+    assert.equal(plan2.id, plan1.id);
+    assert.equal(plan2.mode, "calibrated_schedule");
+    assert.equal(new Date(plan2.computed_leave_at).getTime(), leave2.getTime());
+    assert.deepEqual(plan2.breakdown_json, { totalBudgetedMin: 50 });
   });
 });
