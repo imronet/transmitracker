@@ -1,0 +1,169 @@
+export type TransitSystem =
+  | "troncal"
+  | "zonal_urbano"
+  | "zonal_complementario"
+  | "zonal_especial"
+  | "alimentador"
+  | "dual"
+  | "transmicable";
+
+export type DayGroup = "weekday" | "saturday" | "sunday_holiday";
+
+export type LegType = "walk" | "transit" | "transfer";
+
+export type PlanMode =
+  | "calibrated_schedule"
+  | "theoretical_schedule"
+  | "inactive_service"
+  | "live_adjusted";
+
+export type ObservationStatus = "accepted" | "clamped" | "rejected_outlier";
+
+export type NotificationChannelType = "telegram" | "webpush";
+
+export type OutboxStatus = "pending" | "processing" | "sent" | "dead_letter";
+
+export type JsonObject = Record<string, unknown>;
+
+export interface GtfsSnapshotRow {
+  id: string;
+  version_date: string;
+  source_url: string;
+  sha256: string;
+  loaded_at: Date;
+  is_active: boolean;
+}
+
+export interface TrackedRouteRow {
+  route_id: string;
+  short_name: string;
+  long_name: string | null;
+  rider_codes: string[];
+  system: TransitSystem;
+  direction_label: string | null;
+  updated_at: Date;
+}
+
+export interface TrackedStopRow {
+  stop_id: string;
+  code: string | null;
+  name: string;
+  lat: number;
+  lon: number;
+  parent_station: string | null;
+  updated_at: Date;
+}
+
+export interface RouteLegProfileRow {
+  route_id: string;
+  origin_stop_id: string;
+  dest_stop_id: string;
+  day_group: DayGroup;
+  hour_bucket: number;
+  sched_headway_min: string | null;
+  sched_runtime_min: string | null;
+  first_dep_sec: number | null;
+  last_dep_sec: number | null;
+  operates: boolean;
+  snapshot_id: string | null;
+  updated_at: Date;
+}
+
+export interface CommuteRow {
+  id: string;
+  name: string;
+  target_arrival_sec: number;
+  active_days_mask: number;
+  safety_margin_min: number;
+  z_skew: string;
+  enabled: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface CommuteLegRow {
+  id: string;
+  commute_id: string;
+  seq: number;
+  leg_type: LegType;
+  route_id: string | null;
+  origin_stop_id: string | null;
+  dest_stop_id: string | null;
+  default_minutes: string;
+  cv_h_prior: string | null;
+}
+
+export interface HolidayOverrideRow {
+  holiday_date: string;
+  is_holiday: boolean;
+  reason: string;
+  ciclovia_override: boolean | null;
+}
+
+export interface CommutePlanTodayRow {
+  id: string;
+  commute_id: string;
+  service_date: string;
+  computed_leave_at: Date;
+  mode: PlanMode;
+  breakdown_json: JsonObject;
+  updated_at: Date;
+}
+
+export interface LegObservationRow {
+  id: string;
+  plan_id: string | null;
+  leg_id: string;
+  day_group: DayGroup;
+  hour_bucket: number;
+  raw_minutes: string;
+  sched_minutes: string;
+  status: ObservationStatus;
+  recorded_at: Date;
+}
+
+export interface LegCalibrationStateRow {
+  leg_id: string;
+  day_group: DayGroup;
+  hour_bucket: number;
+  n_valid: number;
+  ewma_bias_min: string;
+  robust_sigma_min: string;
+  rolling_p85_min: string | null;
+  updated_at: Date;
+}
+
+export interface NotificationChannelRow {
+  id: string;
+  type: NotificationChannelType;
+  destination_json: JsonObject;
+  pairing_code_hash: string | null;
+  pairing_expires_at: Date | null;
+  verified: boolean;
+  active: boolean;
+  last_error: string | null;
+  updated_at: Date;
+}
+
+export interface NotificationOutboxRow {
+  id: string;
+  dedupe_key: string;
+  channel_id: string;
+  payload_json: JsonObject;
+  scheduled_for: Date;
+  status: OutboxStatus;
+  attempts: number;
+  max_attempts: number;
+  locked_at: Date | null;
+  sent_at: Date | null;
+  last_error: string | null;
+  created_at: Date;
+}
+
+export interface WorkerHeartbeatRow {
+  worker_name: string;
+  last_seen_at: Date;
+  gtfs_rt_live: boolean;
+  gtfs_version: string | null;
+  meta_json: JsonObject;
+}
