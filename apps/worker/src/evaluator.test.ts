@@ -1,0 +1,295 @@
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import type { PGlite } from "@electric-sql/pglite";
+import type { DbSql } from "@transmitracker/db";
+import {
+  EVALUATOR_WORKER_NAME,
+  bogotaServiceDateSecToUtcDate,
+  isCommuteActiveOnDay,
+  runEvaluatorTick,
+  type NotificationAlertPayload
+} from "./evaluator.js";
+import { createWorkerTestDb } from "./testDbHelper.js";
+
+describe("Schedule Evaluator (US-007)", () => {
+  let db: PGlite;
+  let sql: DbSql;
+
+  before(async () => {
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  it("evaluates active_days_mask bitmask and maps Bogota service times including previousDayOffset = -1", () => {
+    // Mon-Fri = 0b0111110 = 62 (0=Sun .. 6=Sat)
+    const weekdaysMask = 62;
+    assert.equal(isCommuteActiveOnDay(weekdaysMask, 0), false); // Sunday
+    assert.equal(isCommuteActiveOnDay(weekdaysMask, 1), true); // Monday
+    assert.equal(isCommuteActiveOnDay(weekdaysMask, 5), true); // Friday
+    assert.equal(isCommuteActiveOnDay(weekdaysMask, 6), false); // Saturday
+
+    // 2026-07-14 07:15:00 Bogota (UTC-5) => 2026-07-14T12:15:00.000Z
+    const morningUtc = bogotaServiceDateSecToUtcDate("2026-07-14", 7 * 3600 + 15 * 60, 0);
+    assert.equal(morningUtc.toISOString(), "2026-07-14T12:15:00.000Z");
+
+    // 2026-07-14 with previousDayOffset = -1 and 23:30:00 (84600s) => 2026-07-13 23:30 Bogota = 2026-07-14T04:30:00.000Z
+    const prevDayUtc = bogotaServiceDateSecToUtcDate("2026-07-14", 23 * 3600 + 30 * 60, -1);
+    assert.equal(prevDayUtc.toISOString(), "2026-07-14T04:30:00.000Z");
+  });
+
+  it("enqueues staggered t30, t10, and t0 alerts idempotently, respects active_days_mask, and stops after +5 min cutoff", async () => {
+    // Seed route, stops, weekday profiles, channels, and commutes
+    await db.query(
+      `INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+       VALUES ('R-B11', 'B11', ARRAY['B11'], 'troncal')`
+    );
+    await db.query(
+      `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+       VALUES
+         ('S-PORTAL', '1001', 'Portal Sur', 4.5975, -74.1695),
+         ('S-OFFICE', '2001', 'Calle 72', 4.6584, -74.0628)`
+    );
+
+    // Weekday profiles for hours 6, 7, 8: operates = true, headway = 6 min, runtime = 20 min
+    for (const hour of [6, 7, 8]) {
+      await db.query(
+        `INSERT INTO public.route_leg_profiles (
+           route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket,
+           sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec, operates
+         )
+         VALUES ('R-B11', 'S-PORTAL', 'S-OFFICE', 'weekday', $1, 6.00, 20.00, 14400, 82800, true)`,
+        [hour]
+      );
+    }
+
+    // Sunday/holiday profile for B11: does NOT operate (used in next test)
+    for (const hour of [6, 7, 8]) {
+      await db.query(
+        `INSERT INTO public.route_leg_profiles (
+           route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket,
+           sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec, operates
+         )
+         VALUES ('R-B11', 'S-PORTAL', 'S-OFFICE', 'sunday_holiday', $1, NULL, NULL, NULL, NULL, false)`,
+        [hour]
+      );
+    }
+
+    // Channels: 1 active+verified, 1 inactive, 1 unverified
+    const verifiedCh = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('telegram', '{"chat_id":"555001"}'::jsonb, true, true)
+       RETURNING id`
+    );
+    await db.query(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES
+         ('telegram', '{"chat_id":"555002"}'::jsonb, true, false),
+         ('webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)`
+    );
+    const channelId = verifiedCh.rows[0]?.id;
+    assert.ok(channelId);
+
+    // Weekday commute (Mon-Fri = 62), target arrival 08:00 (28800s)
+    const weekdayCommute = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ('Morning Office B11', 28800, 62, 5, 1.40, true)
+       RETURNING id`
+    );
+    const commuteId = weekdayCommute.rows[0]?.id;
+    assert.ok(commuteId);
+
+    // Saturday-only commute (Saturday bit 6 = 64) should be skipped on Tuesday 2026-07-14
+    const saturdayCommute = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ('Saturday Gym', 32400, 64, 5, 1.40, true)
+       RETURNING id`
+    );
+    const saturdayCommuteId = saturdayCommute.rows[0]?.id;
+    assert.ok(saturdayCommuteId);
+
+    await db.query(
+      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1, 2, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0),
+         ($2, 1, 'walk', NULL, NULL, NULL, 10.0)`,
+      [commuteId, saturdayCommuteId]
+    );
+
+    // Tuesday 2026-07-14 (regular weekday). First run early at 05:00 Bogota (10:00Z) to compute plan.
+    const earlyTick = await runEvaluatorTick(
+      { sql },
+      new Date("2026-07-14T10:00:00.000Z")
+    );
+    assert.equal(earlyTick.serviceDate, "2026-07-14");
+    assert.equal(earlyTick.dayGroup, "weekday");
+    assert.equal(earlyTick.dayOfWeek, 2);
+    assert.equal(earlyTick.enabledCommutesCount, 2);
+    assert.equal(earlyTick.activeCommutesCount, 1); // Saturday commute filtered out
+    assert.equal(earlyTick.plansUpsertedCount, 1);
+    assert.equal(earlyTick.notificationsEnqueuedCount, 0);
+
+    // Read computed_leave_at from commute_plans_today
+    const planRes = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+    }>(
+      `SELECT computed_leave_at, mode
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    assert.equal(planRes.rows.length, 1);
+    assert.equal(planRes.rows[0]?.mode, "theoretical_schedule");
+    const leaveAt = new Date(planRes.rows[0]!.computed_leave_at);
+
+    // Tick at leaveAt - 25 min -> triggers t30 only
+    const t30Tick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 25 * 60 * 1000)
+    );
+    assert.equal(t30Tick.notificationsEnqueuedCount, 1);
+    assert.equal(t30Tick.notificationsDeduplicatedCount, 0);
+
+    // Repeated tick at leaveAt - 24 min -> zero duplicates (t30 deduplicated)
+    const t30Repeat = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 24 * 60 * 1000)
+    );
+    assert.equal(t30Repeat.notificationsEnqueuedCount, 0);
+    assert.equal(t30Repeat.notificationsDeduplicatedCount, 1);
+
+    // Tick at leaveAt - 5 min -> t30 deduplicated, t10 newly enqueued
+    const t10Tick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 5 * 60 * 1000)
+    );
+    assert.equal(t10Tick.notificationsEnqueuedCount, 1);
+    assert.equal(t10Tick.notificationsDeduplicatedCount, 1);
+
+    // Tick at leaveAt + 2 min (within +5 min grace window) -> t0 newly enqueued
+    const t0Tick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() + 2 * 60 * 1000)
+    );
+    assert.equal(t0Tick.notificationsEnqueuedCount, 1);
+    assert.equal(t0Tick.notificationsDeduplicatedCount, 2);
+
+    // Verify exact dedupe keys and structured payload_json
+    const outboxRows = await db.query<{
+      dedupe_key: string;
+      channel_id: string;
+      payload_json: NotificationAlertPayload;
+    }>(
+      `SELECT dedupe_key, channel_id, payload_json
+       FROM public.notification_outbox
+       ORDER BY created_at ASC, dedupe_key ASC`
+    );
+    assert.equal(outboxRows.rows.length, 3);
+    assert.deepEqual(
+      outboxRows.rows.map((r) => r.dedupe_key).sort(),
+      [
+        `${commuteId}:2026-07-14:t0:${channelId}`,
+        `${commuteId}:2026-07-14:t10:${channelId}`,
+        `${commuteId}:2026-07-14:t30:${channelId}`
+      ]
+    );
+    const samplePayload = outboxRows.rows[0]!.payload_json;
+    assert.equal(samplePayload.commuteId, commuteId);
+    assert.equal(samplePayload.commuteName, "Morning Office B11");
+    assert.equal(samplePayload.serviceDate, "2026-07-14");
+    assert.equal(samplePayload.mode, "theoretical_schedule");
+    assert.equal(samplePayload.targetArrivalSec, 28800);
+    assert.equal(typeof samplePayload.recommendedLeaveSec, "number");
+    assert.equal(typeof samplePayload.recommendedLeaveClock, "string");
+    assert.ok(samplePayload.totalBudgetedMin > 25);
+    assert.equal(samplePayload.breakdown.legs.length, 2);
+    assert.deepEqual(samplePayload.inactiveReasons, []);
+
+    // Late catch-up cutoff: clear outbox and run at leaveAt + 6 min (> 5 min grace) -> zero notifications
+    await db.query("DELETE FROM public.notification_outbox");
+    const lateTick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() + 6 * 60 * 1000)
+    );
+    assert.equal(lateTick.notificationsEvaluatedCount, 0);
+    assert.equal(lateTick.notificationsEnqueuedCount, 0);
+
+    // Verify heartbeat row updated for worker_name = 'evaluator'
+    const hbRes = await db.query<{
+      worker_name: string;
+      meta_json: Record<string, unknown>;
+    }>(
+      `SELECT worker_name, meta_json
+       FROM public.worker_heartbeats
+       WHERE worker_name = $1`,
+      [EVALUATOR_WORKER_NAME]
+    );
+    assert.equal(hbRes.rows.length, 1);
+    assert.equal(hbRes.rows[0]?.meta_json.service_date, "2026-07-14");
+    assert.equal(hbRes.rows[0]?.meta_json.plans_upserted, 1);
+  });
+
+  it("enqueues a single inactive_service warning for B11 on Monday holiday 2026-07-13 inside [targetArrival - 90m, targetArrival)", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+
+    // 2026-07-13 is Monday, National Day of Religious Freedom (Law 2578 of 2026) -> dayGroup = 'sunday_holiday'.
+    // Morning Office B11 has active_days_mask = 62 (includes Monday) and target_arrival_sec = 08:00 (28800).
+    // B11 profile for sunday_holiday has operates = false -> mode = 'inactive_service'.
+
+    // 06:00 Bogota (11:00Z) is 120 min before 08:00 -> outside [06:30, 08:00), should NOT enqueue
+    const tooEarly = await runEvaluatorTick(
+      { sql },
+      new Date("2026-07-13T11:00:00.000Z")
+    );
+    assert.equal(tooEarly.serviceDate, "2026-07-13");
+    assert.equal(tooEarly.dayGroup, "sunday_holiday");
+    assert.equal(tooEarly.plansUpsertedCount, 1);
+    assert.equal(tooEarly.notificationsEnqueuedCount, 0);
+
+    const planRes = await db.query<{ mode: string }>(
+      `SELECT mode FROM public.commute_plans_today WHERE service_date = '2026-07-13'::date`
+    );
+    assert.equal(planRes.rows[0]?.mode, "inactive_service");
+
+    // 06:45 Bogota (11:45Z) is inside [06:30, 08:00) -> enqueues 1 inactive_service alert
+    const insideWindow = await runEvaluatorTick(
+      { sql },
+      new Date("2026-07-13T11:45:00.000Z")
+    );
+    assert.equal(insideWindow.notificationsEnqueuedCount, 1);
+
+    // 07:15 Bogota (12:15Z) -> deduplicated, zero new alerts
+    const repeatWindow = await runEvaluatorTick(
+      { sql },
+      new Date("2026-07-13T12:15:00.000Z")
+    );
+    assert.equal(repeatWindow.notificationsEnqueuedCount, 0);
+    assert.equal(repeatWindow.notificationsDeduplicatedCount, 1);
+
+    const outboxRes = await db.query<{
+      dedupe_key: string;
+      payload_json: NotificationAlertPayload;
+    }>("SELECT dedupe_key, payload_json FROM public.notification_outbox");
+    assert.equal(outboxRes.rows.length, 1);
+    assert.match(outboxRes.rows[0]!.dedupe_key, /:2026-07-13:inactive_service:/);
+    assert.equal(outboxRes.rows[0]!.payload_json.stage, "inactive_service");
+    assert.equal(outboxRes.rows[0]!.payload_json.mode, "inactive_service");
+    assert.equal(outboxRes.rows[0]!.payload_json.recommendedLeaveSec, null);
+    assert.equal(outboxRes.rows[0]!.payload_json.inactiveReasons.length, 1);
+    assert.equal(outboxRes.rows[0]!.payload_json.inactiveReasons[0]?.code, "route_not_operating");
+
+    // 08:00 Bogota (13:00Z) -> at/after targetArrivalSec, does NOT enqueue
+    await db.query("DELETE FROM public.notification_outbox");
+    const afterTarget = await runEvaluatorTick(
+      { sql },
+      new Date("2026-07-13T13:00:00.000Z")
+    );
+    assert.equal(afterTarget.notificationsEnqueuedCount, 0);
+  });
+});

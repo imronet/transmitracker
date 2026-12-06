@@ -1,0 +1,263 @@
+import type { DbSql } from "./outbox.js";
+import type {
+  CommuteLegRow,
+  CommutePlanTodayRow,
+  CommuteRow,
+  DayGroup,
+  HolidayOverrideRow,
+  JsonObject,
+  LegCalibrationStateRow,
+  NotificationChannelRow,
+  PlanMode,
+  RouteLegProfileRow,
+  TransitSystem
+} from "./schema.js";
+
+export interface CommuteWithLegs {
+  commute: CommuteRow;
+  legs: CommuteLegRow[];
+}
+
+export interface TrackedRouteInfo {
+  route_id: string;
+  short_name: string;
+  system: TransitSystem;
+}
+
+export interface EvaluationContext {
+  dayGroup: DayGroup;
+  commutes: CommuteWithLegs[];
+  routesById: Record<string, TrackedRouteInfo>;
+  legProfiles: RouteLegProfileRow[];
+  calibrationStates: LegCalibrationStateRow[];
+  holidayOverrides: HolidayOverrideRow[];
+  activeChannels: NotificationChannelRow[];
+}
+
+export interface UpsertCommutePlanTodayInput {
+  commuteId: string;
+  serviceDate: string;
+  computedLeaveAt: Date;
+  mode: PlanMode;
+  breakdownJson: JsonObject;
+}
+
+/**
+ * Lists all configured Colombia calendar holiday overrides ordered chronologically.
+ */
+export async function listHolidayOverrides(sql: DbSql): Promise<HolidayOverrideRow[]> {
+  return sql<HolidayOverrideRow[]>`
+    SELECT
+      holiday_date::text AS holiday_date,
+      is_holiday,
+      reason,
+      ciclovia_override
+    FROM public.holiday_overrides
+    ORDER BY holiday_date ASC
+  `;
+}
+
+/**
+ * Loads all relational state required for a deterministic schedule evaluation tick
+ * for the resolved `dayGroup` using compact, targeted queries:
+ * - enabled commutes with ordered `commute_legs` (`seq ASC`)
+ * - route system and short_name metadata from `tracked_routes`
+ * - matching `route_leg_profiles` for `dayGroup`
+ * - matching `leg_calibration_state` for those legs and `dayGroup`
+ * - `holiday_overrides`
+ * - active and verified `notification_channels`
+ */
+export async function loadEvaluationContext(
+  sql: DbSql,
+  dayGroup: DayGroup
+): Promise<EvaluationContext> {
+  const [commuteRows, holidayOverrides, activeChannels] = await Promise.all([
+    sql<CommuteRow[]>`
+      SELECT *
+      FROM public.commutes
+      WHERE enabled = true
+      ORDER BY created_at ASC, id ASC
+    `,
+    listHolidayOverrides(sql),
+    sql<NotificationChannelRow[]>`
+      SELECT *
+      FROM public.notification_channels
+      WHERE active = true
+        AND verified = true
+      ORDER BY updated_at ASC, id ASC
+    `
+  ]);
+
+  if (commuteRows.length === 0) {
+    return {
+      dayGroup,
+      commutes: [],
+      routesById: {},
+      legProfiles: [],
+      calibrationStates: [],
+      holidayOverrides,
+      activeChannels
+    };
+  }
+
+  const commuteIdsJson = JSON.stringify(commuteRows.map((c) => c.id));
+  const allLegs = await sql<CommuteLegRow[]>`
+    SELECT *
+    FROM public.commute_legs
+    WHERE commute_id IN (
+      SELECT value::uuid
+      FROM jsonb_array_elements_text(${commuteIdsJson}::jsonb)
+    )
+    ORDER BY commute_id ASC, seq ASC
+  `;
+
+  const legsByCommuteId = new Map<string, CommuteLegRow[]>();
+  const referencedRouteIds = new Set<string>();
+  const legIds: string[] = [];
+  const transitTuplesMap = new Map<
+    string,
+    { route_id: string; origin_stop_id: string; dest_stop_id: string }
+  >();
+
+  for (const leg of allLegs) {
+    legIds.push(leg.id);
+    const list = legsByCommuteId.get(leg.commute_id) ?? [];
+    list.push(leg);
+    legsByCommuteId.set(leg.commute_id, list);
+
+    if (leg.route_id !== null) {
+      referencedRouteIds.add(leg.route_id);
+    }
+    if (
+      leg.leg_type === "transit" &&
+      leg.route_id !== null &&
+      leg.origin_stop_id !== null &&
+      leg.dest_stop_id !== null
+    ) {
+      const key = `${leg.route_id}|${leg.origin_stop_id}|${leg.dest_stop_id}`;
+      if (!transitTuplesMap.has(key)) {
+        transitTuplesMap.set(key, {
+          route_id: leg.route_id,
+          origin_stop_id: leg.origin_stop_id,
+          dest_stop_id: leg.dest_stop_id
+        });
+      }
+    }
+  }
+
+  const routeIdsArray = Array.from(referencedRouteIds);
+  const transitTuplesArray = Array.from(transitTuplesMap.values());
+
+  const [routeRows, legProfiles, calibrationStates] = await Promise.all([
+    routeIdsArray.length > 0
+      ? sql<TrackedRouteInfo[]>`
+          SELECT route_id, short_name, system
+          FROM public.tracked_routes
+          WHERE route_id IN (
+            SELECT value
+            FROM jsonb_array_elements_text(${JSON.stringify(routeIdsArray)}::jsonb)
+          )
+        `
+      : Promise.resolve([] as TrackedRouteInfo[]),
+    transitTuplesArray.length > 0
+      ? sql<RouteLegProfileRow[]>`
+          SELECT p.*
+          FROM public.route_leg_profiles AS p
+          INNER JOIN jsonb_to_recordset(${JSON.stringify(transitTuplesArray)}::jsonb) AS t(
+            route_id text,
+            origin_stop_id text,
+            dest_stop_id text
+          )
+            ON p.route_id = t.route_id
+           AND p.origin_stop_id = t.origin_stop_id
+           AND p.dest_stop_id = t.dest_stop_id
+          WHERE p.day_group = ${dayGroup}
+          ORDER BY p.route_id ASC, p.origin_stop_id ASC, p.dest_stop_id ASC, p.hour_bucket ASC
+        `
+      : Promise.resolve([] as RouteLegProfileRow[]),
+    legIds.length > 0
+      ? sql<LegCalibrationStateRow[]>`
+          SELECT *
+          FROM public.leg_calibration_state
+          WHERE day_group = ${dayGroup}
+            AND leg_id IN (
+              SELECT value::uuid
+              FROM jsonb_array_elements_text(${JSON.stringify(legIds)}::jsonb)
+            )
+          ORDER BY leg_id ASC, hour_bucket ASC
+        `
+      : Promise.resolve([] as LegCalibrationStateRow[])
+  ]);
+
+  const routesById: Record<string, TrackedRouteInfo> = {};
+  for (const route of routeRows) {
+    routesById[route.route_id] = route;
+  }
+
+  const commutes: CommuteWithLegs[] = commuteRows.map((commute) => ({
+    commute,
+    legs: legsByCommuteId.get(commute.id) ?? []
+  }));
+
+  return {
+    dayGroup,
+    commutes,
+    routesById,
+    legProfiles,
+    calibrationStates,
+    holidayOverrides,
+    activeChannels
+  };
+}
+
+/**
+ * Inserts or updates the computed daily schedule plan in `public.commute_plans_today`
+ * keyed by `(commute_id, service_date)`.
+ */
+export async function upsertCommutePlanToday(
+  sql: DbSql,
+  plan: UpsertCommutePlanTodayInput
+): Promise<CommutePlanTodayRow> {
+  const computedLeaveIso = plan.computedLeaveAt.toISOString();
+  const breakdownJson = JSON.stringify(plan.breakdownJson);
+
+  const rows = await sql<CommutePlanTodayRow[]>`
+    INSERT INTO public.commute_plans_today (
+      commute_id,
+      service_date,
+      computed_leave_at,
+      mode,
+      breakdown_json,
+      updated_at
+    )
+    VALUES (
+      ${plan.commuteId}::uuid,
+      ${plan.serviceDate}::date,
+      ${computedLeaveIso}::timestamptz,
+      ${plan.mode},
+      ${breakdownJson}::jsonb,
+      now()
+    )
+    ON CONFLICT (commute_id, service_date) DO UPDATE SET
+      computed_leave_at = EXCLUDED.computed_leave_at,
+      mode = EXCLUDED.mode,
+      breakdown_json = EXCLUDED.breakdown_json,
+      updated_at = now()
+    RETURNING
+      id,
+      commute_id,
+      service_date::text AS service_date,
+      computed_leave_at,
+      mode,
+      breakdown_json,
+      updated_at
+  `;
+
+  const row = rows[0];
+  if (!row) {
+    throw new Error(
+      `Failed to upsert commute_plans_today for commute ${plan.commuteId} on ${plan.serviceDate}.`
+    );
+  }
+  return row;
+}

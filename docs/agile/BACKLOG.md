@@ -14,7 +14,7 @@
 ## Sprint 2 - GTFS Streaming & Worker Engine (`apps/worker`)
 
 - **US-006** `[Done]`: Streaming GTFS downloader and selective `stop_times.txt` filter (bounded memory, zero full-file load).
-- **US-007** `[Todo]`: Worker deterministic alert evaluator and SQL notification queue producer.
+- **US-007** `[Done]`: Worker deterministic alert evaluator, channel-agnostic SKIP LOCKED outbox dispatcher, and 24/7 runtime coordinator.
 - **US-008** `[Todo]`: Telegram Bot notification dispatcher with idempotent retry loop.
 
 ## Sprint 3 - Web PWA & Owner Dashboard (`apps/web`)

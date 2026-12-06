@@ -1,7 +1,52 @@
 import type postgres from "postgres";
-import type { NotificationOutboxRow } from "./schema.js";
+import type {
+  JsonObject,
+  NotificationChannelRow,
+  NotificationOutboxRow
+} from "./schema.js";
 
 export type DbSql = postgres.Sql;
+
+export interface EnqueueNotificationInput {
+  dedupeKey: string;
+  channelId: string;
+  payloadJson: JsonObject;
+  scheduledFor: Date;
+  maxAttempts?: number | undefined;
+}
+
+/**
+ * Idempotently inserts a notification into `public.notification_outbox`.
+ * Returns the inserted row, or `null` if an item with the same `dedupeKey` already exists.
+ */
+export async function enqueueNotification(
+  sql: DbSql,
+  input: EnqueueNotificationInput
+): Promise<NotificationOutboxRow | null> {
+  const maxAttempts = Math.max(1, Math.trunc(input.maxAttempts ?? 5));
+  const payloadJson = JSON.stringify(input.payloadJson);
+  const scheduledForIso = input.scheduledFor.toISOString();
+
+  const rows = await sql<NotificationOutboxRow[]>`
+    INSERT INTO public.notification_outbox (
+      dedupe_key,
+      channel_id,
+      payload_json,
+      scheduled_for,
+      max_attempts
+    )
+    VALUES (
+      ${input.dedupeKey},
+      ${input.channelId}::uuid,
+      ${payloadJson}::jsonb,
+      ${scheduledForIso}::timestamptz,
+      ${maxAttempts}
+    )
+    ON CONFLICT (dedupe_key) DO NOTHING
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
 
 /**
  * Atomically claims up to `batchLimit` pending outbox rows whose `scheduled_for`
@@ -20,6 +65,30 @@ export async function claimOutboxBatch(
 }
 
 /**
+ * Loads notification channel metadata for the provided channel IDs.
+ */
+export async function getNotificationChannelsByIds(
+  sql: DbSql,
+  channelIds: readonly string[]
+): Promise<NotificationChannelRow[]> {
+  const uniqueIds = Array.from(new Set(channelIds));
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const idsJson = JSON.stringify(uniqueIds);
+  const rows = await sql<NotificationChannelRow[]>`
+    SELECT *
+    FROM public.notification_channels
+    WHERE id IN (
+      SELECT value::uuid
+      FROM jsonb_array_elements_text(${idsJson}::jsonb)
+    )
+  `;
+  return rows;
+}
+
+/**
  * Marks a processing outbox item as sent and clears its lock metadata.
  */
 export async function markOutboxSent(
@@ -33,7 +102,54 @@ export async function markOutboxSent(
       sent_at = now(),
       locked_at = NULL,
       last_error = NULL
-    WHERE id = ${id}
+    WHERE id = ${id}::uuid
+      AND status = 'processing'
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Transitions a claimed `processing` outbox row back to `pending` for a future retry
+ * at `nextScheduledFor`, clearing `locked_at` and recording `errorMessage`.
+ */
+export async function rescheduleOutboxRetry(
+  sql: DbSql,
+  id: string,
+  nextScheduledFor: Date,
+  errorMessage: string
+): Promise<NotificationOutboxRow | null> {
+  const nextScheduledIso = nextScheduledFor.toISOString();
+  const rows = await sql<NotificationOutboxRow[]>`
+    UPDATE public.notification_outbox
+    SET
+      status = 'pending',
+      scheduled_for = ${nextScheduledIso}::timestamptz,
+      locked_at = NULL,
+      last_error = ${errorMessage}
+    WHERE id = ${id}::uuid
+      AND status = 'processing'
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Marks a claimed `processing` outbox row as `dead_letter`, clearing `locked_at`
+ * and recording the terminal `errorMessage`.
+ */
+export async function markOutboxDeadLetter(
+  sql: DbSql,
+  id: string,
+  errorMessage: string
+): Promise<NotificationOutboxRow | null> {
+  const rows = await sql<NotificationOutboxRow[]>`
+    UPDATE public.notification_outbox
+    SET
+      status = 'dead_letter',
+      locked_at = NULL,
+      last_error = ${errorMessage}
+    WHERE id = ${id}::uuid
       AND status = 'processing'
     RETURNING *
   `;
@@ -66,7 +182,7 @@ export async function markOutboxFailed(
       END,
       locked_at = NULL,
       last_error = ${errorMessage}
-    WHERE id = ${id}
+    WHERE id = ${id}::uuid
       AND status = 'processing'
     RETURNING *
   `;
