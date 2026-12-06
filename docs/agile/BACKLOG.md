@@ -7,7 +7,7 @@
 
 ## Sprint 1 - Pure Deterministic Core (`packages/core`)
 
-- **US-003** `[Todo]`: Colombia calendar & holiday engine (Ley Emiliani, Easter-based holidays, Bogota `America/Bogota` timezone handling).
+- **US-003** `[Done]`: Colombia calendar & holiday engine (Ley Emiliani, Easter-based holidays, Law 2578 of 2026, Ciclovia window, and GTFS extended time utilities).
 - **US-004** `[Todo]`: Osuna-Newell + RSS backward scheduling engine (deterministic departure window calculation).
 - **US-005** `[Todo]`: EWMA/MAD walking & boarding time calibrator with Zod contracts.
 
