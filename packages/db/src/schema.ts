@@ -118,6 +118,15 @@ export interface CommutePlanTodayRow {
   updated_at: Date;
 }
 
+export interface TripCheckinRow {
+  id: string;
+  plan_id: string;
+  event_key: string;
+  leg_id: string | null;
+  recorded_at: Date;
+  telegram_callback_id: string | null;
+}
+
 export interface LegObservationRow {
   id: string;
   plan_id: string | null;

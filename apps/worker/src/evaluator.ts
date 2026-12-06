@@ -72,7 +72,16 @@ export interface AlertBreakdownLegSummary {
   waitRegime: string;
 }
 
+export interface AlertTransitLegDescriptor {
+  legId: string;
+  seq: number;
+  label: string;
+  routeId: string;
+  routeShortName: string;
+}
+
 export interface NotificationAlertPayload {
+  planId: string;
   commuteId: string;
   commuteName: string;
   serviceDate: string;
@@ -82,6 +91,7 @@ export interface NotificationAlertPayload {
   recommendedLeaveSec: number | null;
   recommendedLeaveClock: string | null;
   totalBudgetedMin: number;
+  transitLegs: AlertTransitLegDescriptor[];
   breakdown: {
     totalMeanMin: number;
     rssSigmaMin: number;
@@ -233,13 +243,32 @@ function mapCommuteLegsToSchedulerInput(
 }
 
 function buildAlertPayload(
+  planId: string,
   commuteId: string,
   commuteName: string,
   serviceDate: string,
   stage: AlertStage,
-  schedule: ScheduleResult
+  schedule: ScheduleResult,
+  entry: CommuteWithLegs,
+  routesById: Readonly<Record<string, TrackedRouteInfo>>
 ): NotificationAlertPayload {
+  const transitLegs: AlertTransitLegDescriptor[] = [];
+  for (const leg of entry.legs) {
+    if (leg.leg_type !== "transit" || leg.route_id === null) {
+      continue;
+    }
+    const routeShortName = routesById[leg.route_id]?.short_name ?? leg.route_id;
+    transitLegs.push({
+      legId: leg.id,
+      seq: leg.seq,
+      label: routeShortName,
+      routeId: leg.route_id,
+      routeShortName
+    });
+  }
+
   return {
+    planId,
     commuteId,
     commuteName,
     serviceDate,
@@ -249,6 +278,7 @@ function buildAlertPayload(
     recommendedLeaveSec: schedule.recommendedLeaveSec,
     recommendedLeaveClock: schedule.recommendedLeaveClock,
     totalBudgetedMin: schedule.totalBudgetedMin,
+    transitLegs,
     breakdown: {
       totalMeanMin: schedule.totalMeanMin,
       rssSigmaMin: schedule.rssSigmaMin,
@@ -304,7 +334,8 @@ export async function runEvaluatorTick(
   }));
 
   const serviceDay = resolveServiceDay(serviceDate, holidayOverrides);
-  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup);
+  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate);
+  const skippedCommuteIds = new Set<string>(ctx.skippedCommuteIds);
 
   const profileMap = new Map<string, LegProfileSnapshot>();
   for (const row of ctx.legProfiles) {
@@ -402,7 +433,7 @@ export async function runEvaluatorTick(
             schedule.previousDayOffset
           );
 
-    await upsertCommutePlanToday(deps.sql, {
+    const upsertedPlan = await upsertCommutePlanToday(deps.sql, {
       commuteId: commute.id,
       serviceDate,
       computedLeaveAt,
@@ -410,6 +441,15 @@ export async function runEvaluatorTick(
       breakdownJson: schedule as unknown as JsonObject
     });
     plansUpsertedCount += 1;
+
+    if (skippedCommuteIds.has(commute.id)) {
+      deps.logger?.info("evaluator", "Skipping alerts for commute marked skipped today", {
+        commuteId: commute.id,
+        planId: upsertedPlan.id,
+        serviceDate
+      });
+      continue;
+    }
 
     if (ctx.activeChannels.length === 0) {
       continue;
@@ -438,11 +478,14 @@ export async function runEvaluatorTick(
 
     for (const stage of stagesToTrigger) {
       const payload = buildAlertPayload(
+        upsertedPlan.id,
         commute.id,
         commute.name,
         serviceDate,
         stage,
-        schedule
+        schedule,
+        entry,
+        ctx.routesById
       );
 
       for (const channel of ctx.activeChannels) {

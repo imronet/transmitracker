@@ -7,6 +7,7 @@ import {
   DEFAULT_GTFS_SYNC_HOUR_BOGOTA,
   DEFAULT_GTFS_SYNC_MINUTE_BOGOTA,
   DEFAULT_OUTBOX_POLL_INTERVAL_MS,
+  DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC,
   createWorkerRuntime,
   parseWorkerConfig,
   shouldRunDailyGtfsSync
@@ -28,6 +29,8 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(defaults.gtfsSyncHourBogota, DEFAULT_GTFS_SYNC_HOUR_BOGOTA);
     assert.equal(defaults.gtfsSyncMinuteBogota, DEFAULT_GTFS_SYNC_MINUTE_BOGOTA);
     assert.equal(defaults.gtfsDataDir, DEFAULT_GTFS_DATA_DIR);
+    assert.equal(defaults.telegramBotToken, undefined);
+    assert.equal(defaults.telegramPollTimeoutSec, DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC);
 
     const custom = parseWorkerConfig({
       DATABASE_URL_SESSION: "postgresql://user:pass@localhost:5432/postgres",
@@ -36,7 +39,9 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
       ENABLE_GTFS_DAILY_SYNC: "false",
       GTFS_SYNC_HOUR_BOGOTA: "4",
       GTFS_SYNC_MINUTE_BOGOTA: "15",
-      GTFS_DATA_DIR: "/var/tmp/gtfs"
+      GTFS_DATA_DIR: "/var/tmp/gtfs",
+      TELEGRAM_BOT_TOKEN: "  12345:sample-token  ",
+      TELEGRAM_POLL_TIMEOUT_SEC: "25"
     });
     assert.equal(custom.evaluatorIntervalMs, 30_000);
     assert.equal(custom.outboxPollIntervalMs, 5_000);
@@ -44,6 +49,14 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(custom.gtfsSyncHourBogota, 4);
     assert.equal(custom.gtfsSyncMinuteBogota, 15);
     assert.equal(custom.gtfsDataDir, "/var/tmp/gtfs");
+    assert.equal(custom.telegramBotToken, "12345:sample-token");
+    assert.equal(custom.telegramPollTimeoutSec, 25);
+
+    const blankToken = parseWorkerConfig({
+      DATABASE_URL_SESSION: "postgresql://user:pass@localhost:5432/postgres",
+      TELEGRAM_BOT_TOKEN: "   "
+    });
+    assert.equal(blankToken.telegramBotToken, undefined);
 
     assert.throws(
       () => parseWorkerConfig({}),
@@ -295,5 +308,65 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(res2.timedOut, true);
     assert.equal(dbClosedOnTimeout, true);
     releaseHungTick?.();
+  });
+
+  it("wires Telegram poller when TELEGRAM_BOT_TOKEN is configured and skips it when omitted", async () => {
+    const logsNoToken: string[] = [];
+    const runtimeWithoutToken = createWorkerRuntime({
+      config: {
+        databaseUrlSession: "postgresql://unused",
+        evaluatorIntervalMs: 5000,
+        outboxPollIntervalMs: 5000,
+        enableGtfsDailySync: false,
+        gtfsSyncHourBogota: 3,
+        gtfsSyncMinuteBogota: 30,
+        gtfsDataDir: "/tmp/gtfs-test"
+      },
+      logger: createLogger({ write: (line) => logsNoToken.push(line) }),
+      closeDb: async () => undefined,
+      evaluatorTickFn: async () => undefined,
+      outboxTickFn: async () => undefined
+    });
+    assert.equal(runtimeWithoutToken.isTelegramEnabled(), false);
+    runtimeWithoutToken.start();
+    await runtimeWithoutToken.stop("test");
+    assert.ok(
+      logsNoToken.some((l) => l.includes("LoggingFallbackAdapter") && l.includes("skipping Telegram poller"))
+    );
+
+    let pollerStarted = false;
+    let pollerStopped = false;
+    const runtimeWithToken = createWorkerRuntime({
+      config: {
+        databaseUrlSession: "postgresql://unused",
+        evaluatorIntervalMs: 5000,
+        outboxPollIntervalMs: 5000,
+        enableGtfsDailySync: false,
+        gtfsSyncHourBogota: 3,
+        gtfsSyncMinuteBogota: 30,
+        gtfsDataDir: "/tmp/gtfs-test",
+        telegramBotToken: "12345:SECRET_RUNTIME_TOKEN",
+        telegramPollTimeoutSec: 20
+      },
+      logger: createLogger({ write: () => undefined }),
+      closeDb: async () => undefined,
+      evaluatorTickFn: async () => undefined,
+      outboxTickFn: async () => undefined,
+      adapters: {},
+      telegramPoller: {
+        start: () => {
+          pollerStarted = true;
+        },
+        stop: async () => {
+          pollerStopped = true;
+        },
+        isRunning: () => pollerStarted && !pollerStopped
+      }
+    });
+    assert.equal(runtimeWithToken.isTelegramEnabled(), true);
+    runtimeWithToken.start();
+    assert.equal(pollerStarted, true);
+    await runtimeWithToken.stop("SIGTERM");
+    assert.equal(pollerStopped, true);
   });
 });

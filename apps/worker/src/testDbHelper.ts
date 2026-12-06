@@ -69,7 +69,8 @@ export async function createWorkerTestDb(): Promise<{ db: PGlite; sql: DbSql }> 
   for (const fileName of [
     "0001_initial_schema.sql",
     "0002_rls_and_outbox_functions.sql",
-    "0003_route_patterns.sql"
+    "0003_route_patterns.sql",
+    "0004_trip_checkins.sql"
   ]) {
     const migrationSql = await readFile(path.join(MIGRATIONS_DIR, fileName), "utf8");
     await db.exec(migrationSql);

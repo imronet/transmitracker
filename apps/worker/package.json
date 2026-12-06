@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "tsc && node --test dist/index.test.js dist/evaluator.test.js dist/outbox-dispatcher.test.js dist/runtime.test.js dist/gtfs/downloader.test.js dist/gtfs/parser.test.js dist/gtfs/sync.test.js"
+    "pair-telegram": "node dist/telegram/pair-cli.js",
+    "test": "tsc && node --test dist/index.test.js dist/evaluator.test.js dist/outbox-dispatcher.test.js dist/runtime.test.js dist/gtfs/downloader.test.js dist/gtfs/parser.test.js dist/gtfs/sync.test.js dist/telegram/callbacks.test.js dist/telegram/adapter.test.js dist/telegram/poller.test.js"
   },
   "dependencies": {
     "@transmitracker/core": "workspace:*",
