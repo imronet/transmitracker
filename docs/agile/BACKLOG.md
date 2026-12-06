@@ -9,7 +9,7 @@
 
 - **US-003** `[Done]`: Colombia calendar & holiday engine (Ley Emiliani, Easter-based holidays, Law 2578 of 2026, Ciclovia window, and GTFS extended time utilities).
 - **US-004** `[Done]`: Osuna-Newell + RSS backward scheduling engine (deterministic departure window calculation).
-- **US-005** `[Todo]`: EWMA/MAD walking & boarding time calibrator with Zod contracts.
+- **US-005** `[Done]`: EWMA/MAD walking & boarding time calibrator with Zod contracts.
 
 ## Sprint 2 - GTFS Streaming & Worker Engine (`apps/worker`)
 
