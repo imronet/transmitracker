@@ -2,8 +2,8 @@
 
 ## Sprint 0 - Foundation & Data Schema
 
-- **US-001** `[In Progress]`: Monorepo foundation (`pnpm` workspaces, strict TypeScript base, `packages/core`, `packages/db`, `apps/web`, `apps/worker`, `supabase/migrations/.gitkeep`, `AGENTS.md`, Agile docs, `README.md`).
-- **US-002** `[Todo]`: Supabase Postgres schema, single-owner RLS policies, and SQL migration pipeline (`supabase/migrations/`).
+- **US-001** `[Done]`: Monorepo foundation (`pnpm` workspaces, strict TypeScript base, `packages/core`, `packages/db`, `apps/web`, `apps/worker`, `supabase/migrations/.gitkeep`, `AGENTS.md`, Agile docs, `README.md`).
+- **US-002** `[Done]`: Supabase Postgres schema, single-owner RLS policies, outbox queue functions, and PGlite integration tests (`supabase/migrations/`, `packages/db`).
 
 ## Sprint 1 - Pure Deterministic Core (`packages/core`)
 
