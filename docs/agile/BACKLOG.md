@@ -1,0 +1,33 @@
+# TransMiTracker Agile Backlog
+
+## Sprint 0 - Foundation & Data Schema
+
+- **US-001** `[In Progress]`: Monorepo foundation (`pnpm` workspaces, strict TypeScript base, `packages/core`, `packages/db`, `apps/web`, `apps/worker`, `supabase/migrations/.gitkeep`, `AGENTS.md`, Agile docs, `README.md`).
+- **US-002** `[Todo]`: Supabase Postgres schema, single-owner RLS policies, and SQL migration pipeline (`supabase/migrations/`).
+
+## Sprint 1 - Pure Deterministic Core (`packages/core`)
+
+- **US-003** `[Todo]`: Colombia calendar & holiday engine (Ley Emiliani, Easter-based holidays, Bogota `America/Bogota` timezone handling).
+- **US-004** `[Todo]`: Osuna-Newell + RSS backward scheduling engine (deterministic departure window calculation).
+- **US-005** `[Todo]`: EWMA/MAD walking & boarding time calibrator with Zod contracts.
+
+## Sprint 2 - GTFS Streaming & Worker Engine (`apps/worker`)
+
+- **US-006** `[Todo]`: Streaming GTFS downloader and selective `stop_times.txt` filter (bounded memory, zero full-file load).
+- **US-007** `[Todo]`: Worker deterministic alert evaluator and SQL notification queue producer.
+- **US-008** `[Todo]`: Telegram Bot notification dispatcher with idempotent retry loop.
+
+## Sprint 3 - Web PWA & Owner Dashboard (`apps/web`)
+
+- **US-009** `[Todo]`: Single-owner Supabase authentication and protected Next.js App Router shell.
+- **US-010** `[Todo]`: Commute rules, favorite stops/routes, and schedule configuration UI.
+- **US-011** `[Todo]`: Live departure countdown, calibration feedback actions, and alert history view.
+
+## Sprint 4 - Hardening & Secondary Delivery
+
+- **US-012** `[Todo]`: Declarative Web Push subscription management and fallback delivery channel.
+- **US-013** `[Todo]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
+
+## Icebox (Out of Current Scope)
+
+- **US-014** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline is validated).

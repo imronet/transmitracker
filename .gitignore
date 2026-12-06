@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Local data and artifacts
+data/
+*.sqlite
+*.sqlite3
+*.db
+*.zip
+*.tar.gz
+
+# Logs and OS files
+logs/
+*.log
+.DS_Store
+Thumbs.db
