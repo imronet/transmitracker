@@ -58,6 +58,12 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     });
     assert.equal(blankToken.telegramBotToken, undefined);
 
+    const cacheDirFallback = parseWorkerConfig({
+      DATABASE_URL_SESSION: "postgresql://user:pass@localhost:5432/postgres",
+      GTFS_CACHE_DIR: "/var/cache/transmitracker-gtfs"
+    });
+    assert.equal(cacheDirFallback.gtfsDataDir, "/var/cache/transmitracker-gtfs");
+
     assert.throws(
       () => parseWorkerConfig({}),
       /DATABASE_URL_SESSION/
@@ -368,5 +374,45 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(pollerStarted, true);
     await runtimeWithToken.stop("SIGTERM");
     assert.equal(pollerStopped, true);
+  });
+
+  it("US-012: runs on-demand profile backfill before each evaluation tick and isolates backfill errors", async () => {
+    const events: string[] = [];
+    let backfillCalls = 0;
+
+    const runtime = createWorkerRuntime({
+      config: {
+        databaseUrlSession: "postgresql://unused",
+        evaluatorIntervalMs: 25,
+        outboxPollIntervalMs: 5000,
+        enableGtfsDailySync: false,
+        gtfsSyncHourBogota: 3,
+        gtfsSyncMinuteBogota: 30,
+        gtfsDataDir: "/tmp/gtfs-backfill-runtime"
+      },
+      logger: createLogger({ write: () => undefined }),
+      closeDb: async () => undefined,
+      outboxTickFn: async () => undefined,
+      profileBackfillFn: async (zipPath) => {
+        backfillCalls += 1;
+        events.push(`backfill:${backfillCalls}:${zipPath.endsWith("GTFS.zip") ? "zip" : "other"}`);
+        if (backfillCalls === 1) {
+          throw new Error("Simulated transient backfill failure");
+        }
+      },
+      evaluatorTickFn: async () => {
+        events.push(`eval:${backfillCalls}`);
+      }
+    });
+
+    runtime.start();
+    await delay(90);
+    await runtime.stop("test-complete");
+
+    assert.ok(backfillCalls >= 2, `Expected >= 2 backfill checks, got ${String(backfillCalls)}`);
+    assert.equal(events[0], "backfill:1:zip");
+    assert.equal(events[1], "eval:1");
+    assert.equal(events[2], "backfill:2:zip");
+    assert.equal(events[3], "eval:2");
   });
 });

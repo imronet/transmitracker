@@ -23,11 +23,15 @@
 - **US-010** `[Done]`: Multi-leg commute builder with normalized Bogota GTFS route and stop pattern search, atomic calibration-preserving save RPC, and least-privilege database grants.
 - **US-011** `[Done]`: Today's departure plan breakdown, interactive What-If dry-run simulator, Colombia holiday & Ciclovia overrides manager, and EWMA/MAD calibration history dashboard.
 
-## Sprint 4 - Hardening & Secondary Delivery
+## Sprint 4 - On-Demand Pipeline, Design System & UX Polish
 
-- **US-012** `[Todo]`: Declarative Web Push subscription management and fallback delivery channel.
-- **US-013** `[Todo]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
+- **US-012** `[Done]`: On-demand GTFS leg profile extraction on commute changes, shared GTFS mutex and cache permissions/CLI hardening, and What-If simulator selected date fix.
+- **US-013** `[Todo]`: Mythic Signal 02 visual system (TransMilenio + TuLlave), dark/light theme, and synced SemVer.
+- **US-014** `[Todo]`: Spanish-first i18n (ES/EN parity), 3-tier `z_skew` presets, and interactive tooltips.
+- **SPIKE-001** `[Todo]`: GTFS-RT (`.pb`) live feed research and peak-hour audit CLI.
 
-## Icebox (Out of Current Scope)
+## Future / Icebox (Out of Current Scope)
 
-- **US-014** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline is validated).
+- **US-015** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
+- **US-016** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
+- **US-017** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).

@@ -75,6 +75,12 @@ export interface GtfsCatalogSyncResult {
   legProfilesUpserted: number;
 }
 
+export interface UpsertRouteLegProfilesInput {
+  snapshotId: string;
+  legProfiles: readonly RouteLegProfileUpsertInput[];
+  batchSize?: number | undefined;
+}
+
 function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
   const safeSize = Math.max(1, Math.trunc(chunkSize));
   const chunks: T[][] = [];
@@ -152,6 +158,156 @@ export async function getActiveTransitLegTargets(sql: DbSql): Promise<TransitLeg
     originStopId: row.origin_stop_id,
     destStopId: row.dest_stop_id
   }));
+}
+
+/**
+ * Returns distinct enabled transit leg tuples `(routeId, originStopId, destStopId)`
+ * from `public.commute_legs` joined with enabled `public.commutes` that currently
+ * have zero rows in `public.route_leg_profiles` for the specified active `snapshotId`.
+ */
+export async function getMissingTransitLegTargets(
+  sql: DbSql,
+  snapshotId: string
+): Promise<TransitLegTarget[]> {
+  const rows = await sql<
+    {
+      route_id: string;
+      origin_stop_id: string;
+      dest_stop_id: string;
+    }[]
+  >`
+    SELECT DISTINCT
+      cl.route_id,
+      cl.origin_stop_id,
+      cl.dest_stop_id
+    FROM public.commute_legs AS cl
+    INNER JOIN public.commutes AS c
+      ON c.id = cl.commute_id
+    WHERE c.enabled = true
+      AND cl.leg_type = 'transit'
+      AND cl.route_id IS NOT NULL
+      AND cl.origin_stop_id IS NOT NULL
+      AND cl.dest_stop_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.route_leg_profiles AS rlp
+        WHERE rlp.route_id = cl.route_id
+          AND rlp.origin_stop_id = cl.origin_stop_id
+          AND rlp.dest_stop_id = cl.dest_stop_id
+          AND rlp.snapshot_id = ${snapshotId}::uuid
+      )
+    ORDER BY cl.route_id ASC, cl.origin_stop_id ASC, cl.dest_stop_id ASC
+  `;
+
+  return rows.map((row) => ({
+    routeId: row.route_id,
+    originStopId: row.origin_stop_id,
+    destStopId: row.dest_stop_id
+  }));
+}
+
+async function upsertRouteLegProfileChunks(
+  tx: DbSql,
+  snapshotId: string,
+  uniqueProfiles: readonly RouteLegProfileUpsertInput[],
+  batchSize: number
+): Promise<void> {
+  for (const chunk of chunkArray(uniqueProfiles, batchSize)) {
+    const jsonRows = toJsonbText(
+      chunk.map((p) => ({
+        route_id: p.routeId,
+        origin_stop_id: p.originStopId,
+        dest_stop_id: p.destStopId,
+        day_group: p.dayGroup,
+        hour_bucket: p.hourBucket,
+        sched_headway_min: p.schedHeadwayMin,
+        sched_runtime_min: p.schedRuntimeMin,
+        first_dep_sec: p.firstDepSec,
+        last_dep_sec: p.lastDepSec,
+        operates: p.operates
+      }))
+    );
+
+    await tx`
+      INSERT INTO public.route_leg_profiles (
+        route_id,
+        origin_stop_id,
+        dest_stop_id,
+        day_group,
+        hour_bucket,
+        sched_headway_min,
+        sched_runtime_min,
+        first_dep_sec,
+        last_dep_sec,
+        operates,
+        snapshot_id,
+        updated_at
+      )
+      SELECT
+        x.route_id,
+        x.origin_stop_id,
+        x.dest_stop_id,
+        x.day_group,
+        x.hour_bucket,
+        x.sched_headway_min,
+        x.sched_runtime_min,
+        x.first_dep_sec,
+        x.last_dep_sec,
+        x.operates,
+        ${snapshotId}::uuid,
+        now()
+      FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
+        route_id text,
+        origin_stop_id text,
+        dest_stop_id text,
+        day_group text,
+        hour_bucket smallint,
+        sched_headway_min numeric(6,2),
+        sched_runtime_min numeric(6,2),
+        first_dep_sec integer,
+        last_dep_sec integer,
+        operates boolean
+      )
+      ON CONFLICT (route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket) DO UPDATE SET
+        sched_headway_min = EXCLUDED.sched_headway_min,
+        sched_runtime_min = EXCLUDED.sched_runtime_min,
+        first_dep_sec = EXCLUDED.first_dep_sec,
+        last_dep_sec = EXCLUDED.last_dep_sec,
+        operates = EXCLUDED.operates,
+        snapshot_id = EXCLUDED.snapshot_id,
+        updated_at = now()
+    `;
+  }
+}
+
+/**
+ * Upserts a filtered batch of `public.route_leg_profiles` rows linked to an
+ * existing active GTFS snapshot without creating a new `gtfs_snapshots` row or
+ * rewriting `tracked_routes`/`tracked_stops`.
+ */
+export async function upsertRouteLegProfiles(
+  sql: DbSql,
+  input: UpsertRouteLegProfilesInput
+): Promise<number> {
+  const uniqueProfiles = dedupeByKey(
+    input.legProfiles,
+    (p) =>
+      `${p.routeId}|${p.originStopId}|${p.destStopId}|${p.dayGroup}|${String(p.hourBucket)}`
+  );
+  if (uniqueProfiles.length === 0) {
+    return 0;
+  }
+
+  const batchSize = Math.max(
+    1,
+    Math.trunc(input.batchSize ?? DEFAULT_CATALOG_BATCH_SIZE)
+  );
+
+  await runInTransaction(sql, async (tx) => {
+    await upsertRouteLegProfileChunks(tx, input.snapshotId, uniqueProfiles, batchSize);
+  });
+
+  return uniqueProfiles.length;
 }
 
 /**
@@ -347,72 +503,7 @@ export async function upsertGtfsCatalogSync(
       `;
     }
 
-    for (const chunk of chunkArray(uniqueProfiles, batchSize)) {
-      const jsonRows = toJsonbText(
-        chunk.map((p) => ({
-          route_id: p.routeId,
-          origin_stop_id: p.originStopId,
-          dest_stop_id: p.destStopId,
-          day_group: p.dayGroup,
-          hour_bucket: p.hourBucket,
-          sched_headway_min: p.schedHeadwayMin,
-          sched_runtime_min: p.schedRuntimeMin,
-          first_dep_sec: p.firstDepSec,
-          last_dep_sec: p.lastDepSec,
-          operates: p.operates
-        }))
-      );
-
-      await tx`
-        INSERT INTO public.route_leg_profiles (
-          route_id,
-          origin_stop_id,
-          dest_stop_id,
-          day_group,
-          hour_bucket,
-          sched_headway_min,
-          sched_runtime_min,
-          first_dep_sec,
-          last_dep_sec,
-          operates,
-          snapshot_id,
-          updated_at
-        )
-        SELECT
-          x.route_id,
-          x.origin_stop_id,
-          x.dest_stop_id,
-          x.day_group,
-          x.hour_bucket,
-          x.sched_headway_min,
-          x.sched_runtime_min,
-          x.first_dep_sec,
-          x.last_dep_sec,
-          x.operates,
-          ${snapshot.id}::uuid,
-          now()
-        FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
-          route_id text,
-          origin_stop_id text,
-          dest_stop_id text,
-          day_group text,
-          hour_bucket smallint,
-          sched_headway_min numeric(6,2),
-          sched_runtime_min numeric(6,2),
-          first_dep_sec integer,
-          last_dep_sec integer,
-          operates boolean
-        )
-        ON CONFLICT (route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket) DO UPDATE SET
-          sched_headway_min = EXCLUDED.sched_headway_min,
-          sched_runtime_min = EXCLUDED.sched_runtime_min,
-          first_dep_sec = EXCLUDED.first_dep_sec,
-          last_dep_sec = EXCLUDED.last_dep_sec,
-          operates = EXCLUDED.operates,
-          snapshot_id = EXCLUDED.snapshot_id,
-          updated_at = now()
-      `;
-    }
+    await upsertRouteLegProfileChunks(tx, snapshot.id, uniqueProfiles, batchSize);
 
     return {
       snapshot,

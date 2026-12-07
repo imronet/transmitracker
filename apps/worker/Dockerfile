@@ -30,7 +30,8 @@ FROM node:22-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV TZ=America/Bogota
-RUN mkdir -p /tmp/transmitracker-gtfs && chown -R node:node /tmp/transmitracker-gtfs
+ENV GTFS_DATA_DIR=/tmp/transmitracker-gtfs
+RUN mkdir -p /tmp/transmitracker-gtfs && chown -R node:node /tmp/transmitracker-gtfs && chmod 0755 /tmp/transmitracker-gtfs
 
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=prod-deps /app/packages/core/node_modules ./packages/core/node_modules

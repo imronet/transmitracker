@@ -67,7 +67,9 @@ export {
   DEFAULT_CATALOG_BATCH_SIZE,
   getActiveGtfsSnapshot,
   getActiveTransitLegTargets,
+  getMissingTransitLegTargets,
   upsertGtfsCatalogSync,
+  upsertRouteLegProfiles,
   type GtfsCatalogSyncPayload,
   type GtfsCatalogSyncResult,
   type GtfsSnapshotInput,
@@ -75,7 +77,8 @@ export {
   type TrackedRoutePatternUpsertInput,
   type TrackedRouteUpsertInput,
   type TrackedStopUpsertInput,
-  type TransitLegTarget
+  type TransitLegTarget,
+  type UpsertRouteLegProfilesInput
 } from "./catalog.js";
 
 export type {

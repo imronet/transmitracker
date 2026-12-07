@@ -3,7 +3,16 @@ import { toBogotaDateParts } from "@transmitracker/core";
 import { createDbClient, type DbSql } from "@transmitracker/db";
 import { z } from "zod";
 import { runEvaluatorTick, type EvaluatorTickSummary } from "./evaluator.js";
-import { runGtfsSync, type GtfsSyncSummary } from "./gtfs/sync.js";
+import {
+  DEFAULT_GTFS_CACHE_DIR,
+  SnapshotAttemptedLegTracker,
+  backfillMissingLegProfiles,
+  createAsyncMutex,
+  runGtfsSync,
+  type AsyncMutex,
+  type BackfillLegProfilesSummary,
+  type GtfsSyncSummary
+} from "./gtfs/sync.js";
 import { createLogger, type WorkerLogger } from "./logger.js";
 import {
   createDefaultAdapterRegistry,
@@ -27,7 +36,7 @@ export const DEFAULT_OUTBOX_POLL_INTERVAL_MS = 15_000;
 export const DEFAULT_GTFS_SYNC_CHECK_INTERVAL_MS = 60_000;
 export const DEFAULT_GTFS_SYNC_HOUR_BOGOTA = 3;
 export const DEFAULT_GTFS_SYNC_MINUTE_BOGOTA = 30;
-export const DEFAULT_GTFS_DATA_DIR = "/tmp/transmitracker-gtfs";
+export const DEFAULT_GTFS_DATA_DIR = DEFAULT_GTFS_CACHE_DIR;
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 export { DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC };
 
@@ -116,6 +125,10 @@ export interface WorkerRuntimeConfig {
 export function parseWorkerConfig(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): WorkerRuntimeConfig {
+  const resolvedGtfsDir =
+    parseOptionalTrimmedString(env.GTFS_DATA_DIR) ??
+    parseOptionalTrimmedString(env.GTFS_CACHE_DIR);
+
   const parsed = WorkerEnvConfigSchema.parse({
     DATABASE_URL_SESSION: env.DATABASE_URL_SESSION,
     EVALUATOR_INTERVAL_MS: env.EVALUATOR_INTERVAL_MS,
@@ -123,7 +136,7 @@ export function parseWorkerConfig(
     ENABLE_GTFS_DAILY_SYNC: env.ENABLE_GTFS_DAILY_SYNC,
     GTFS_SYNC_HOUR_BOGOTA: env.GTFS_SYNC_HOUR_BOGOTA,
     GTFS_SYNC_MINUTE_BOGOTA: env.GTFS_SYNC_MINUTE_BOGOTA,
-    GTFS_DATA_DIR: env.GTFS_DATA_DIR,
+    GTFS_DATA_DIR: resolvedGtfsDir,
     TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
     TELEGRAM_POLL_TIMEOUT_SEC: env.TELEGRAM_POLL_TIMEOUT_SEC
   });
@@ -241,6 +254,11 @@ export interface WorkerRuntimeDependencies {
   evaluatorTickFn?: ((now: Date) => Promise<EvaluatorTickSummary | void>) | undefined;
   outboxTickFn?: ((now: Date) => Promise<OutboxTickSummary | void>) | undefined;
   gtfsSyncFn?: ((zipPath: string, now: Date) => Promise<GtfsSyncSummary | void>) | undefined;
+  profileBackfillFn?:
+    | ((zipPath: string, now: Date) => Promise<BackfillLegProfilesSummary | void>)
+    | undefined;
+  gtfsMutex?: AsyncMutex | undefined;
+  attemptedLegTracker?: SnapshotAttemptedLegTracker | undefined;
   telegramFetch?: typeof fetch | undefined;
   telegramPoller?: TelegramPollerLoop | undefined;
 }
@@ -331,6 +349,27 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
   let running = false;
   let stopPromise: Promise<{ timedOut: boolean }> | null = null;
 
+  const gtfsMutex = deps.gtfsMutex ?? createAsyncMutex();
+  const attemptedLegTracker = deps.attemptedLegTracker ?? new SnapshotAttemptedLegTracker();
+  const gtfsZipPath = path.join(deps.config.gtfsDataDir, "GTFS.zip");
+
+  const profileBackfillFn:
+    | ((zipPath: string, now: Date) => Promise<BackfillLegProfilesSummary | void>)
+    | null =
+    deps.profileBackfillFn ??
+    (deps.evaluatorTickFn === undefined
+      ? async (zipPath: string, now: Date) => {
+          await backfillMissingLegProfiles({
+            sql: getSql(),
+            zipPath,
+            tracker: attemptedLegTracker,
+            mutex: gtfsMutex,
+            logger,
+            now: () => now
+          });
+        }
+      : null);
+
   const evaluatorTickFn =
     deps.evaluatorTickFn ??
     (async (now: Date) => {
@@ -350,7 +389,9 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
         sql: getSql(),
         zipPath,
         logger,
-        now: () => now
+        now: () => now,
+        mutex: gtfsMutex,
+        attemptedLegTracker
       });
     });
 
@@ -359,7 +400,18 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
     intervalMs: deps.config.evaluatorIntervalMs,
     logger,
     runTick: async () => {
-      await evaluatorTickFn(nowFn());
+      const currentNow = nowFn();
+      if (profileBackfillFn !== null) {
+        try {
+          await profileBackfillFn(gtfsZipPath, currentNow);
+        } catch (err: unknown) {
+          logger.error("gtfs-backfill", "On-demand leg profile backfill failed", {
+            zipPath: gtfsZipPath,
+            error: err instanceof Error ? err.message : String(err)
+          });
+        }
+      }
+      await evaluatorTickFn(currentNow);
     }
   });
 

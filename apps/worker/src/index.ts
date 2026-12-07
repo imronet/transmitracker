@@ -15,9 +15,12 @@ export {
   DEFAULT_PRIMARY_GTFS_URL,
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_STALL_TIMEOUT_MS,
+  GTFS_CACHE_DIR_MODE,
+  GTFS_CACHE_FILE_MODE,
   buildGcsFallbackCandidates,
   computeFileSha256,
   downloadGtfsZip,
+  ensureGtfsCacheDir,
   extractStaticGtfsFromManifest,
   validateZipFile,
   type GtfsDownloadOptions,
@@ -29,9 +32,13 @@ export {
 
 export {
   classifyTransitSystem,
+  extractLegProfilesFromGtfsZip,
   extractRiderCodes,
   parseCsvLine,
   parseGtfsZip,
+  type ExtractLegProfilesOptions,
+  type ExtractLegProfilesStats,
+  type ExtractedGtfsLegProfiles,
   type ParseGtfsStats,
   type ParseGtfsZipOptions,
   type ParsedGtfsCatalog,
@@ -39,9 +46,21 @@ export {
 } from "./gtfs/parser.js";
 
 export {
+  DEFAULT_GTFS_CACHE_DIR,
   GTFS_SYNC_WORKER_NAME,
+  SnapshotAttemptedLegTracker,
+  backfillMissingLegProfiles,
+  buildTransitLegTargetKey,
+  createAsyncMutex,
+  defaultGtfsSyncMutex,
+  resolveGtfsCacheDir,
+  resolveGtfsZipPath,
   runGtfsSync,
   runGtfsSyncCli,
+  type AsyncMutex,
+  type BackfillLegProfilesStatus,
+  type BackfillLegProfilesSummary,
+  type BackfillMissingLegProfilesOptions,
   type GtfsSyncSummary,
   type RunGtfsSyncOptions
 } from "./gtfs/sync.js";

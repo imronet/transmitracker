@@ -4,10 +4,22 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { PGlite } from "@electric-sql/pglite";
-import type { DbSql } from "@transmitracker/db";
+import {
+  getMissingTransitLegTargets,
+  type DbSql
+} from "@transmitracker/db";
 import { createWorkerTestDb } from "../testDbHelper.js";
 import { DEFAULT_MANIFEST_URL, validateZipFile } from "./downloader.js";
-import { GTFS_SYNC_WORKER_NAME, runGtfsSync } from "./sync.js";
+import {
+  DEFAULT_GTFS_CACHE_DIR,
+  GTFS_SYNC_WORKER_NAME,
+  SnapshotAttemptedLegTracker,
+  backfillMissingLegProfiles,
+  createAsyncMutex,
+  resolveGtfsCacheDir,
+  resolveGtfsZipPath,
+  runGtfsSync
+} from "./sync.js";
 import { buildTestZipBuffer } from "./zipTestHelper.js";
 
 function buildSyntheticFeedZip(extraHeadsignSuffix: string): Buffer {
@@ -289,5 +301,395 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
     const validated = await validateZipFile(zipPath);
     assert.equal(validated.sizeBytes, validFeed.length);
     assert.deepEqual(await readFile(zipPath), validFeed);
+  });
+
+  it("US-012: detects missing enabled transit legs, backfills from cached ZIP on unchanged SHA-256 without re-download, and memoizes zero-trip legs per snapshot", async () => {
+    const setup = await createWorkerTestDb();
+    const localTmpDir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-us012-"));
+    try {
+      const zipPath = path.join(localTmpDir, "GTFS.zip");
+
+      // Feed V1: R-B11 and R-HK635 operate S1->S2 on weekday; R-GHOST has 0 trips in stop_times
+      const feedV1 = buildTestZipBuffer([
+        {
+          name: "routes.txt",
+          content: [
+            "route_id,route_short_name,route_long_name,route_desc,route_type,route_color",
+            'R-B11,B11,"Portal Sur - Terminal",Troncal,3,E30613',
+            'R-HK635,HK635,"Usme - Fontibon",Zonal Urbano,3,005DA9',
+            'R-GHOST,GG536,"Unmatched Route",Zonal Urbano,3,005DA9'
+          ].join("\n")
+        },
+        {
+          name: "stops.txt",
+          content: [
+            "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station",
+            "S1,1001,Portal Sur,4.5975,-74.1695,",
+            "S2,1002,Calle 72,4.6584,-74.0628,"
+          ].join("\n")
+        },
+        {
+          name: "calendar.txt",
+          content: [
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+            "SVC-WK,1,1,1,1,1,0,0,20260101,20261231"
+          ].join("\n")
+        },
+        {
+          name: "trips.txt",
+          content: [
+            "route_id,service_id,trip_id,trip_headsign,direction_id",
+            "R-B11,SVC-WK,T-B11-1,Terminal,0",
+            "R-B11,SVC-WK,T-B11-2,Terminal,0",
+            "R-HK635,SVC-WK,T-HK-1,Fontibon,0",
+            "R-HK635,SVC-WK,T-HK-2,Fontibon,0"
+          ].join("\n")
+        },
+        {
+          name: "stop_times.txt",
+          content: [
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+            "T-B11-1,07:00:00,07:00:00,S1,1",
+            "T-B11-1,07:20:00,07:20:00,S2,2",
+            "T-B11-2,07:08:00,07:08:00,S1,1",
+            "T-B11-2,07:28:00,07:28:00,S2,2",
+            "T-HK-1,08:00:00,08:00:00,S1,1",
+            "T-HK-1,08:30:00,08:30:00,S2,2",
+            "T-HK-2,08:15:00,08:15:00,S1,1",
+            "T-HK-2,08:45:00,08:45:00,S2,2"
+          ].join("\n")
+        }
+      ]);
+
+      // Feed V2: R-GHOST now operates S1->S2 in the new snapshot!
+      const feedV2 = buildTestZipBuffer([
+        {
+          name: "routes.txt",
+          content: [
+            "route_id,route_short_name,route_long_name,route_desc,route_type,route_color",
+            'R-B11,B11,"Portal Sur - Terminal",Troncal,3,E30613',
+            'R-HK635,HK635,"Usme - Fontibon",Zonal Urbano,3,005DA9',
+            'R-GHOST,GG536,"Now Active Route",Zonal Urbano,3,005DA9'
+          ].join("\n")
+        },
+        {
+          name: "stops.txt",
+          content: [
+            "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station",
+            "S1,1001,Portal Sur,4.5975,-74.1695,",
+            "S2,1002,Calle 72,4.6584,-74.0628,"
+          ].join("\n")
+        },
+        {
+          name: "calendar.txt",
+          content: [
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+            "SVC-WK,1,1,1,1,1,0,0,20260101,20261231"
+          ].join("\n")
+        },
+        {
+          name: "trips.txt",
+          content: [
+            "route_id,service_id,trip_id,trip_headsign,direction_id",
+            "R-B11,SVC-WK,T-B11-1,Terminal,0",
+            "R-B11,SVC-WK,T-B11-2,Terminal,0",
+            "R-HK635,SVC-WK,T-HK-1,Fontibon,0",
+            "R-HK635,SVC-WK,T-HK-2,Fontibon,0",
+            "R-GHOST,SVC-WK,T-GG-1,Bosa,0",
+            "R-GHOST,SVC-WK,T-GG-2,Bosa,0"
+          ].join("\n")
+        },
+        {
+          name: "stop_times.txt",
+          content: [
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+            "T-B11-1,07:00:00,07:00:00,S1,1",
+            "T-B11-1,07:20:00,07:20:00,S2,2",
+            "T-B11-2,07:08:00,07:08:00,S1,1",
+            "T-B11-2,07:28:00,07:28:00,S2,2",
+            "T-HK-1,08:00:00,08:00:00,S1,1",
+            "T-HK-1,08:30:00,08:30:00,S2,2",
+            "T-HK-2,08:15:00,08:15:00,S1,1",
+            "T-HK-2,08:45:00,08:45:00,S2,2",
+            "T-GG-1,06:00:00,06:00:00,S1,1",
+            "T-GG-1,06:25:00,06:25:00,S2,2",
+            "T-GG-2,06:10:00,06:10:00,S1,1",
+            "T-GG-2,06:35:00,06:35:00,S2,2"
+          ].join("\n")
+        }
+      ]);
+
+      let activeFeed = feedV1;
+      let activeDate = "2026-12-07";
+      let fetchCalls = 0;
+
+      const mockFetch: typeof fetch = async (input) => {
+        fetchCalls += 1;
+        const url = String(input);
+        if (url === DEFAULT_MANIFEST_URL) {
+          return new Response(
+            JSON.stringify({
+              static_url: `https://gtfs.transmilenio.gov.co/GTFS_${activeDate.replace(/-/g, "")}.zip`,
+              version_date: activeDate
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(activeFeed));
+            controller.close();
+          }
+        });
+        return new Response(stream, { status: 200 });
+      };
+
+      const mutex = createAsyncMutex();
+      const tracker = new SnapshotAttemptedLegTracker();
+
+      // 1. Initial sync populates tracked_routes, tracked_stops, and profiles ONLY for R-B11
+      const initialSync = await runGtfsSync({
+        sql: setup.sql,
+        zipPath,
+        extraTargets: [{ routeId: "R-B11", originStopId: "S1", destStopId: "S2" }],
+        now: () => new Date("2026-12-07T12:00:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined },
+        mutex,
+        attemptedLegTracker: tracker
+      });
+      assert.equal(initialSync.skippedCatalogSync, false);
+      assert.equal(fetchCalls, 2);
+
+      // 2. User creates:
+      //    - Enabled commute with walk + R-B11 (already has profiles) + R-HK635 (missing!)
+      //    - Disabled commute with R-GHOST (should be ignored by missing-profile detection!)
+      const enabledCommute = await setup.db.query<{ id: string }>(
+        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
+         VALUES ('Morning Work', 32400, 62, true)
+         RETURNING id`
+      );
+      const disabledCommute = await setup.db.query<{ id: string }>(
+        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
+         VALUES ('Disabled Commute', 32400, 62, false)
+         RETURNING id`
+      );
+      await setup.db.query(
+        `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+         VALUES
+           ($1, 1, 'walk', NULL, NULL, NULL, 5),
+           ($1, 2, 'transit', 'R-B11', 'S1', 'S2', 20),
+           ($1, 3, 'transit', 'R-HK635', 'S1', 'S2', 30),
+           ($2, 1, 'transit', 'R-GHOST', 'S1', 'S2', 25)`,
+        [enabledCommute.rows[0]?.id, disabledCommute.rows[0]?.id]
+      );
+
+      // Verify missing-profile detection returns strictly R-HK635 (ignores R-B11, walk, and disabled R-GHOST)
+      const missingBefore = await getMissingTransitLegTargets(setup.sql, initialSync.snapshotId);
+      assert.deepEqual(missingBefore, [
+        { routeId: "R-HK635", originStopId: "S1", destStopId: "S2" }
+      ]);
+
+      // 3. Re-run gtfs-sync on the same day (unchanged SHA-256) -> skips download and full catalog sync,
+      //    but automatically backfills R-HK635 from the local cached ZIP!
+      fetchCalls = 0;
+      const syncWithUnchangedSha = await runGtfsSync({
+        sql: setup.sql,
+        zipPath,
+        now: () => new Date("2026-12-07T15:00:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined },
+        mutex,
+        attemptedLegTracker: tracker
+      });
+
+      assert.equal(fetchCalls, 0);
+      assert.equal(syncWithUnchangedSha.skippedDownload, true);
+      assert.equal(syncWithUnchangedSha.skippedCatalogSync, true);
+      assert.equal(syncWithUnchangedSha.snapshotId, initialSync.snapshotId);
+      assert.equal(syncWithUnchangedSha.backfilledMissingTargetsCount, 1);
+      assert.equal(syncWithUnchangedSha.legProfilesUpserted, 49);
+
+      // Verify no duplicate snapshot row was created and R-HK635 profile is present
+      const snapCount = await setup.db.query<{ cnt: string }>(
+        "SELECT count(*)::text AS cnt FROM public.gtfs_snapshots"
+      );
+      assert.equal(snapCount.rows[0]?.cnt, "1");
+      assert.deepEqual(
+        await getMissingTransitLegTargets(setup.sql, initialSync.snapshotId),
+        []
+      );
+
+      // 4. Enable the R-GHOST commute (0 matching trips in Feed V1) ->
+      //    first on-demand backfill scans cached ZIP once with 0 downloads, upserts 0 rows,
+      //    and memoizes the tuple for snapshot V1.
+      await setup.db.query("UPDATE public.commutes SET enabled = true WHERE id = $1", [
+        disabledCommute.rows[0]?.id
+      ]);
+
+      fetchCalls = 0;
+      const firstGhostBackfill = await backfillMissingLegProfiles({
+        sql: setup.sql,
+        zipPath,
+        tracker,
+        mutex,
+        now: () => new Date("2026-12-07T16:00:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined }
+      });
+
+      assert.equal(firstGhostBackfill.status, "backfilled");
+      assert.equal(firstGhostBackfill.legsRequested, 1);
+      assert.equal(firstGhostBackfill.legsMatched, 0);
+      assert.equal(firstGhostBackfill.profilesUpserted, 0);
+      assert.equal(firstGhostBackfill.redownloadedZip, false);
+      assert.equal(fetchCalls, 0);
+      assert.equal(
+        tracker.hasAttempted(initialSync.snapshotId, {
+          routeId: "R-GHOST",
+          originStopId: "S1",
+          destStopId: "S2"
+        }),
+        true
+      );
+
+      // Second tick on the same snapshot: skipped immediately as "all_attempted" without touching ZIP
+      // Prove the ZIP isn't even opened by deleting it temporarily!
+      await rm(zipPath, { force: true });
+      const secondGhostBackfill = await backfillMissingLegProfiles({
+        sql: setup.sql,
+        zipPath,
+        tracker,
+        mutex,
+        now: () => new Date("2026-12-07T16:01:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined }
+      });
+
+      assert.equal(secondGhostBackfill.status, "all_attempted");
+      assert.equal(secondGhostBackfill.legsRequested, 0);
+      assert.equal(secondGhostBackfill.extractStats, null);
+      assert.equal(fetchCalls, 0);
+
+      // 5. Activate a new snapshot (Feed V2 where R-GHOST now operates) ->
+      //    tracker resets automatically when snapshotId changes!
+      activeFeed = feedV2;
+      activeDate = "2026-12-08";
+      await writeFile(zipPath, feedV2);
+
+      await setup.db.query(
+        "UPDATE public.gtfs_snapshots SET is_active = false WHERE is_active = true"
+      );
+      const newSnapRes = await setup.db.query<{ id: string }>(
+        `INSERT INTO public.gtfs_snapshots (version_date, source_url, sha256, is_active)
+         VALUES ('2026-12-08', 'https://gtfs.transmilenio.gov.co/GTFS_20261208.zip', 'v2-sha', true)
+         RETURNING id`
+      );
+      const snapshotV2Id = newSnapRes.rows[0]?.id;
+      assert.ok(snapshotV2Id);
+      assert.notEqual(snapshotV2Id, initialSync.snapshotId);
+
+      // Tracker should automatically reset for snapshotV2Id and extract R-GHOST from cached feedV2!
+      const v2Backfill = await backfillMissingLegProfiles({
+        sql: setup.sql,
+        zipPath,
+        tracker,
+        mutex,
+        now: () => new Date("2026-12-08T10:00:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined }
+      });
+
+      assert.equal(v2Backfill.status, "backfilled");
+      assert.equal(v2Backfill.snapshotId, snapshotV2Id);
+      assert.equal(v2Backfill.legsRequested, 3); // R-B11, R-HK635, R-GHOST all missing on snapshot V2
+      assert.equal(v2Backfill.legsMatched, 3);
+      assert.equal(v2Backfill.redownloadedZip, false);
+      assert.equal(fetchCalls, 0);
+      assert.equal(tracker.getActiveSnapshotId(), snapshotV2Id);
+
+      const ghostProfile = await setup.db.query<{
+        sched_headway_min: string;
+        sched_runtime_min: string;
+      }>(
+        `SELECT sched_headway_min::text, sched_runtime_min::text
+         FROM public.route_leg_profiles
+         WHERE route_id = 'R-GHOST'
+           AND origin_stop_id = 'S1'
+           AND dest_stop_id = 'S2'
+           AND day_group = 'weekday'
+           AND hour_bucket = 6
+           AND snapshot_id = $1`,
+        [snapshotV2Id]
+      );
+      assert.equal(ghostProfile.rows[0]?.sched_headway_min, "10.00");
+      assert.equal(ghostProfile.rows[0]?.sched_runtime_min, "25.00");
+
+      // Subsequent backfill tick returns no_missing_targets immediately
+      const noopBackfill = await backfillMissingLegProfiles({
+        sql: setup.sql,
+        zipPath,
+        tracker,
+        mutex
+      });
+      assert.equal(noopBackfill.status, "no_missing_targets");
+    } finally {
+      await setup.db.close();
+      await rm(localTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("US-012: serializes concurrent GTFS jobs via AsyncMutex and resolves cache paths consistently across env vars", async () => {
+    const mutex = createAsyncMutex();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order: string[] = [];
+
+    await Promise.all([
+      mutex.runExclusive(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        order.push("first-start");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        order.push("first-end");
+        inFlight -= 1;
+      }),
+      mutex.runExclusive(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        order.push("second-start");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        order.push("second-end");
+        inFlight -= 1;
+      })
+    ]);
+
+    assert.equal(maxInFlight, 1);
+    assert.deepEqual(order, ["first-start", "first-end", "second-start", "second-end"]);
+    assert.equal(mutex.isLocked(), false);
+
+    // Cache directory & zip path resolution hierarchy
+    assert.equal(resolveGtfsCacheDir({}), DEFAULT_GTFS_CACHE_DIR);
+    assert.equal(
+      resolveGtfsCacheDir({ GTFS_DATA_DIR: "/var/data/gtfs" }),
+      "/var/data/gtfs"
+    );
+    assert.equal(
+      resolveGtfsCacheDir({
+        GTFS_DATA_DIR: "/var/data/gtfs",
+        GTFS_CACHE_DIR: "/var/cache/gtfs"
+      }),
+      "/var/cache/gtfs"
+    );
+    assert.equal(
+      resolveGtfsZipPath({}),
+      path.join(DEFAULT_GTFS_CACHE_DIR, "GTFS.zip")
+    );
+    assert.equal(
+      resolveGtfsZipPath({ GTFS_CACHE_DIR: "/var/cache/gtfs" }),
+      path.join("/var/cache/gtfs", "GTFS.zip")
+    );
+    assert.equal(
+      resolveGtfsZipPath({
+        GTFS_CACHE_DIR: "/var/cache/gtfs",
+        GTFS_CACHE_PATH: "/custom/explicit.zip"
+      }),
+      "/custom/explicit.zip"
+    );
   });
 });
