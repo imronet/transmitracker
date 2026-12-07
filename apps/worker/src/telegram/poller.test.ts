@@ -16,7 +16,8 @@ import {
   TELEGRAM_POLLER_WORKER_NAME,
   createTelegramPollerLoop,
   loadPersistedLastUpdateId,
-  runTelegramPollOnce
+  runTelegramPollOnce,
+  type TelegramPollerOffsetState
 } from "./poller.js";
 
 interface RecordedTelegramCall {
@@ -505,5 +506,195 @@ describe("Telegram Long Poller, Pairing, 1-Tap Calibration & Skip Flow (US-008)"
     await poller.stop();
     assert.equal(fetchAborted, true);
     assert.equal(poller.isRunning(), false);
+  });
+
+  it("BUG-001 regression: advances authoritative in-memory offset and never replays updates even when heartbeat persistence fails", async () => {
+    // Seed persisted last_update_id = 500 in worker_heartbeats
+    await db.query(
+      `INSERT INTO public.worker_heartbeats (worker_name, meta_json)
+       VALUES ('bug001-poller-test', '{"last_update_id":500}'::jsonb)
+       ON CONFLICT (worker_name) DO UPDATE SET meta_json = EXCLUDED.meta_json`
+    );
+
+    // Wrap real PGlite SQL adapter so every write to worker_heartbeats fails with a transient DB error
+    let heartbeatWriteAttempts = 0;
+    const flakyHeartbeatSql = (async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ): Promise<unknown[]> => {
+      const joined = strings.join("?");
+      if (/INSERT\s+INTO\s+public\.worker_heartbeats/i.test(joined)) {
+        heartbeatWriteAttempts += 1;
+        throw new Error("simulated transient DB failure on worker_heartbeats");
+      }
+      return (sql as unknown as (s: TemplateStringsArray, ...v: unknown[]) => Promise<unknown[]>)(
+        strings,
+        ...values
+      );
+    }) as unknown as DbSql;
+
+    const getUpdatesOffsets: Array<number | undefined> = [];
+    let sendMessageCount = 0;
+    let pollCallCount = 0;
+
+    // Mock Telegram server that behaves like real Telegram:
+    // returns updates with update_id >= requested offset
+    const allUpdates: TelegramUpdate[] = [
+      {
+        update_id: 501,
+        message: {
+          message_id: 11,
+          chat: { id: 888002, type: "private" },
+          date: 1700000100,
+          text: "/pair INVALID1"
+        }
+      },
+      {
+        update_id: 502,
+        message: {
+          message_id: 12,
+          chat: { id: 888002, type: "private" },
+          date: 1700000101,
+          text: "/pair INVALID2"
+        }
+      }
+    ];
+
+    let resolveThirdPoll: (() => void) | null = null;
+    const thirdPollReached = new Promise<void>((resolve) => {
+      resolveThirdPoll = resolve;
+    });
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+
+      if (method === "getUpdates") {
+        pollCallCount += 1;
+        const offset = typeof body.offset === "number" ? body.offset : undefined;
+        getUpdatesOffsets.push(offset);
+
+        if (pollCallCount >= 3) {
+          resolveThirdPoll?.();
+          // Hang until aborted by poller.stop()
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                const err = new Error("Aborted");
+                err.name = "AbortError";
+                reject(err);
+              },
+              { once: true }
+            );
+          });
+        }
+
+        const filtered =
+          offset !== undefined
+            ? allUpdates.filter((u) => u.update_id >= offset)
+            : allUpdates;
+        return new Response(JSON.stringify({ ok: true, result: filtered }), { status: 200 });
+      }
+
+      if (method === "sendMessage") {
+        sendMessageCount += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              message_id: 1000 + sendMessageCount,
+              chat: { id: Number(body.chat_id), type: "private" },
+              date: 1700000102
+            }
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    };
+
+    const api = new TelegramBotClient({ token: "TOKEN_FLAKY_HB", fetchFn: mockFetch });
+    const sharedState: TelegramPollerOffsetState = { hydrated: false, nextOffset: null };
+
+    const poller = createTelegramPollerLoop({
+      sql: flakyHeartbeatSql,
+      api,
+      workerName: "bug001-poller-test",
+      pollTimeoutSec: 1,
+      errorBackoffMs: 15,
+      fastFailureDelayMs: 15,
+      offsetState: sharedState
+    });
+
+    poller.start();
+    await thirdPollReached;
+    await poller.stop();
+
+    // Poll 1: hydrated from DB (500 + 1 = 501), processed 501 & 502, heartbeat failed
+    // Poll 2: MUST send offset = 503 (502 + 1) despite heartbeat persistence failure!
+    // Poll 3: STILL sends offset = 503
+    assert.deepEqual(getUpdatesOffsets.slice(0, 3), [501, 503, 503]);
+    assert.equal(sharedState.hydrated, true);
+    assert.equal(sharedState.nextOffset, 503);
+    assert.ok(heartbeatWriteAttempts >= 2);
+    // Each invalid /pair update (501, 502) was replied to ONCE and NEVER replayed!
+    assert.equal(sendMessageCount, 2);
+
+    // DB persisted value is still 500 because writes failed, confirming in-memory offset prevented replay
+    assert.equal(await loadPersistedLastUpdateId(sql, "bug001-poller-test"), 500);
+  });
+
+  it("BUG-001 regression: applies safety backoff delay on getUpdates failure instead of tight-looping", async () => {
+    let attempts = 0;
+    const timestamps: number[] = [];
+
+    let resolveSecondAttempt: (() => void) | null = null;
+    const secondAttemptReached = new Promise<void>((resolve) => {
+      resolveSecondAttempt = resolve;
+    });
+
+    const failingFetch: typeof fetch = async (_input, init) => {
+      attempts += 1;
+      timestamps.push(Date.now());
+      if (attempts >= 2) {
+        resolveSecondAttempt?.();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true }
+          );
+        });
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 502, description: "Bad Gateway" }),
+        { status: 502 }
+      );
+    };
+
+    const api = new TelegramBotClient({ token: "TOKEN_ERR_BACKOFF", fetchFn: failingFetch });
+    const poller = createTelegramPollerLoop({
+      sql,
+      api,
+      workerName: "bug001-backoff-test",
+      pollTimeoutSec: 1,
+      errorBackoffMs: 80,
+      fastFailureDelayMs: 80
+    });
+
+    poller.start();
+    await secondAttemptReached;
+    await poller.stop();
+
+    assert.equal(attempts, 2);
+    const gapMs = timestamps[1]! - timestamps[0]!;
+    assert.ok(gapMs >= 60, `Expected safety backoff delay >= 60ms, got ${String(gapMs)}ms`);
   });
 });

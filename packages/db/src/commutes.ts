@@ -1,3 +1,4 @@
+import { normalizeJsonObject, toJsonbText } from "./jsonb.js";
 import type { DbSql } from "./outbox.js";
 import type {
   CommuteLegRow,
@@ -94,7 +95,7 @@ export async function loadEvaluationContext(
   dayGroup: DayGroup,
   serviceDate?: string
 ): Promise<EvaluationContext> {
-  const [commuteRows, holidayOverrides, activeChannels, skippedCommuteIds] = await Promise.all([
+  const [commuteRows, holidayOverrides, rawActiveChannels, skippedCommuteIds] = await Promise.all([
     sql<CommuteRow[]>`
       SELECT *
       FROM public.commutes
@@ -114,6 +115,11 @@ export async function loadEvaluationContext(
       : Promise.resolve([] as string[])
   ]);
 
+  const activeChannels = rawActiveChannels.map((channel) => ({
+    ...channel,
+    destination_json: normalizeJsonObject(channel.destination_json)
+  }));
+
   if (commuteRows.length === 0) {
     return {
       dayGroup,
@@ -127,13 +133,13 @@ export async function loadEvaluationContext(
     };
   }
 
-  const commuteIdsJson = JSON.stringify(commuteRows.map((c) => c.id));
+  const commuteIdsJson = toJsonbText(commuteRows.map((c) => c.id));
   const allLegs = await sql<CommuteLegRow[]>`
     SELECT *
     FROM public.commute_legs
     WHERE commute_id IN (
       SELECT value::uuid
-      FROM jsonb_array_elements_text(${commuteIdsJson}::jsonb)
+      FROM jsonb_array_elements_text((${commuteIdsJson}::text)::jsonb)
     )
     ORDER BY commute_id ASC, seq ASC
   `;
@@ -174,6 +180,9 @@ export async function loadEvaluationContext(
 
   const routeIdsArray = Array.from(referencedRouteIds);
   const transitTuplesArray = Array.from(transitTuplesMap.values());
+  const routeIdsJson = toJsonbText(routeIdsArray);
+  const transitTuplesJson = toJsonbText(transitTuplesArray);
+  const legIdsJson = toJsonbText(legIds);
 
   const [routeRows, legProfiles, calibrationStates] = await Promise.all([
     routeIdsArray.length > 0
@@ -182,7 +191,7 @@ export async function loadEvaluationContext(
           FROM public.tracked_routes
           WHERE route_id IN (
             SELECT value
-            FROM jsonb_array_elements_text(${JSON.stringify(routeIdsArray)}::jsonb)
+            FROM jsonb_array_elements_text((${routeIdsJson}::text)::jsonb)
           )
         `
       : Promise.resolve([] as TrackedRouteInfo[]),
@@ -190,7 +199,7 @@ export async function loadEvaluationContext(
       ? sql<RouteLegProfileRow[]>`
           SELECT p.*
           FROM public.route_leg_profiles AS p
-          INNER JOIN jsonb_to_recordset(${JSON.stringify(transitTuplesArray)}::jsonb) AS t(
+          INNER JOIN jsonb_to_recordset((${transitTuplesJson}::text)::jsonb) AS t(
             route_id text,
             origin_stop_id text,
             dest_stop_id text
@@ -209,7 +218,7 @@ export async function loadEvaluationContext(
           WHERE day_group = ${dayGroup}
             AND leg_id IN (
               SELECT value::uuid
-              FROM jsonb_array_elements_text(${JSON.stringify(legIds)}::jsonb)
+              FROM jsonb_array_elements_text((${legIdsJson}::text)::jsonb)
             )
           ORDER BY leg_id ASC, hour_bucket ASC
         `
@@ -247,7 +256,7 @@ export async function upsertCommutePlanToday(
   plan: UpsertCommutePlanTodayInput
 ): Promise<CommutePlanTodayRow> {
   const computedLeaveIso = plan.computedLeaveAt.toISOString();
-  const breakdownJson = JSON.stringify(plan.breakdownJson);
+  const breakdownJson = toJsonbText(plan.breakdownJson);
 
   const rows = await sql<CommutePlanTodayRow[]>`
     INSERT INTO public.commute_plans_today (
@@ -263,7 +272,7 @@ export async function upsertCommutePlanToday(
       ${plan.serviceDate}::date,
       ${computedLeaveIso}::timestamptz,
       ${plan.mode},
-      ${breakdownJson}::jsonb,
+      (${breakdownJson}::text)::jsonb,
       now()
     )
     ON CONFLICT (commute_id, service_date) DO UPDATE SET
@@ -287,5 +296,8 @@ export async function upsertCommutePlanToday(
       `Failed to upsert commute_plans_today for commute ${plan.commuteId} on ${plan.serviceDate}.`
     );
   }
-  return row;
+  return {
+    ...row,
+    breakdown_json: normalizeJsonObject(row.breakdown_json)
+  };
 }

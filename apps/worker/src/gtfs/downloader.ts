@@ -1,20 +1,26 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { finished } from "node:stream/promises";
+import yauzl from "yauzl";
 import { toBogotaDateParts } from "@transmitracker/core";
+import type { WorkerLogger } from "../logger.js";
 
 export const DEFAULT_MANIFEST_URL = "https://gtfs.transmilenio.gov.co/manifest.json";
 export const DEFAULT_PRIMARY_GTFS_URL = "https://gtfs.transmilenio.gov.co/GTFS.zip";
 export const DEFAULT_GCS_BASE_URL = "https://storage.googleapis.com/gtfs-estaticos";
 export const DEFAULT_MAX_BYTES = 350 * 1024 * 1024; // 350 MiB
-export const DEFAULT_MANIFEST_TIMEOUT_MS = 15_000;
-export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 180_000;
+export const DEFAULT_MANIFEST_TIMEOUT_MS = 15_000; // 15s
+export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 600_000; // 10 min total ceiling
+export const DEFAULT_STALL_TIMEOUT_MS = 45_000; // 45s chunk inactivity ceiling
 export const DEFAULT_MAX_RETRIES = 2;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_GCS_LOOKBACK_DAYS = 3;
+
+const MIN_ZIP_FILE_BYTES = 22;
+const ZIP_LOCAL_HEADER_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 export type GtfsDownloadSourceKind = "manifest" | "primary_fallback" | "gcs_fallback";
 
@@ -27,11 +33,13 @@ export interface GtfsDownloadOptions {
   maxBytes?: number | undefined;
   manifestTimeoutMs?: number | undefined;
   downloadTimeoutMs?: number | undefined;
+  stallTimeoutMs?: number | undefined;
   maxRetries?: number | undefined;
   retryBaseDelayMs?: number | undefined;
   fetchFn?: typeof fetch | undefined;
   sleepFn?: ((ms: number) => Promise<void>) | undefined;
   now?: (() => Date) | undefined;
+  logger?: WorkerLogger | undefined;
 }
 
 export interface GtfsDownloadResult {
@@ -43,10 +51,22 @@ export interface GtfsDownloadResult {
   versionDate: string;
 }
 
+export interface ManifestGtfsEntry {
+  url: string | null;
+  versionDate: string | null;
+  expectedSizeBytes: number | null;
+}
+
+export interface ZipValidationResult {
+  sizeBytes: number;
+  entryCount: number;
+}
+
 interface DownloadCandidate {
   url: string;
   sourceKind: GtfsDownloadSourceKind;
   versionDate: string;
+  expectedSizeBytes: number | null;
 }
 
 class NonRetryableDownloadError extends Error {
@@ -73,6 +93,24 @@ const ISO_DATE_RE = /(\d{4})-(\d{2})-(\d{2})/;
 const COMPACT_DATE_RE = /GTFS[_-]?(\d{4})(\d{2})(\d{2})/i;
 const REALTIME_HINT_RE = /(gtfs[-_]?rt|realtime|\.pb(\?|$))/i;
 
+const DATE_KEYS = new Set([
+  "version_date",
+  "date",
+  "updated_at",
+  "published_at",
+  "last_modified",
+  "generated_at",
+  "version"
+]);
+
+const SIZE_KEYS = new Set([
+  "size_bytes",
+  "sizebytes",
+  "file_size",
+  "content_length",
+  "bytes"
+]);
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -95,6 +133,43 @@ function extractIsoDateFromString(value: string): string | null {
   return null;
 }
 
+function parsePositiveInteger(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function extractSizeFromRecord(record: Record<string, unknown>): number | null {
+  for (const [key, val] of Object.entries(record)) {
+    if (SIZE_KEYS.has(key.toLowerCase())) {
+      const parsed = parsePositiveInteger(val);
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+function extractDateFromRecord(record: Record<string, unknown>): string | null {
+  for (const [key, val] of Object.entries(record)) {
+    if (typeof val === "string" && DATE_KEYS.has(key.toLowerCase())) {
+      const parsed = extractIsoDateFromString(val);
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
 function resolveStaticUrlCandidate(raw: string, baseUrl: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || REALTIME_HINT_RE.test(trimmed)) {
@@ -112,15 +187,106 @@ function resolveStaticUrlCandidate(raw: string, baseUrl: string): string | null 
 }
 
 /**
- * Extracts a static GTFS ZIP URL and optional version date from TransMilenio's
- * manifest.json payload without assuming a rigid schema.
+ * Extracts the static GTFS ZIP URL, optional version date, and optional
+ * `expectedSizeBytes` (`size_bytes`) from TransMilenio's `manifest.json`.
+ *
+ * Explicitly supports the live TransMilenio `files[]` manifest schema:
+ * `{ files: [{ file_name: "GTFS.zip", size_bytes: 115183645, available: true, url: "..." }] }`
+ * while retaining flexible fallback traversal for alternate schemas.
  */
 export function extractStaticGtfsFromManifest(
   manifest: unknown,
   manifestUrl: string
-): { url: string | null; versionDate: string | null } {
+): ManifestGtfsEntry {
+  if (manifest !== null && typeof manifest === "object" && !Array.isArray(manifest)) {
+    const root = manifest as Record<string, unknown>;
+    const rootDate = extractDateFromRecord(root);
+
+    if (Array.isArray(root.files)) {
+      interface ScoredFileEntry {
+        score: number;
+        url: string;
+        versionDate: string | null;
+        expectedSizeBytes: number | null;
+      }
+
+      const candidates: ScoredFileEntry[] = [];
+      for (const item of root.files) {
+        if (item === null || typeof item !== "object" || Array.isArray(item)) {
+          continue;
+        }
+        const entry = item as Record<string, unknown>;
+        if (entry.available === false) {
+          continue;
+        }
+
+        const fileNameRaw =
+          typeof entry.file_name === "string"
+            ? entry.file_name
+            : typeof entry.filename === "string"
+              ? entry.filename
+              : typeof entry.name === "string"
+                ? entry.name
+                : "";
+        const urlRaw =
+          typeof entry.url === "string"
+            ? entry.url
+            : typeof entry.download_url === "string"
+              ? entry.download_url
+              : typeof entry.href === "string"
+                ? entry.href
+                : fileNameRaw;
+
+        if (!urlRaw || REALTIME_HINT_RE.test(fileNameRaw) || REALTIME_HINT_RE.test(urlRaw)) {
+          continue;
+        }
+
+        const isZip = /\.zip(\?|$)/i.test(fileNameRaw) || /\.zip(\?|$)/i.test(urlRaw);
+        if (!isZip) {
+          continue;
+        }
+
+        const resolvedUrl = resolveStaticUrlCandidate(urlRaw, manifestUrl);
+        if (!resolvedUrl) {
+          continue;
+        }
+
+        let score = 1;
+        if (/^gtfs\.zip$/i.test(fileNameRaw.trim())) {
+          score = 3;
+        } else if (/^gtfs.*\.zip$/i.test(fileNameRaw.trim()) || /\/gtfs[^/]*\.zip(\?|$)/i.test(resolvedUrl)) {
+          score = 2;
+        }
+
+        const entryDate =
+          extractDateFromRecord(entry) ??
+          rootDate ??
+          extractIsoDateFromString(resolvedUrl);
+        const expectedSizeBytes = extractSizeFromRecord(entry);
+
+        candidates.push({
+          score,
+          url: resolvedUrl,
+          versionDate: entryDate,
+          expectedSizeBytes
+        });
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.score - a.score);
+        const best = candidates[0]!;
+        return {
+          url: best.url,
+          versionDate: best.versionDate,
+          expectedSizeBytes: best.expectedSizeBytes
+        };
+      }
+    }
+  }
+
   let foundUrl: string | null = null;
   let foundDate: string | null = null;
+  let foundSizeBytes: number | null = null;
 
   const preferredUrlKeys = new Set([
     "static_url",
@@ -131,15 +297,6 @@ export function extractStaticGtfsFromManifest(
     "url",
     "href",
     "file"
-  ]);
-  const dateKeys = new Set([
-    "version_date",
-    "date",
-    "updated_at",
-    "published_at",
-    "last_modified",
-    "generated_at",
-    "version"
   ]);
 
   const visited = new Set<unknown>();
@@ -177,15 +334,17 @@ export function extractStaticGtfsFromManifest(
     }
 
     const record = node as Record<string, unknown>;
+    if (record.available === false) {
+      return;
+    }
 
-    // Prioritize explicit static keys first
     for (const [key, val] of Object.entries(record)) {
       const lowerKey = key.toLowerCase();
       if (REALTIME_HINT_RE.test(lowerKey)) {
         continue;
       }
       if (typeof val === "string") {
-        if (foundDate === null && dateKeys.has(lowerKey)) {
+        if (foundDate === null && DATE_KEYS.has(lowerKey)) {
           const parsedDate = extractIsoDateFromString(val);
           if (parsedDate) {
             foundDate = parsedDate;
@@ -195,6 +354,9 @@ export function extractStaticGtfsFromManifest(
           const resolved = resolveStaticUrlCandidate(val, manifestUrl);
           if (resolved) {
             foundUrl = resolved;
+            if (foundSizeBytes === null) {
+              foundSizeBytes = extractSizeFromRecord(record);
+            }
           }
         }
       }
@@ -215,7 +377,76 @@ export function extractStaticGtfsFromManifest(
     foundDate = extractIsoDateFromString(foundUrl);
   }
 
-  return { url: foundUrl, versionDate: foundDate };
+  return {
+    url: foundUrl,
+    versionDate: foundDate,
+    expectedSizeBytes: foundSizeBytes
+  };
+}
+
+/**
+ * Validates that a local file is a structurally intact ZIP archive:
+ * 1. File size is non-trivial (>= 22 bytes).
+ * 2. Begins with the standard ZIP local file header magic bytes (`50 4B 03 04`).
+ * 3. Contains a valid End of Central Directory (EOCD) record readable by `yauzl`
+ *    and cleanly closes the file descriptor before resolving.
+ */
+export async function validateZipFile(filePath: string): Promise<ZipValidationResult> {
+  const fileStat = await stat(filePath);
+  if (fileStat.size < MIN_ZIP_FILE_BYTES) {
+    throw new Error(
+      `ZIP file is too small (${String(fileStat.size)} bytes; minimum ${String(MIN_ZIP_FILE_BYTES)} bytes).`
+    );
+  }
+
+  const magic = Buffer.alloc(4);
+  const handle = await open(filePath, "r");
+  try {
+    const readRes = await handle.read(magic, 0, 4, 0);
+    if (readRes.bytesRead < 4 || !magic.equals(ZIP_LOCAL_HEADER_MAGIC)) {
+      throw new Error(
+        `Invalid ZIP magic header (expected 504b0304, got ${magic.subarray(0, readRes.bytesRead).toString("hex")}).`
+      );
+    }
+  } finally {
+    await handle.close();
+  }
+
+  const entryCount = await new Promise<number>((resolve, reject) => {
+    yauzl.open(filePath, { lazyEntries: true, autoClose: true }, (err, zipFile) => {
+      if (err || !zipFile) {
+        reject(err ?? new Error(`Failed to open ZIP archive: ${filePath}`));
+        return;
+      }
+
+      const count = zipFile.entryCount;
+      let settled = false;
+      const done = (): void => {
+        if (!settled) {
+          settled = true;
+          resolve(count);
+        }
+      };
+
+      zipFile.once("close", done);
+      zipFile.once("error", (closeErr) => {
+        if (!settled) {
+          settled = true;
+          reject(closeErr);
+        }
+      });
+      zipFile.close();
+    });
+  });
+
+  if (entryCount < 1) {
+    throw new Error("ZIP archive contains zero entries.");
+  }
+
+  return {
+    sizeBytes: fileStat.size,
+    entryCount
+  };
 }
 
 /**
@@ -260,7 +491,7 @@ async function fetchManifestCandidate(
   retryBaseDelayMs: number,
   fetchFn: typeof fetch,
   sleepFn: (ms: number) => Promise<void>
-): Promise<{ url: string | null; versionDate: string | null } | null> {
+): Promise<ManifestGtfsEntry | null> {
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       const response = await fetchWithTimeout(fetchFn, manifestUrl, timeoutMs);
@@ -305,25 +536,72 @@ async function streamUrlToPartFile(
   url: string,
   partPath: string,
   maxBytes: number,
-  timeoutMs: number,
-  fetchFn: typeof fetch
+  downloadTimeoutMs: number,
+  stallTimeoutMs: number,
+  expectedSizeBytes: number | null,
+  fetchFn: typeof fetch,
+  logger?: WorkerLogger
 ): Promise<{ sha256: string; bytesWritten: number }> {
+  if (expectedSizeBytes !== null && expectedSizeBytes > maxBytes) {
+    throw new NonRetryableDownloadError(
+      `Manifest expected size (${String(expectedSizeBytes)} bytes) exceeds maxBytes (${String(maxBytes)} bytes).`
+    );
+  }
+
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new Error(`Download timed out after ${String(timeoutMs)}ms: ${url}`));
-  }, timeoutMs);
+  let bytesWritten = 0;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const resetStallTimer = (): void => {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+    }
+    stallTimer = setTimeout(() => {
+      controller.abort(
+        new Error(
+          `Download stalled after ${String(stallTimeoutMs)}ms of inactivity (${String(bytesWritten)} bytes received): ${url}`
+        )
+      );
+    }, stallTimeoutMs);
+  };
+
+  const totalTimer = setTimeout(() => {
+    controller.abort(
+      new Error(
+        `Download exceeded total timeout of ${String(downloadTimeoutMs)}ms (${String(bytesWritten)} bytes received): ${url}`
+      )
+    );
+  }, downloadTimeoutMs);
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    const onAbort = (): void => {
+      const reason = controller.signal.reason;
+      reject(reason instanceof Error ? reason : new Error(String(reason ?? "Download aborted")));
+    };
+    if (controller.signal.aborted) {
+      onAbort();
+      return;
+    }
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  // Suppress potential unhandledRejection if abort fires after stream completes
+  abortPromise.catch(() => undefined);
 
   let fileStream: ReturnType<typeof createWriteStream> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
-    const response = await fetchFn(url, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "TransMiTracker-Worker/0.1"
-      }
-    });
+    resetStallTimer();
+    const response = await Promise.race([
+      fetchFn(url, {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "TransMiTracker-Worker/0.1"
+        }
+      }),
+      abortPromise
+    ]);
 
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -339,14 +617,18 @@ async function streamUrlToPartFile(
       );
     }
 
+    let declaredContentLength: number | null = null;
     const contentLengthHeader = response.headers.get("content-length");
     if (contentLengthHeader !== null) {
-      const declaredBytes = Number(contentLengthHeader);
-      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new NonRetryableDownloadError(
-          `Declared Content-Length (${String(declaredBytes)} bytes) exceeds maxBytes (${String(maxBytes)} bytes).`
-        );
+      const parsedLen = parsePositiveInteger(contentLengthHeader);
+      if (parsedLen !== null) {
+        declaredContentLength = parsedLen;
+        if (declaredContentLength > maxBytes) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new NonRetryableDownloadError(
+            `Declared Content-Length (${String(declaredContentLength)} bytes) exceeds maxBytes (${String(maxBytes)} bytes).`
+          );
+        }
       }
     }
 
@@ -357,12 +639,12 @@ async function streamUrlToPartFile(
     await mkdir(path.dirname(partPath), { recursive: true });
     fileStream = createWriteStream(partPath);
     const hash = createHash("sha256");
-    let bytesWritten = 0;
 
     reader = response.body.getReader();
+    resetStallTimer();
 
     while (true) {
-      const readResult = await reader.read();
+      const readResult = await Promise.race([reader.read(), abortPromise]);
       if (readResult.done) {
         break;
       }
@@ -371,6 +653,7 @@ async function streamUrlToPartFile(
         continue;
       }
 
+      resetStallTimer();
       bytesWritten += chunk.byteLength;
       if (bytesWritten > maxBytes) {
         throw new NonRetryableDownloadError(
@@ -382,12 +665,74 @@ async function streamUrlToPartFile(
       await writeChunkWithBackpressure(fileStream, chunk);
     }
 
+    // Release timers once network body has finished streaming
+    clearTimeout(totalTimer);
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+
+    // 1. Ensure the write stream is fully flushed and closed on disk before validating
     fileStream.end();
     await finished(fileStream);
+    if (!fileStream.closed) {
+      await once(fileStream, "close");
+    }
     fileStream = null;
 
     if (bytesWritten === 0) {
       throw new RetryableDownloadError(`Downloaded 0 bytes from ${url}`);
+    }
+
+    // 2. Verify exact byte count against manifest size_bytes and/or HTTP Content-Length
+    if (declaredContentLength !== null && bytesWritten !== declaredContentLength) {
+      const msg =
+        `Downloaded size mismatch against Content-Length for ${url}: ` +
+        `received ${String(bytesWritten)} bytes, expected ${String(declaredContentLength)} bytes`;
+      logger?.warn("gtfs-downloader", msg, {
+        url,
+        bytesWritten,
+        declaredContentLength,
+        expectedSizeBytes
+      });
+      throw new RetryableDownloadError(msg);
+    }
+
+    if (expectedSizeBytes !== null && bytesWritten !== expectedSizeBytes) {
+      const msg =
+        `Downloaded size mismatch against manifest size_bytes for ${url}: ` +
+        `received ${String(bytesWritten)} bytes, expected ${String(expectedSizeBytes)} bytes`;
+      logger?.warn("gtfs-downloader", msg, {
+        url,
+        bytesWritten,
+        expectedSizeBytes,
+        declaredContentLength
+      });
+      throw new RetryableDownloadError(msg);
+    }
+
+    // 3. Validate ZIP magic header (PK\x03\x04) and End of Central Directory (EOCD)
+    try {
+      await validateZipFile(partPath);
+    } catch (zipErr: unknown) {
+      const reason = zipErr instanceof Error ? zipErr.message : String(zipErr);
+      const expectedLabel =
+        expectedSizeBytes !== null
+          ? String(expectedSizeBytes)
+          : declaredContentLength !== null
+            ? String(declaredContentLength)
+            : "unknown";
+      const msg =
+        `Downloaded GTFS ZIP failed integrity validation for ${url} ` +
+        `(bytesWritten=${String(bytesWritten)}, expectedBytes=${expectedLabel}): ${reason}`;
+      logger?.warn("gtfs-downloader", msg, {
+        url,
+        bytesWritten,
+        expectedSizeBytes,
+        declaredContentLength,
+        reason
+      });
+      throw new RetryableDownloadError(msg);
     }
 
     return {
@@ -400,6 +745,9 @@ async function streamUrlToPartFile(
     }
     if (fileStream) {
       fileStream.destroy();
+      if (!fileStream.closed) {
+        await once(fileStream, "close").catch(() => undefined);
+      }
     }
     await rm(partPath, { force: true }).catch(() => undefined);
 
@@ -410,7 +758,10 @@ async function streamUrlToPartFile(
       error instanceof Error ? error.message : String(error)
     );
   } finally {
-    clearTimeout(timer);
+    clearTimeout(totalTimer);
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+    }
   }
 }
 
@@ -434,7 +785,8 @@ export function buildGcsFallbackCandidates(
     candidates.push({
       url: `${trimmedBase}/GTFS_${compactDate}.zip`,
       sourceKind: "gcs_fallback",
-      versionDate: parts.isoDate
+      versionDate: parts.isoDate,
+      expectedSizeBytes: null
     });
   }
 
@@ -443,8 +795,9 @@ export function buildGcsFallbackCandidates(
 
 /**
  * Downloads the latest TransMilenio GTFS ZIP atomically to `destPath` using a
- * streaming `.part` file with incremental SHA-256 hashing, bounded byte cap,
- * bounded retries on network/5xx errors, and zero retries on 4xx/429 responses.
+ * streaming `.part` file with incremental SHA-256 hashing, separate total and
+ * chunk-stall timeouts, strict byte-size and ZIP EOCD validation prior to rename,
+ * bounded retries on network/5xx/truncation errors, and zero retries on 4xx/429 responses.
  */
 export async function downloadGtfsZip(
   options: GtfsDownloadOptions
@@ -456,6 +809,7 @@ export async function downloadGtfsZip(
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS;
   const downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
+  const stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
   const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   const retryBaseDelayMs = Math.max(0, options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
   const fetchFn = options.fetchFn ?? globalThis.fetch;
@@ -486,14 +840,16 @@ export async function downloadGtfsZip(
     pushCandidate({
       url: manifestResult.url,
       sourceKind: "manifest",
-      versionDate: manifestResult.versionDate ?? bogotaToday
+      versionDate: manifestResult.versionDate ?? bogotaToday,
+      expectedSizeBytes: manifestResult.expectedSizeBytes
     });
   }
 
   pushCandidate({
     url: primaryGtfsUrl,
     sourceKind: "primary_fallback",
-    versionDate: manifestResult?.versionDate ?? bogotaToday
+    versionDate: manifestResult?.versionDate ?? bogotaToday,
+    expectedSizeBytes: null
   });
 
   for (const gcsCandidate of buildGcsFallbackCandidates(nowDate, gcsBaseUrl, gcsLookbackDays)) {
@@ -511,7 +867,10 @@ export async function downloadGtfsZip(
           partPath,
           maxBytes,
           downloadTimeoutMs,
-          fetchFn
+          stallTimeoutMs,
+          candidate.expectedSizeBytes,
+          fetchFn,
+          options.logger
         );
 
         await mkdir(path.dirname(options.destPath), { recursive: true });

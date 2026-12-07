@@ -349,6 +349,7 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
       await runGtfsSync({
         sql: getSql(),
         zipPath,
+        logger,
         now: () => now
       });
     });

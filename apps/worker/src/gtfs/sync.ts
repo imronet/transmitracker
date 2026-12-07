@@ -1,4 +1,4 @@
-import { access } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import path from "node:path";
 import { toBogotaDateParts } from "@transmitracker/core";
 import {
@@ -10,9 +10,11 @@ import {
   type DbSql,
   type TransitLegTarget
 } from "@transmitracker/db";
+import type { WorkerLogger } from "../logger.js";
 import {
   computeFileSha256,
   downloadGtfsZip,
+  validateZipFile,
   type GtfsDownloadOptions,
   type GtfsDownloadSourceKind
 } from "./downloader.js";
@@ -29,6 +31,7 @@ export interface RunGtfsSyncOptions {
   batchSize?: number | undefined;
   workerName?: string | undefined;
   now?: (() => Date) | undefined;
+  logger?: WorkerLogger | undefined;
   downloadOptions?: Omit<GtfsDownloadOptions, "destPath" | "now"> | undefined;
 }
 
@@ -92,43 +95,60 @@ export async function runGtfsSync(options: RunGtfsSyncOptions): Promise<GtfsSync
 
   const activeSnapshot = await getActiveGtfsSnapshot(options.sql);
 
-  let sha256: string;
-  let sourceUrl: string;
-  let sourceKind: GtfsDownloadSourceKind | "local_cache";
-  let versionDate: string;
-  let skippedDownload = false;
-
-  const hasLocalZip = !forceDownload && (await fileExists(options.zipPath));
-  if (hasLocalZip && activeSnapshot !== null && activeSnapshot.version_date === bogotaToday) {
-    const localSha = await computeFileSha256(options.zipPath);
-    if (localSha === activeSnapshot.sha256) {
-      sha256 = localSha;
-      sourceUrl = activeSnapshot.source_url;
-      sourceKind = "local_cache";
-      versionDate = activeSnapshot.version_date;
-      skippedDownload = true;
-    } else {
-      const downloaded = await downloadGtfsZip({
-        ...options.downloadOptions,
-        destPath: options.zipPath,
-        now: nowFn
-      });
-      sha256 = downloaded.sha256;
-      sourceUrl = downloaded.sourceUrl;
-      sourceKind = downloaded.sourceKind;
-      versionDate = downloaded.versionDate;
+  let hasValidLocalZip = false;
+  if (await fileExists(options.zipPath)) {
+    try {
+      await validateZipFile(options.zipPath);
+      hasValidLocalZip = !forceDownload;
+    } catch (zipErr: unknown) {
+      options.logger?.warn(
+        "gtfs-sync",
+        "Cached GTFS ZIP failed integrity validation; purging corrupt file before re-download",
+        {
+          zipPath: options.zipPath,
+          error: zipErr instanceof Error ? zipErr.message : String(zipErr)
+        }
+      );
+      await rm(options.zipPath, { force: true });
     }
-  } else {
+  }
+
+  const resolveDownloaded = async (): Promise<{
+    sha256: string;
+    sourceUrl: string;
+    sourceKind: GtfsDownloadSourceKind | "local_cache";
+    versionDate: string;
+    skippedDownload: boolean;
+  }> => {
+    if (hasValidLocalZip && activeSnapshot !== null && activeSnapshot.version_date === bogotaToday) {
+      const localSha = await computeFileSha256(options.zipPath);
+      if (localSha === activeSnapshot.sha256) {
+        return {
+          sha256: localSha,
+          sourceUrl: activeSnapshot.source_url,
+          sourceKind: "local_cache",
+          versionDate: activeSnapshot.version_date,
+          skippedDownload: true
+        };
+      }
+    }
+
     const downloaded = await downloadGtfsZip({
+      logger: options.logger,
       ...options.downloadOptions,
       destPath: options.zipPath,
       now: nowFn
     });
-    sha256 = downloaded.sha256;
-    sourceUrl = downloaded.sourceUrl;
-    sourceKind = downloaded.sourceKind;
-    versionDate = downloaded.versionDate;
-  }
+    return {
+      sha256: downloaded.sha256,
+      sourceUrl: downloaded.sourceUrl,
+      sourceKind: downloaded.sourceKind,
+      versionDate: downloaded.versionDate,
+      skippedDownload: false
+    };
+  };
+
+  const { sha256, sourceUrl, sourceKind, versionDate, skippedDownload } = await resolveDownloaded();
 
   if (
     activeSnapshot !== null &&

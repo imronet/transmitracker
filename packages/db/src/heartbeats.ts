@@ -1,5 +1,13 @@
+import { normalizeJsonObject, toJsonbText } from "./jsonb.js";
 import type { DbSql } from "./outbox.js";
 import type { JsonObject, WorkerHeartbeatRow } from "./schema.js";
+
+function normalizeHeartbeatRow(row: WorkerHeartbeatRow): WorkerHeartbeatRow {
+  return {
+    ...row,
+    meta_json: normalizeJsonObject(row.meta_json)
+  };
+}
 
 export interface UpsertWorkerHeartbeatInput {
   workerName: string;
@@ -21,7 +29,8 @@ export async function getWorkerHeartbeat(
     WHERE worker_name = ${workerName}
     LIMIT 1
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeHeartbeatRow(row) : null;
 }
 
 /**
@@ -33,7 +42,7 @@ export async function upsertWorkerHeartbeat(
 ): Promise<WorkerHeartbeatRow> {
   const gtfsRtLive = input.gtfsRtLive ?? false;
   const gtfsVersion = input.gtfsVersion ?? null;
-  const metaJson = JSON.stringify(input.metaJson ?? {});
+  const metaJson = toJsonbText(input.metaJson ?? {});
 
   const rows = await sql<WorkerHeartbeatRow[]>`
     INSERT INTO public.worker_heartbeats (
@@ -48,7 +57,7 @@ export async function upsertWorkerHeartbeat(
       now(),
       ${gtfsRtLive},
       ${gtfsVersion},
-      ${metaJson}::jsonb
+      (${metaJson}::text)::jsonb
     )
     ON CONFLICT (worker_name) DO UPDATE SET
       last_seen_at = now(),
@@ -62,5 +71,5 @@ export async function upsertWorkerHeartbeat(
   if (!row) {
     throw new Error(`Failed to upsert worker heartbeat for ${input.workerName}.`);
   }
-  return row;
+  return normalizeHeartbeatRow(row);
 }

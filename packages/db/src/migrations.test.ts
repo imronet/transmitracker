@@ -24,6 +24,7 @@ import {
   markOutboxDeadLetter,
   markOutboxFailed,
   markOutboxSent,
+  normalizeJsonObject,
   recordLegObservationAndRecalibrate,
   recordTripCheckin,
   requeueStaleOutbox,
@@ -1459,5 +1460,250 @@ describe("US-002 SQL migrations on PGlite", () => {
       obsStatuses.rows.map((r) => r.status),
       expected.results.map((r) => r.status)
     );
+  });
+
+  it("BUG-001 regression: guarantees all JSONB writes infer OID 25 (text), store jsonb_typeof = 'object' under postgres.js serialization, and defensively normalize legacy stringified rows", async () => {
+    const PG_OID_TEXT = 25;
+    const PG_OID_JSON = 114;
+    const PG_OID_JSONB = 3802;
+    const DIRECT_JSON_PARAM_CAST_RE = /\$(\d+)\s*::\s*jsonb?\b/gi;
+
+    const observedQueries: Array<{ text: string; paramOids: number[] }> = [];
+
+    // 1. Prove the root cause on real Postgres parser:
+    //    bare `$1::jsonb` infers OID 3802 (jsonb), causing postgres.js to JSON.stringify
+    //    an already-stringified payload into a JSONB string scalar (`jsonb_typeof = 'string'`).
+    //    Explicit `($1::text)::jsonb` infers OID 25 (text), preventing double serialization.
+    const buggyDesc = await db.describeQuery("SELECT $1::jsonb AS val");
+    assert.equal(buggyDesc.queryParams[0]?.dataTypeID, PG_OID_JSONB);
+    const buggySerialized = JSON.stringify(JSON.stringify({ chat_id: "555" }));
+    const buggyRes = await db.query<{ typeof_val: string }>(
+      "SELECT jsonb_typeof($1::jsonb) AS typeof_val",
+      [buggySerialized]
+    );
+    assert.equal(buggyRes.rows[0]?.typeof_val, "string");
+
+    const fixedDesc = await db.describeQuery("SELECT ($1::text)::jsonb AS val");
+    assert.equal(fixedDesc.queryParams[0]?.dataTypeID, PG_OID_TEXT);
+    const fixedRes = await db.query<{ typeof_val: string; chat_id: string }>(
+      "SELECT jsonb_typeof(($1::text)::jsonb) AS typeof_val, (($1::text)::jsonb) ->> 'chat_id' AS chat_id",
+      [JSON.stringify({ chat_id: "555" })]
+    );
+    assert.equal(fixedRes.rows[0]?.typeof_val, "object");
+    assert.equal(fixedRes.rows[0]?.chat_id, "555");
+
+    // 2. Build a postgres.js-faithful adapter that queries Postgres's ParameterDescription
+    //    and applies postgres.js's exact JSON/JSONB serializer (`JSON.stringify`) whenever
+    //    a parameter has OID 114 (json) or 3802 (jsonb).
+    const createPostgresJsSimAdapter = (
+      runner: { query: PGlite["query"] },
+      isInTransaction: boolean
+    ): DbSql => {
+      const fn = async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+
+        let boundValues: unknown[];
+        if (!isInTransaction && values.length > 0) {
+          const desc = await db.describeQuery(text);
+          const paramOids = desc.queryParams.map((p) => p.dataTypeID);
+          observedQueries.push({ text, paramOids });
+          boundValues = values.map((val, idx) => {
+            const oid = paramOids[idx];
+            if (val !== null && (oid === PG_OID_JSON || oid === PG_OID_JSONB)) {
+              return JSON.stringify(val);
+            }
+            return val;
+          });
+        } else {
+          const directJsonIndices = new Set<number>();
+          for (const match of text.matchAll(DIRECT_JSON_PARAM_CAST_RE)) {
+            directJsonIndices.add(Number(match[1]) - 1);
+          }
+          boundValues = values.map((val, idx) =>
+            val !== null && directJsonIndices.has(idx) ? JSON.stringify(val) : val
+          );
+        }
+
+        const res = await runner.query(text, boundValues);
+        return res.rows;
+      };
+      (fn as unknown as { begin?: unknown }).begin = async <T>(
+        cb: (txSql: DbSql) => Promise<T>
+      ): Promise<T> => db.transaction(async (tx) => cb(createPostgresJsSimAdapter(tx, true)));
+      return fn as unknown as DbSql;
+    };
+
+    const simSql = createPostgresJsSimAdapter(db, false);
+
+    // 3. Exercise every JSONB write path under postgres.js simulation and assert jsonb_typeof = 'object'
+    // 3a. notification_channels.destination_json via Telegram pairing
+    const pairReq = await createTelegramPairingRequest(simSql, 15, new Date("2026-07-20T12:00:00.000Z"));
+    const pairedChannel = await completeTelegramPairing(
+      simSql,
+      pairReq.pairingCode,
+      { chatId: "888001", username: "bug001_user", firstName: "Owner" },
+      new Date("2026-07-20T12:01:00.000Z")
+    );
+    assert.ok(pairedChannel);
+    assert.equal(pairedChannel.destination_json.chat_id, "888001");
+
+    const destType = await db.query<{ t: string; chat_id: string | null }>(
+      `SELECT jsonb_typeof(destination_json) AS t, destination_json ->> 'chat_id' AS chat_id
+       FROM public.notification_channels
+       WHERE id = $1::uuid`,
+      [pairedChannel.id]
+    );
+    assert.equal(destType.rows[0]?.t, "object");
+    assert.equal(destType.rows[0]?.chat_id, "888001");
+
+    const foundByChat = await findVerifiedTelegramChannelByChatId(simSql, "888001");
+    assert.equal(foundByChat?.id, pairedChannel.id);
+
+    // 3b. worker_heartbeats.meta_json
+    const hb = await upsertWorkerHeartbeat(simSql, {
+      workerName: "bug001-poller",
+      gtfsVersion: "2026-07-20",
+      metaJson: { last_update_id: 9001, ok: true }
+    });
+    assert.equal(hb.meta_json.last_update_id, 9001);
+
+    const metaType = await db.query<{ t: string; last_update_id: string | null }>(
+      `SELECT jsonb_typeof(meta_json) AS t, meta_json ->> 'last_update_id' AS last_update_id
+       FROM public.worker_heartbeats
+       WHERE worker_name = 'bug001-poller'`
+    );
+    assert.equal(metaType.rows[0]?.t, "object");
+    assert.equal(metaType.rows[0]?.last_update_id, "9001");
+
+    // 3c. notification_outbox.payload_json
+    const outboxRow = await enqueueNotification(simSql, {
+      dedupeKey: "bug001-outbox-test",
+      channelId: pairedChannel.id,
+      payloadJson: { stage: "t10", commuteName: "Bug001 Commute" },
+      scheduledFor: new Date("2026-07-20T12:05:00.000Z")
+    });
+    assert.ok(outboxRow);
+    assert.equal(outboxRow.payload_json.stage, "t10");
+
+    const payloadType = await db.query<{ t: string; stage: string | null }>(
+      `SELECT jsonb_typeof(payload_json) AS t, payload_json ->> 'stage' AS stage
+       FROM public.notification_outbox
+       WHERE id = $1::uuid`,
+      [outboxRow.id]
+    );
+    assert.equal(payloadType.rows[0]?.t, "object");
+    assert.equal(payloadType.rows[0]?.stage, "t10");
+
+    // 3d. commute_plans_today.breakdown_json + jsonb_array_elements_text + jsonb_to_recordset
+    const existingCommute = await db.query<{ id: string }>(
+      "SELECT id FROM public.commutes WHERE enabled = true ORDER BY created_at ASC LIMIT 1"
+    );
+    const commuteId = existingCommute.rows[0]!.id;
+    const planRow = await upsertCommutePlanToday(simSql, {
+      commuteId,
+      serviceDate: "2026-07-20",
+      computedLeaveAt: new Date("2026-07-20T12:15:00.000Z"),
+      mode: "theoretical_schedule",
+      breakdownJson: { serviceDay: { dayGroup: "weekday" }, totalBudgetedMin: 42 }
+    });
+    assert.equal(planRow.breakdown_json.totalBudgetedMin, 42);
+
+    const breakdownType = await db.query<{ t: string; total: string | null }>(
+      `SELECT jsonb_typeof(breakdown_json) AS t, breakdown_json ->> 'totalBudgetedMin' AS total
+       FROM public.commute_plans_today
+       WHERE id = $1::uuid`,
+      [planRow.id]
+    );
+    assert.equal(breakdownType.rows[0]?.t, "object");
+    assert.equal(breakdownType.rows[0]?.total, "42");
+
+    // Verify jsonb_array_elements_text and jsonb_to_recordset queries succeed under postgres.js simulation
+    const loadedChannels = await getNotificationChannelsByIds(simSql, [pairedChannel.id]);
+    assert.equal(loadedChannels.length, 1);
+    assert.equal(loadedChannels[0]?.destination_json.chat_id, "888001");
+
+    const evalCtx = await loadEvaluationContext(simSql, "weekday", "2026-07-20");
+    assert.ok(evalCtx.commutes.length >= 1);
+
+    const checkinCtx = await getPlanContextForCheckin(simSql, planRow.id);
+    assert.ok(checkinCtx);
+    assert.equal(checkinCtx.dayGroup, "weekday");
+
+    await upsertGtfsCatalogSync(simSql, {
+      snapshot: {
+        versionDate: "2026-07-20",
+        sourceUrl: "https://gtfs.transmilenio.gov.co/GTFS.zip",
+        sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      },
+      routes: [
+        {
+          routeId: "BUG001-R1",
+          shortName: "B99",
+          longName: "Bug001 Route",
+          riderCodes: ["B99"],
+          system: "troncal",
+          directionLabel: "North"
+        }
+      ],
+      stops: [
+        { stopId: "BUG001-S1", code: "9901", name: "Bug Stop 1", lat: 4.6, lon: -74.0, parentStation: null }
+      ],
+      routePatterns: [
+        { routeId: "BUG001-R1", directionId: 0, headsign: "North", stopIds: ["BUG001-S1"] }
+      ],
+      legProfiles: []
+    });
+
+    // Verify zero non-transactional queries in packages/db ever asked Postgres for OID 114 or 3802
+    for (const q of observedQueries) {
+      assert.equal(
+        q.paramOids.includes(PG_OID_JSON) || q.paramOids.includes(PG_OID_JSONB),
+        false,
+        `Query must not infer JSON/JSONB parameter OID (causes double serialization in postgres.js): ${q.text}`
+      );
+    }
+
+    // 4. Defensive read normalization for legacy double-serialized rows during rollout
+    assert.deepEqual(normalizeJsonObject({ chat_id: "1" }), { chat_id: "1" });
+    assert.deepEqual(normalizeJsonObject('{"chat_id":"2"}'), { chat_id: "2" });
+    assert.deepEqual(normalizeJsonObject('"{\\"chat_id\\":\\"3\\"}"'), { chat_id: "3" });
+    assert.deepEqual(normalizeJsonObject("not-json"), {});
+    assert.deepEqual(normalizeJsonObject([1, 2, 3]), {});
+
+    // Insert a legacy stringified JSONB row directly into notification_channels and worker_heartbeats
+    const legacyChannel = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('telegram', to_jsonb('{"chat_id":"777999","username":"legacy"}'::text), true, true)
+       RETURNING id`
+    );
+    const legacyChannelId = legacyChannel.rows[0]!.id;
+    const legacyType = await db.query<{ t: string }>(
+      "SELECT jsonb_typeof(destination_json) AS t FROM public.notification_channels WHERE id = $1::uuid",
+      [legacyChannelId]
+    );
+    assert.equal(legacyType.rows[0]?.t, "string");
+
+    const foundLegacyChat = await findVerifiedTelegramChannelByChatId(simSql, "777999");
+    assert.ok(foundLegacyChat);
+    assert.equal(foundLegacyChat.id, legacyChannelId);
+    assert.equal(foundLegacyChat.destination_json.chat_id, "777999");
+
+    const foundLegacyById = await getVerifiedTelegramChannelById(simSql, legacyChannelId);
+    assert.ok(foundLegacyById);
+    assert.equal(foundLegacyById.destination_json.chat_id, "777999");
+
+    await db.query(
+      `INSERT INTO public.worker_heartbeats (worker_name, meta_json)
+       VALUES ('legacy-poller', to_jsonb('{"last_update_id":555}'::text))`
+    );
+    const legacyHb = await getWorkerHeartbeat(simSql, "legacy-poller");
+    assert.ok(legacyHb);
+    assert.equal(legacyHb.meta_json.last_update_id, 555);
   });
 });

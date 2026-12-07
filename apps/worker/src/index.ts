@@ -14,13 +14,17 @@ export {
   DEFAULT_MAX_RETRIES,
   DEFAULT_PRIMARY_GTFS_URL,
   DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_STALL_TIMEOUT_MS,
   buildGcsFallbackCandidates,
   computeFileSha256,
   downloadGtfsZip,
   extractStaticGtfsFromManifest,
+  validateZipFile,
   type GtfsDownloadOptions,
   type GtfsDownloadResult,
-  type GtfsDownloadSourceKind
+  type GtfsDownloadSourceKind,
+  type ManifestGtfsEntry,
+  type ZipValidationResult
 } from "./gtfs/downloader.js";
 
 export {
@@ -146,6 +150,7 @@ export {
 export {
   DEFAULT_POLL_CONFLICT_BACKOFF_MS,
   DEFAULT_POLL_ERROR_BACKOFF_MS,
+  DEFAULT_POLL_FAST_FAILURE_DELAY_MS,
   TELEGRAM_POLLER_WORKER_NAME,
   TELEGRAM_POLL_ALLOWED_UPDATES,
   createTelegramPollerLoop,
@@ -153,7 +158,8 @@ export {
   runTelegramPollOnce,
   type TelegramPollOnceResult,
   type TelegramPollerDependencies,
-  type TelegramPollerLoop
+  type TelegramPollerLoop,
+  type TelegramPollerOffsetState
 } from "./telegram/poller.js";
 
 export {
