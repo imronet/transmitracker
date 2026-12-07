@@ -8,6 +8,7 @@ import {
   type HolidayOverride
 } from "@transmitracker/core";
 import { listHolidayOverrides } from "./commutes.js";
+import { normalizeJsonObject, toJsonbText } from "./jsonb.js";
 import type { DbSql } from "./outbox.js";
 import type {
   CommuteLegRow,
@@ -108,6 +109,13 @@ function generatePairingCode(length = PAIRING_CODE_LENGTH): string {
 
 function isDayGroup(value: unknown): value is DayGroup {
   return value === "weekday" || value === "saturday" || value === "sunday_holiday";
+}
+
+function normalizeChannelRow(row: NotificationChannelRow): NotificationChannelRow {
+  return {
+    ...row,
+    destination_json: normalizeJsonObject(row.destination_json)
+  };
 }
 
 function roundPositiveMinutes(value: number, fieldName: string): number {
@@ -220,7 +228,7 @@ export async function completeTelegramPairing(
     return null;
   }
 
-  const destinationJson = JSON.stringify({
+  const destinationJson = toJsonbText({
     chat_id: normalizedChatId,
     username: chatInfo.username ?? null,
     first_name: chatInfo.firstName ?? null,
@@ -232,7 +240,7 @@ export async function completeTelegramPairing(
     SET
       verified = true,
       active = true,
-      destination_json = ${destinationJson}::jsonb,
+      destination_json = (${destinationJson}::text)::jsonb,
       pairing_code_hash = NULL,
       pairing_expires_at = NULL,
       last_error = NULL,
@@ -246,11 +254,14 @@ export async function completeTelegramPairing(
     RETURNING *
   `;
 
-  return updated[0] ?? null;
+  const row = updated[0];
+  return row ? normalizeChannelRow(row) : null;
 }
 
 /**
  * Finds an active and verified Telegram channel matching the given `chatId`.
+ * Supports standard JSONB object rows and defensively tolerates legacy
+ * double-serialized JSONB string rows during rollout.
  */
 export async function findVerifiedTelegramChannelByChatId(
   sql: DbSql,
@@ -267,11 +278,21 @@ export async function findVerifiedTelegramChannelByChatId(
     WHERE type = 'telegram'
       AND active = true
       AND verified = true
-      AND destination_json ->> 'chat_id' = ${normalizedChatId}
+      AND (
+        CASE
+          WHEN jsonb_typeof(destination_json) = 'object'
+            THEN destination_json ->> 'chat_id'
+          WHEN jsonb_typeof(destination_json) = 'string'
+            AND left(btrim(destination_json #>> '{}'), 1) = '{'
+            THEN ((destination_json #>> '{}')::jsonb) ->> 'chat_id'
+          ELSE NULL
+        END
+      ) = ${normalizedChatId}
     ORDER BY updated_at DESC, id ASC
     LIMIT 1
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeChannelRow(row) : null;
 }
 
 /**
@@ -291,7 +312,8 @@ export async function getVerifiedTelegramChannelById(
       AND verified = true
     LIMIT 1
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeChannelRow(row) : null;
 }
 
 /**
@@ -396,11 +418,8 @@ export async function getPlanContextForCheckin(
     return null;
   }
 
-  const breakdown = planRow.breakdown_json;
-  const serviceDayObj =
-    breakdown && typeof breakdown === "object"
-      ? (breakdown as Record<string, unknown>).serviceDay
-      : undefined;
+  const breakdown = normalizeJsonObject(planRow.breakdown_json);
+  const serviceDayObj = breakdown.serviceDay;
   const embeddedDayGroup =
     serviceDayObj && typeof serviceDayObj === "object"
       ? (serviceDayObj as Record<string, unknown>).dayGroup
@@ -456,6 +475,8 @@ export async function getPlanContextForCheckin(
 
   const routeIdsArray = Array.from(routeIds);
   const transitTuplesArray = Array.from(transitTuplesMap.values());
+  const routeIdsJson = toJsonbText(routeIdsArray);
+  const transitTuplesJson = toJsonbText(transitTuplesArray);
 
   const [routeRows, legProfiles] = await Promise.all([
     routeIdsArray.length > 0
@@ -464,7 +485,7 @@ export async function getPlanContextForCheckin(
           FROM public.tracked_routes
           WHERE route_id IN (
             SELECT value
-            FROM jsonb_array_elements_text(${JSON.stringify(routeIdsArray)}::jsonb)
+            FROM jsonb_array_elements_text((${routeIdsJson}::text)::jsonb)
           )
         `
       : Promise.resolve([] as PlanCheckinRouteInfo[]),
@@ -472,7 +493,7 @@ export async function getPlanContextForCheckin(
       ? sql<RouteLegProfileRow[]>`
           SELECT p.*
           FROM public.route_leg_profiles AS p
-          INNER JOIN jsonb_to_recordset(${JSON.stringify(transitTuplesArray)}::jsonb) AS t(
+          INNER JOIN jsonb_to_recordset((${transitTuplesJson}::text)::jsonb) AS t(
             route_id text,
             origin_stop_id text,
             dest_stop_id text
@@ -497,7 +518,7 @@ export async function getPlanContextForCheckin(
     service_date: planRow.service_date,
     computed_leave_at: planRow.computed_leave_at,
     mode: planRow.mode,
-    breakdown_json: planRow.breakdown_json,
+    breakdown_json: breakdown,
     updated_at: planRow.updated_at
   };
 

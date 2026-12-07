@@ -34,8 +34,14 @@ export const TELEGRAM_POLLER_WORKER_NAME = "telegram-poller";
 export const TELEGRAM_POLL_ALLOWED_UPDATES = ["message", "callback_query"] as const;
 export const DEFAULT_POLL_ERROR_BACKOFF_MS = 3_000;
 export const DEFAULT_POLL_CONFLICT_BACKOFF_MS = 5_000;
+export const DEFAULT_POLL_FAST_FAILURE_DELAY_MS = 2_000;
 
 const PAIR_COMMAND_PATTERN = /^\/pair(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i;
+
+export interface TelegramPollerOffsetState {
+  hydrated: boolean;
+  nextOffset: number | null;
+}
 
 export interface TelegramPollerDependencies {
   sql: DbSql;
@@ -46,11 +52,15 @@ export interface TelegramPollerDependencies {
   now?: (() => Date) | undefined;
   errorBackoffMs?: number | undefined;
   conflictBackoffMs?: number | undefined;
+  fastFailureDelayMs?: number | undefined;
+  offsetState?: TelegramPollerOffsetState | undefined;
 }
 
 export interface TelegramPollOnceResult {
   offsetUsed: number | null;
+  nextOffset: number | null;
   lastUpdateId: number | null;
+  heartbeatPersisted: boolean;
   updatesReceived: number;
   updatesProcessed: number;
   pairingCompletedCount: number;
@@ -433,9 +443,11 @@ async function processSingleUpdate(
 
 /**
  * Executes a single pull-only Telegram `getUpdates` poll cycle:
- * - Resumes from persisted `last_update_id + 1` in `worker_heartbeats`
- * - Processes `/pair <CODE>` and authorized 1-tap calibration callbacks
- * - Persists the advanced `last_update_id` so restarts never reprocess old updates
+ * - Hydrates `offsetState.nextOffset` once from persisted `last_update_id + 1` in `worker_heartbeats`
+ *   and treats `offsetState.nextOffset` as authoritative in memory thereafter.
+ * - Processes `/pair <CODE>` and authorized 1-tap calibration callbacks.
+ * - Always advances `offsetState.nextOffset = max(update_id) + 1` BEFORE attempting DB
+ *   heartbeat persistence so transient DB failures or malformed rows can never cause replay storms.
  */
 export async function runTelegramPollOnce(
   deps: TelegramPollerDependencies,
@@ -448,8 +460,24 @@ export async function runTelegramPollOnce(
   );
   const nowFn = deps.now ?? (() => new Date());
 
-  let lastUpdateId = await loadPersistedLastUpdateId(deps.sql, workerName);
-  const offsetUsed = lastUpdateId !== null ? lastUpdateId + 1 : null;
+  const offsetState: TelegramPollerOffsetState = deps.offsetState ?? {
+    hydrated: false,
+    nextOffset: null
+  };
+
+  if (!offsetState.hydrated) {
+    const persistedLastUpdateId = await loadPersistedLastUpdateId(deps.sql, workerName);
+    if (persistedLastUpdateId !== null) {
+      const hydratedOffset = persistedLastUpdateId + 1;
+      if (offsetState.nextOffset === null || hydratedOffset > offsetState.nextOffset) {
+        offsetState.nextOffset = hydratedOffset;
+      }
+    }
+    offsetState.hydrated = true;
+  }
+
+  const offsetUsed = offsetState.nextOffset;
+  let lastUpdateId = offsetUsed !== null && offsetUsed > 0 ? offsetUsed - 1 : null;
 
   const updates = await deps.api.getUpdates({
     ...(offsetUsed !== null ? { offset: offsetUsed } : {}),
@@ -468,34 +496,48 @@ export async function runTelegramPollOnce(
   let updatesProcessed = 0;
 
   for (const update of orderedUpdates) {
-    if (lastUpdateId !== null && update.update_id <= lastUpdateId) {
+    if (offsetState.nextOffset !== null && update.update_id < offsetState.nextOffset) {
       continue;
     }
 
     await processSingleUpdate(deps, update, nowFn(), counters);
-    lastUpdateId = update.update_id;
-    updatesProcessed += 1;
 
+    // Advance authoritative in-memory offset BEFORE attempting heartbeat persistence
+    // so a transient DB write failure can never replay an already-processed update.
+    lastUpdateId = update.update_id;
+    const candidateNextOffset = update.update_id + 1;
+    if (offsetState.nextOffset === null || candidateNextOffset > offsetState.nextOffset) {
+      offsetState.nextOffset = candidateNextOffset;
+    }
+    updatesProcessed += 1;
+  }
+
+  let heartbeatPersisted = true;
+  try {
     await persistPollerHeartbeat(deps.sql, workerName, lastUpdateId, {
       updatesProcessed,
       pairingCompleted: counters.pairingCompletedCount,
       callbacksHandled: counters.callbacksHandledCount,
       calibrationsRecorded: counters.calibrationsRecordedCount
     });
-  }
-
-  if (updatesProcessed === 0) {
-    await persistPollerHeartbeat(deps.sql, workerName, lastUpdateId, {
-      updatesProcessed: 0,
-      pairingCompleted: 0,
-      callbacksHandled: 0,
-      calibrationsRecorded: 0
-    });
+  } catch (err: unknown) {
+    heartbeatPersisted = false;
+    deps.logger?.warn(
+      "telegram-poller",
+      "Failed to persist Telegram poller heartbeat; keeping advanced in-memory offset",
+      {
+        lastUpdateId,
+        nextOffset: offsetState.nextOffset,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    );
   }
 
   return {
     offsetUsed,
+    nextOffset: offsetState.nextOffset,
     lastUpdateId,
+    heartbeatPersisted,
     updatesReceived: updates.length,
     updatesProcessed,
     pairingCompletedCount: counters.pairingCompletedCount,
@@ -507,7 +549,7 @@ export async function runTelegramPollOnce(
 
 /**
  * Creates a non-overlapping continuous Telegram long-polling loop with
- * graceful `AbortController` cancellation on shutdown.
+ * authoritative in-memory offset tracking and graceful `AbortController` shutdown.
  */
 export function createTelegramPollerLoop(
   deps: TelegramPollerDependencies
@@ -520,6 +562,24 @@ export function createTelegramPollerLoop(
     10,
     Math.trunc(deps.conflictBackoffMs ?? DEFAULT_POLL_CONFLICT_BACKOFF_MS)
   );
+  const fastFailureDelayMs = Math.max(
+    10,
+    Math.trunc(deps.fastFailureDelayMs ?? DEFAULT_POLL_FAST_FAILURE_DELAY_MS)
+  );
+  const pollTimeoutSec = Math.max(
+    0,
+    Math.trunc(deps.pollTimeoutSec ?? DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC)
+  );
+
+  // Authoritative in-memory offset state shared across all poll cycles in this loop
+  const offsetState: TelegramPollerOffsetState = deps.offsetState ?? {
+    hydrated: false,
+    nextOffset: null
+  };
+  const loopDeps: TelegramPollerDependencies = {
+    ...deps,
+    offsetState
+  };
 
   let running = false;
   let stopped = false;
@@ -528,8 +588,26 @@ export function createTelegramPollerLoop(
 
   const runLoop = async (signal: AbortSignal): Promise<void> => {
     while (!signal.aborted) {
+      const cycleStartedAt = Date.now();
       try {
-        await runTelegramPollOnce(deps, signal);
+        const result = await runTelegramPollOnce(loopDeps, signal);
+        const elapsedMs = Date.now() - cycleStartedAt;
+
+        if (!result.heartbeatPersisted) {
+          await abortableDelay(fastFailureDelayMs, signal);
+        } else if (
+          pollTimeoutSec >= 5 &&
+          result.updatesReceived === 0 &&
+          elapsedMs < 500
+        ) {
+          // Guard against tight spam loops if upstream returns empty 200 responses unexpectedly fast
+          deps.logger?.warn(
+            "telegram-poller",
+            "Telegram getUpdates returned empty batch unexpectedly fast; applying safety delay",
+            { elapsedMs, delayMs: fastFailureDelayMs }
+          );
+          await abortableDelay(fastFailureDelayMs, signal);
+        }
       } catch (err: unknown) {
         if (signal.aborted || isAbortError(err)) {
           break;
@@ -548,10 +626,11 @@ export function createTelegramPollerLoop(
           continue;
         }
 
-        const backoffMs =
+        const rawBackoffMs =
           err instanceof TelegramApiError && err.retryAfterSec !== null
             ? err.retryAfterSec * 1000
             : errorBackoffMs;
+        const backoffMs = Math.max(fastFailureDelayMs, rawBackoffMs);
 
         deps.logger?.warn("telegram-poller", "Telegram poll cycle failed; backing off", {
           error: err instanceof Error ? err.message : String(err),

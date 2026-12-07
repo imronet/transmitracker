@@ -1,3 +1,4 @@
+import { toJsonbText } from "./jsonb.js";
 import type { DbSql } from "./outbox.js";
 import type {
   DayGroup,
@@ -214,7 +215,7 @@ export async function upsertGtfsCatalogSync(
     }
 
     for (const chunk of chunkArray(uniqueRoutes, batchSize)) {
-      const jsonRows = JSON.stringify(
+      const jsonRows = toJsonbText(
         chunk.map((r) => ({
           route_id: r.routeId,
           short_name: r.shortName,
@@ -243,7 +244,7 @@ export async function upsertGtfsCatalogSync(
           x.system,
           x.direction_label,
           now()
-        FROM jsonb_to_recordset(${jsonRows}::jsonb) AS x(
+        FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
           route_id text,
           short_name text,
           long_name text,
@@ -262,7 +263,7 @@ export async function upsertGtfsCatalogSync(
     }
 
     for (const chunk of chunkArray(uniqueStops, batchSize)) {
-      const jsonRows = JSON.stringify(
+      const jsonRows = toJsonbText(
         chunk.map((s) => ({
           stop_id: s.stopId,
           code: s.code,
@@ -291,7 +292,7 @@ export async function upsertGtfsCatalogSync(
           x.lon,
           x.parent_station,
           now()
-        FROM jsonb_to_recordset(${jsonRows}::jsonb) AS x(
+        FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
           stop_id text,
           code text,
           name text,
@@ -310,7 +311,7 @@ export async function upsertGtfsCatalogSync(
     }
 
     for (const chunk of chunkArray(uniquePatterns, batchSize)) {
-      const jsonRows = JSON.stringify(
+      const jsonRows = toJsonbText(
         chunk.map((p) => ({
           route_id: p.routeId,
           direction_id: p.directionId,
@@ -333,7 +334,7 @@ export async function upsertGtfsCatalogSync(
           x.headsign,
           COALESCE(x.stop_ids, '{}'::text[]),
           now()
-        FROM jsonb_to_recordset(${jsonRows}::jsonb) AS x(
+        FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
           route_id text,
           direction_id smallint,
           headsign text,
@@ -347,7 +348,7 @@ export async function upsertGtfsCatalogSync(
     }
 
     for (const chunk of chunkArray(uniqueProfiles, batchSize)) {
-      const jsonRows = JSON.stringify(
+      const jsonRows = toJsonbText(
         chunk.map((p) => ({
           route_id: p.routeId,
           origin_stop_id: p.originStopId,
@@ -390,7 +391,7 @@ export async function upsertGtfsCatalogSync(
           x.operates,
           ${snapshot.id}::uuid,
           now()
-        FROM jsonb_to_recordset(${jsonRows}::jsonb) AS x(
+        FROM jsonb_to_recordset((${jsonRows}::text)::jsonb) AS x(
           route_id text,
           origin_stop_id text,
           dest_stop_id text,

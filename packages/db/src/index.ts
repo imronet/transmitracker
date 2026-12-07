@@ -7,6 +7,11 @@ export {
 } from "./client.js";
 
 export {
+  normalizeJsonObject,
+  toJsonbText
+} from "./jsonb.js";
+
+export {
   claimOutboxBatch,
   enqueueNotification,
   getNotificationChannelsByIds,

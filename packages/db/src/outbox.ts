@@ -1,4 +1,5 @@
 import type postgres from "postgres";
+import { normalizeJsonObject, toJsonbText } from "./jsonb.js";
 import type {
   JsonObject,
   NotificationChannelRow,
@@ -6,6 +7,20 @@ import type {
 } from "./schema.js";
 
 export type DbSql = postgres.Sql;
+
+function normalizeOutboxRow(row: NotificationOutboxRow): NotificationOutboxRow {
+  return {
+    ...row,
+    payload_json: normalizeJsonObject(row.payload_json)
+  };
+}
+
+function normalizeChannelRow(row: NotificationChannelRow): NotificationChannelRow {
+  return {
+    ...row,
+    destination_json: normalizeJsonObject(row.destination_json)
+  };
+}
 
 export interface EnqueueNotificationInput {
   dedupeKey: string;
@@ -24,7 +39,7 @@ export async function enqueueNotification(
   input: EnqueueNotificationInput
 ): Promise<NotificationOutboxRow | null> {
   const maxAttempts = Math.max(1, Math.trunc(input.maxAttempts ?? 5));
-  const payloadJson = JSON.stringify(input.payloadJson);
+  const payloadJson = toJsonbText(input.payloadJson);
   const scheduledForIso = input.scheduledFor.toISOString();
 
   const rows = await sql<NotificationOutboxRow[]>`
@@ -38,14 +53,15 @@ export async function enqueueNotification(
     VALUES (
       ${input.dedupeKey},
       ${input.channelId}::uuid,
-      ${payloadJson}::jsonb,
+      (${payloadJson}::text)::jsonb,
       ${scheduledForIso}::timestamptz,
       ${maxAttempts}
     )
     ON CONFLICT (dedupe_key) DO NOTHING
     RETURNING *
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
 }
 
 /**
@@ -61,7 +77,7 @@ export async function claimOutboxBatch(
     SELECT *
     FROM public.claim_outbox_batch(${safeLimit})
   `;
-  return rows;
+  return rows.map(normalizeOutboxRow);
 }
 
 /**
@@ -76,16 +92,16 @@ export async function getNotificationChannelsByIds(
     return [];
   }
 
-  const idsJson = JSON.stringify(uniqueIds);
+  const idsJson = toJsonbText(uniqueIds);
   const rows = await sql<NotificationChannelRow[]>`
     SELECT *
     FROM public.notification_channels
     WHERE id IN (
       SELECT value::uuid
-      FROM jsonb_array_elements_text(${idsJson}::jsonb)
+      FROM jsonb_array_elements_text((${idsJson}::text)::jsonb)
     )
   `;
-  return rows;
+  return rows.map(normalizeChannelRow);
 }
 
 /**
@@ -106,7 +122,8 @@ export async function markOutboxSent(
       AND status = 'processing'
     RETURNING *
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
 }
 
 /**
@@ -131,7 +148,8 @@ export async function rescheduleOutboxRetry(
       AND status = 'processing'
     RETURNING *
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
 }
 
 /**
@@ -153,7 +171,8 @@ export async function markOutboxDeadLetter(
       AND status = 'processing'
     RETURNING *
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
 }
 
 /**
@@ -186,7 +205,8 @@ export async function markOutboxFailed(
       AND status = 'processing'
     RETURNING *
   `;
-  return rows[0] ?? null;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
 }
 
 /**

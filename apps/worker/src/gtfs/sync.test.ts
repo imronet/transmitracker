@@ -1,73 +1,14 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import type { DbSql } from "@transmitracker/db";
-import { DEFAULT_MANIFEST_URL } from "./downloader.js";
+import { createWorkerTestDb } from "../testDbHelper.js";
+import { DEFAULT_MANIFEST_URL, validateZipFile } from "./downloader.js";
 import { GTFS_SYNC_WORKER_NAME, runGtfsSync } from "./sync.js";
 import { buildTestZipBuffer } from "./zipTestHelper.js";
-
-const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS_DIR = path.resolve(CURRENT_DIR, "../../../../supabase/migrations");
-
-const SUPABASE_TEST_HARNESS_SQL = `
-  CREATE ROLE anon NOLOGIN;
-  CREATE ROLE authenticated NOLOGIN;
-  CREATE ROLE service_role NOLOGIN BYPASSRLS;
-
-  GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-  ALTER DEFAULT PRIVILEGES IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
-  ALTER DEFAULT PRIVILEGES IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO anon, authenticated, service_role;
-
-  CREATE SCHEMA auth;
-  GRANT USAGE ON SCHEMA auth TO PUBLIC;
-
-  CREATE OR REPLACE FUNCTION auth.jwt()
-  RETURNS jsonb
-  LANGUAGE sql
-  STABLE
-  AS $$
-    SELECT COALESCE(
-      NULLIF(current_setting('request.jwt.claims', true), '')::jsonb,
-      '{}'::jsonb
-    );
-  $$;
-
-  CREATE OR REPLACE FUNCTION auth.uid()
-  RETURNS uuid
-  LANGUAGE sql
-  STABLE
-  AS $$
-    SELECT NULLIF(auth.jwt() ->> 'sub', '')::uuid;
-  $$;
-`;
-
-function createPgliteSqlAdapter(db: PGlite): DbSql {
-  const wrapRunner = (runner: { query: PGlite["query"] }): DbSql => {
-    const fn = async (
-      strings: TemplateStringsArray,
-      ...values: unknown[]
-    ): Promise<unknown[]> => {
-      let text = strings[0] ?? "";
-      for (let i = 0; i < values.length; i += 1) {
-        text += `$${i + 1}${strings[i + 1] ?? ""}`;
-      }
-      const res = await runner.query(text, values);
-      return res.rows;
-    };
-    (fn as unknown as { begin?: unknown }).begin = async <T>(
-      cb: (txSql: DbSql) => Promise<T>
-    ): Promise<T> => db.transaction(async (tx) => cb(wrapRunner(tx)));
-    return fn as unknown as DbSql;
-  };
-
-  return wrapRunner(db);
-}
 
 function buildSyntheticFeedZip(extraHeadsignSuffix: string): Buffer {
   return buildTestZipBuffer([
@@ -127,17 +68,9 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
   let tmpDir: string;
 
   before(async () => {
-    db = new PGlite();
-    await db.exec(SUPABASE_TEST_HARNESS_SQL);
-    for (const fileName of [
-      "0001_initial_schema.sql",
-      "0002_rls_and_outbox_functions.sql",
-      "0003_route_patterns.sql"
-    ]) {
-      const migrationSql = await readFile(path.join(MIGRATIONS_DIR, fileName), "utf8");
-      await db.exec(migrationSql);
-    }
-    sql = createPgliteSqlAdapter(db);
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-sync-e2e-"));
   });
 
@@ -299,5 +232,62 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
       "SELECT headsign FROM public.tracked_route_patterns WHERE route_id = 'R-B11' AND direction_id = 0"
     );
     assert.equal(updatedPattern.rows[0]?.headsign, "Terminal V2");
+  });
+
+  it("BUG-001: automatically purges a corrupt cached ZIP on disk and re-downloads cleanly", async () => {
+    const zipPath = path.join(tmpDir, "GTFS_corrupt_test.zip");
+    const validFeed = buildSyntheticFeedZip("RECOVERED");
+
+    // Seed a truncated/corrupt cached ZIP at zipPath (starts with PK\x03\x04 but missing EOCD)
+    const truncatedBytes = validFeed.subarray(0, 48);
+    await writeFile(zipPath, truncatedBytes);
+
+    let fetchCalls = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      fetchCalls += 1;
+      const url = String(input);
+      if (url === DEFAULT_MANIFEST_URL) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                file_name: "GTFS.zip",
+                size_bytes: validFeed.length,
+                available: true,
+                url: "https://gtfs.transmilenio.gov.co/GTFS.zip"
+              }
+            ],
+            generated_at: "2026-12-09T03:00:00-05:00"
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(validFeed));
+          controller.close();
+        }
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/zip" }
+      });
+    };
+
+    const result = await runGtfsSync({
+      sql,
+      zipPath,
+      now: () => new Date("2026-12-09T13:00:00Z"),
+      downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined }
+    });
+
+    assert.equal(result.skippedDownload, false);
+    assert.equal(result.skippedCatalogSync, false);
+    assert.equal(result.versionDate, "2026-12-09");
+    assert.equal(fetchCalls, 2); // manifest + re-downloaded zip
+
+    const validated = await validateZipFile(zipPath);
+    assert.equal(validated.sizeBytes, validFeed.length);
+    assert.deepEqual(await readFile(zipPath), validFeed);
   });
 });

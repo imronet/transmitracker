@@ -41,8 +41,54 @@ const SUPABASE_TEST_HARNESS_SQL = `
   $$;
 `;
 
+const PG_OID_JSON = 114;
+const PG_OID_JSONB = 3802;
+const DIRECT_JSON_PARAM_CAST_RE = /\$(\d+)\s*::\s*jsonb?\b/gi;
+
+/**
+ * Mirrors `postgres.js`'s `ParameterDescription` + `Bind` serialization behavior
+ * against PGlite so tests catch double-serialized JSONB parameters immediately.
+ * When PostgreSQL infers a parameter OID as `json` (114) or `jsonb` (3802),
+ * `postgres.js` invokes `JSON.stringify(value)` on the bound JS value.
+ */
+async function bindPostgresJsCompatibleParams(
+  db: PGlite,
+  isInTransaction: boolean,
+  text: string,
+  values: readonly unknown[]
+): Promise<unknown[]> {
+  if (values.length === 0) {
+    return [];
+  }
+
+  if (!isInTransaction) {
+    const described = await db.describeQuery(text);
+    return values.map((val, idx) => {
+      const oid = described.queryParams[idx]?.dataTypeID;
+      if (val !== null && (oid === PG_OID_JSON || oid === PG_OID_JSONB)) {
+        return JSON.stringify(val);
+      }
+      return val;
+    });
+  }
+
+  const directJsonParamIndices = new Set<number>();
+  for (const match of text.matchAll(DIRECT_JSON_PARAM_CAST_RE)) {
+    const paramNum = Number(match[1]);
+    if (Number.isInteger(paramNum) && paramNum >= 1) {
+      directJsonParamIndices.add(paramNum - 1);
+    }
+  }
+  return values.map((val, idx) => {
+    if (val !== null && directJsonParamIndices.has(idx)) {
+      return JSON.stringify(val);
+    }
+    return val;
+  });
+}
+
 export function createPgliteSqlAdapter(db: PGlite): DbSql {
-  const wrapRunner = (runner: { query: PGlite["query"] }): DbSql => {
+  const wrapRunner = (runner: { query: PGlite["query"] }, isInTransaction: boolean): DbSql => {
     const fn = async (
       strings: TemplateStringsArray,
       ...values: unknown[]
@@ -51,16 +97,17 @@ export function createPgliteSqlAdapter(db: PGlite): DbSql {
       for (let i = 0; i < values.length; i += 1) {
         text += `$${i + 1}${strings[i + 1] ?? ""}`;
       }
-      const res = await runner.query(text, values);
+      const boundValues = await bindPostgresJsCompatibleParams(db, isInTransaction, text, values);
+      const res = await runner.query(text, boundValues);
       return res.rows;
     };
     (fn as unknown as { begin?: unknown }).begin = async <T>(
       cb: (txSql: DbSql) => Promise<T>
-    ): Promise<T> => db.transaction(async (tx) => cb(wrapRunner(tx)));
+    ): Promise<T> => db.transaction(async (tx) => cb(wrapRunner(tx, true)));
     return fn as unknown as DbSql;
   };
 
-  return wrapRunner(db);
+  return wrapRunner(db, false);
 }
 
 export async function createWorkerTestDb(): Promise<{ db: PGlite; sql: DbSql }> {
