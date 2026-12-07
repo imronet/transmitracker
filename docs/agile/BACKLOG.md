@@ -21,7 +21,7 @@
 
 - **US-009** `[Done]`: Single-owner Supabase authentication, installable Next.js App Router PWA shell, system status dashboard, and Telegram pairing code generator.
 - **US-010** `[Done]`: Multi-leg commute builder with normalized Bogota GTFS route and stop pattern search, atomic calibration-preserving save RPC, and least-privilege database grants.
-- **US-011** `[Todo]`: Live departure countdown, calibration feedback actions, and alert history view.
+- **US-011** `[Done]`: Today's departure plan breakdown, interactive What-If dry-run simulator, Colombia holiday & Ciclovia overrides manager, and EWMA/MAD calibration history dashboard.
 
 ## Sprint 4 - Hardening & Secondary Delivery
 

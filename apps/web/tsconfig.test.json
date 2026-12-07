@@ -12,6 +12,8 @@
     "src/lib/redirect.ts",
     "src/lib/status.ts",
     "src/lib/pairing.ts",
-    "src/lib/commutes.ts"
+    "src/lib/commutes.ts",
+    "src/lib/holidays.ts",
+    "src/lib/plans.ts"
   ]
 }
