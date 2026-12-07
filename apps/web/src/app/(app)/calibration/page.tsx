@@ -210,72 +210,72 @@ export default async function CalibrationPage() {
   return (
     <div className="space-y-6">
       {/* Header Strip */}
-      <div className="flex flex-col gap-3 border-b border-[#262626] pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#71717A]">
+          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
             EWMA + MAD Telemetry / Empirical Leg Calibration
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-strong">
             Calibration History
           </h1>
         </div>
 
-        <span className="self-start rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 font-mono text-xs tabular-nums text-[#A1A1AA] sm:self-auto">
+        <span className="self-start rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs tabular-nums text-muted sm:self-auto">
           Robust sigma threshold: {CALIBRATION_SIGMA_MIN_SAMPLES} valid obs
         </span>
       </div>
 
       {/* Top Summary Metrics */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-[#262626] bg-[#111111] p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
+          <p className="text-[10px] uppercase tracking-wider text-faint">
             Tracked Transit Legs
           </p>
-          <p className="mt-1.5 text-2xl font-semibold text-[#F5F5F5]">
+          <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
             {summary.totalTransitLegs}
           </p>
-          <p className="mt-1 text-[11px] text-[#71717A]">
+          <p className="mt-1 text-[11px] text-faint">
             Across {commutesWithTransitLegs.length} commutes
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#262626] bg-[#111111] p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-[#71717A]">Calibrated Legs</p>
-          <p className="mt-1.5 text-2xl font-semibold text-emerald-300">
+        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
+          <p className="text-[10px] uppercase tracking-wider text-faint">Calibrated Legs</p>
+          <p className="mt-1.5 text-2xl font-semibold text-emerald-ink">
             {summary.calibratedLegsCount}
-            <span className="ml-1.5 text-sm font-normal text-[#71717A]">
+            <span className="ml-1.5 text-sm font-normal text-faint">
               / {summary.totalTransitLegs}
             </span>
           </p>
-          <p className="mt-1 text-[11px] text-[#71717A]">
+          <p className="mt-1 text-[11px] text-faint">
             n_valid &gt;= {summary.minSamplesThreshold} ({summary.warmingLegsCount} warming up)
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#262626] bg-[#111111] p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
+          <p className="text-[10px] uppercase tracking-wider text-faint">
             Observations Recorded
           </p>
-          <p className="mt-1.5 text-2xl font-semibold text-[#F5F5F5]">
+          <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
             {summary.totalObservationsCount}
           </p>
-          <p className="mt-1 text-[11px] text-[#71717A]">
+          <p className="mt-1 text-[11px] text-faint">
             Showing latest {recentObservations.length} below
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#262626] bg-[#111111] p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
+          <p className="text-[10px] uppercase tracking-wider text-faint">
             Recent Classifications
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-            <span className="rounded border border-emerald-900/80 bg-emerald-950/40 px-2 py-0.5 text-emerald-300">
+            <span className="rounded border border-emerald-border bg-emerald-bg px-2 py-0.5 text-emerald-ink">
               Accepted: {summary.statusCounts.accepted}
             </span>
-            <span className="rounded border border-amber-900/80 bg-amber-950/40 px-2 py-0.5 text-amber-300">
+            <span className="rounded border border-amber-border bg-amber-bg px-2 py-0.5 text-amber-ink">
               Clamped: {summary.statusCounts.clamped}
             </span>
-            <span className="rounded border border-rose-900/80 bg-rose-950/40 px-2 py-0.5 text-rose-300">
+            <span className="rounded border border-crimson-border bg-crimson-bg px-2 py-0.5 text-crimson-ink">
               Rejected: {summary.statusCounts.rejected_outlier}
             </span>
           </div>
@@ -285,20 +285,20 @@ export default async function CalibrationPage() {
       {/* Per-Leg Calibration State Cards Grouped by Commute */}
       <section className="space-y-4">
         <div>
-          <h2 className="text-base font-semibold tracking-tight text-[#F5F5F5]">
+          <h2 className="text-base font-semibold tracking-tight text-ink-strong">
             Per-Leg Calibration State
           </h2>
-          <p className="mt-0.5 text-xs text-[#A1A1AA]">
+          <p className="mt-0.5 text-xs text-muted">
             EWMA travel-time bias, MAD robust sigma, and rolling P85 per transit leg and time bucket
           </p>
         </div>
 
         {commutesWithTransitLegs.length === 0 ? (
-          <div className="rounded-xl border border-[#262626] bg-[#111111] p-5 text-xs leading-relaxed text-[#A1A1AA]">
+          <div className="rounded-xl border border-line bg-surface p-5 text-xs leading-relaxed text-muted">
             No transit legs configured yet.{" "}
             <Link
               href="/commutes/new"
-              className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]"
+              className="text-ink underline underline-offset-4 hover:text-ink-strong"
             >
               Add a commute with TransMilenio or SITP transit legs
             </Link>{" "}
@@ -312,18 +312,18 @@ export default async function CalibrationPage() {
               return (
                 <article
                   key={commute.id}
-                  className="rounded-xl border border-[#262626] bg-[#111111] p-5"
+                  className="rounded-xl border border-line bg-surface p-5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F1F1F] pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle pb-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+                      <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
                         {commute.name}
                       </h3>
                       <span
                         className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
                           commute.enabled
-                            ? "border-emerald-900/70 bg-emerald-950/35 text-emerald-300"
-                            : "border-[#323232] bg-[#141414] text-[#A1A1AA]"
+                            ? "border-emerald-border bg-emerald-bg text-emerald-ink"
+                            : "border-line-strong bg-elevated text-muted"
                         }`}
                       >
                         {commute.enabled ? "ENABLED" : "PAUSED"}
@@ -331,7 +331,7 @@ export default async function CalibrationPage() {
                     </div>
                     <Link
                       href={`/commutes/${commute.id}/simulator`}
-                      className="font-mono text-[11px] text-emerald-300 transition hover:text-emerald-200"
+                      className="font-mono text-[11px] text-emerald-ink transition hover:text-emerald-ink"
                     >
                       Simulate What-If -&gt;
                     </Link>
@@ -347,20 +347,20 @@ export default async function CalibrationPage() {
                       return (
                         <div
                           key={leg.id}
-                          className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-4"
+                          className="rounded-lg border border-line-subtle bg-subtle p-4"
                         >
                           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="flex min-w-0 flex-wrap items-center gap-2">
-                              <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                              <span className="font-mono text-[10px] tabular-nums text-faint">
                                 Leg #{leg.seq}
                               </span>
-                              <span className="rounded border border-emerald-900/70 bg-emerald-950/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              <span className="rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 font-mono text-[10px] text-emerald-ink">
                                 {display.systemLabel}
                               </span>
-                              <span className="font-mono text-xs font-semibold text-[#F5F5F5]">
+                              <span className="font-mono text-xs font-semibold text-ink-strong">
                                 {display.routeShortName}
                               </span>
-                              <span className="truncate text-xs text-[#EDE9DD]">
+                              <span className="truncate text-xs text-ink">
                                 {display.corridorLabel}
                               </span>
                             </div>
@@ -368,8 +368,8 @@ export default async function CalibrationPage() {
                             <span
                               className={`self-start rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider sm:self-auto ${
                                 isCalibrated
-                                  ? "border-emerald-900/80 bg-emerald-950/40 text-emerald-300"
-                                  : "border-amber-900/80 bg-amber-950/35 text-amber-300"
+                                  ? "border-emerald-border bg-emerald-bg text-emerald-ink"
+                                  : "border-amber-border bg-amber-bg text-amber-ink"
                               }`}
                             >
                               {isCalibrated
@@ -379,15 +379,15 @@ export default async function CalibrationPage() {
                           </div>
 
                           {states.length === 0 ? (
-                            <p className="mt-3 border-t border-[#1A1A1A] pt-2.5 text-xs text-[#71717A]">
+                            <p className="mt-3 border-t border-line-subtle pt-2.5 text-xs text-faint">
                               No empirical observations recorded for this leg yet. Using GTFS
                               scheduled runtime plus system prior uncertainty until Telegram
-                              check-ins (<span className="font-mono text-[#A1A1AA]">Boarded</span>{" "}
-                              / <span className="font-mono text-[#A1A1AA]">Alighted</span>) are
+                              check-ins (<span className="font-mono text-muted">Boarded</span>{" "}
+                              / <span className="font-mono text-muted">Alighted</span>) are
                               logged.
                             </p>
                           ) : (
-                            <div className="mt-3 space-y-2 border-t border-[#1A1A1A] pt-3">
+                            <div className="mt-3 space-y-2 border-t border-line-subtle pt-3">
                               {states.map((state) => {
                                 const bucketCalibrated =
                                   state.n_valid >= CALIBRATION_SIGMA_MIN_SAMPLES;
@@ -401,68 +401,68 @@ export default async function CalibrationPage() {
                                 return (
                                   <div
                                     key={`${state.leg_id}-${state.day_group}-${state.hour_bucket}`}
-                                    className="grid grid-cols-2 gap-3 rounded-md border border-[#1E1E1E] bg-[#111111] px-3 py-2.5 font-mono text-xs tabular-nums sm:grid-cols-6"
+                                    className="grid grid-cols-2 gap-3 rounded-md border border-line-subtle bg-surface px-3 py-2.5 font-mono text-xs tabular-nums sm:grid-cols-6"
                                   >
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">Bucket</p>
-                                      <p className="mt-0.5 text-[#F5F5F5]">
+                                      <p className="text-[10px] uppercase text-faint">Bucket</p>
+                                      <p className="mt-0.5 text-ink-strong">
                                         {formatDayGroupShort(state.day_group)}{" "}
                                         {formatHourBucket(state.hour_bucket)}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">
+                                      <p className="text-[10px] uppercase text-faint">
                                         n_valid
                                       </p>
                                       <p
                                         className={`mt-0.5 font-medium ${
                                           bucketCalibrated
-                                            ? "text-emerald-300"
-                                            : "text-amber-300"
+                                            ? "text-emerald-ink"
+                                            : "text-amber-ink"
                                         }`}
                                       >
                                         {state.n_valid} / {CALIBRATION_SIGMA_MIN_SAMPLES}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">
+                                      <p className="text-[10px] uppercase text-faint">
                                         EWMA Bias
                                       </p>
                                       <p
                                         className={`mt-0.5 font-medium ${
                                           ewmaBias > 0.05
-                                            ? "text-amber-300"
+                                            ? "text-amber-ink"
                                             : ewmaBias < -0.05
-                                              ? "text-emerald-300"
-                                              : "text-[#EDE9DD]"
+                                              ? "text-emerald-ink"
+                                              : "text-ink"
                                         }`}
                                       >
                                         {formatSignedMinutes(ewmaBias)}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">
+                                      <p className="text-[10px] uppercase text-faint">
                                         Robust Sigma
                                       </p>
-                                      <p className="mt-0.5 text-[#EDE9DD]">
+                                      <p className="mt-0.5 text-ink">
                                         {formatMinutesDecimal(robustSigma)}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">
+                                      <p className="text-[10px] uppercase text-faint">
                                         Rolling P85
                                       </p>
-                                      <p className="mt-0.5 text-[#EDE9DD]">
+                                      <p className="mt-0.5 text-ink">
                                         {rollingP85 !== null
                                           ? formatMinutesDecimal(rollingP85)
                                           : "--"}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-[#71717A]">
+                                      <p className="text-[10px] uppercase text-faint">
                                         Updated (COT)
                                       </p>
-                                      <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                                      <p className="mt-0.5 text-[11px] text-muted">
                                         {formatBogotaTimestamp(state.updated_at)}
                                       </p>
                                     </div>
@@ -483,18 +483,18 @@ export default async function CalibrationPage() {
       </section>
 
       {/* Recent Observations Log */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Recent Leg Observations (Latest 50)
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Audit trail of observed vs scheduled transit durations classified by the EWMA/MAD
               sanity gate and winsorizer
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-[#71717A]">
+          <span className="font-mono text-xs tabular-nums text-faint">
             {recentObservations.length} loaded / {summary.totalObservationsCount} total
           </span>
         </div>

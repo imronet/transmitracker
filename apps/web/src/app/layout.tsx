@@ -1,9 +1,15 @@
 import type { Metadata, Viewport } from "next";
+import { cookies } from "next/headers";
 import type { ReactNode } from "react";
+import { parseTheme, THEME_COOKIE_NAME } from "@/lib/theme";
+import { APP_NAME } from "@/lib/version";
 import "./globals.css";
 
 export const viewport: Viewport = {
-  themeColor: "#000000",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+    { media: "(prefers-color-scheme: light)", color: "#F6F4EE" }
+  ],
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover"
@@ -11,17 +17,17 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: {
-    default: "TransMiTracker",
-    template: "%s | TransMiTracker"
+    default: APP_NAME,
+    template: `%s | ${APP_NAME}`
   },
   description:
     "Personal deterministic departure alert system for TransMilenio and SITP in Bogota, Colombia.",
-  applicationName: "TransMiTracker",
+  applicationName: APP_NAME,
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "TransMiTracker"
+    title: APP_NAME
   },
   icons: {
     icon: [
@@ -32,10 +38,13 @@ export const metadata: Metadata = {
   }
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const cookieStore = await cookies();
+  const theme = parseTheme(cookieStore.get(THEME_COOKIE_NAME)?.value);
+
   return (
-    <html lang="en" className="dark">
-      <body className="min-h-screen bg-[#000000] text-[#EDE9DD] antialiased selection:bg-emerald-500 selection:text-black">
+    <html lang="en" data-theme={theme}>
+      <body className="min-h-screen bg-canvas text-ink antialiased">
         {children}
       </body>
     </html>

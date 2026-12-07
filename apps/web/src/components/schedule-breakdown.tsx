@@ -17,19 +17,25 @@ function legTypeBadge(leg: LegBreakdown): { label: string; classes: string } {
   if (leg.legType === "walk") {
     return {
       label: "WALK",
-      classes: "border-[#2E2E2E] bg-[#141414] text-[#EDE9DD]"
+      classes: "border-line-strong bg-elevated text-ink"
     };
   }
   if (leg.legType === "transfer") {
     return {
       label: "TRANSFER",
-      classes: "border-[#2E2E2E] bg-[#141414] text-[#A1A1AA]"
+      classes: "border-line-strong bg-elevated text-muted"
     };
   }
   const sysLabel = leg.system ? TRANSIT_SYSTEM_LABELS[leg.system] : "TRANSIT";
+  if (leg.system === "troncal") {
+    return {
+      label: sysLabel,
+      classes: "border-crimson-border bg-crimson-bg text-crimson-ink"
+    };
+  }
   return {
     label: sysLabel,
-    classes: "border-emerald-900/70 bg-emerald-950/30 text-emerald-300"
+    classes: "border-emerald-border bg-emerald-bg text-emerald-ink"
   };
 }
 
@@ -66,11 +72,11 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
           return (
             <div
               key={`${leg.seq}-${leg.legId ?? leg.legType}`}
-              className="rounded-lg border border-[#222222] bg-[#0A0A0A] px-3.5 py-2.5"
+              className="rounded-lg border border-line-subtle bg-subtle px-3.5 py-2.5"
             >
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                  <span className="font-mono text-[10px] tabular-nums text-faint">
                     #{leg.seq}
                   </span>
                   <span
@@ -78,11 +84,11 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                   >
                     {badge.label}
                   </span>
-                  <span className="truncate text-xs font-medium text-[#F5F5F5]" title={title}>
+                  <span className="truncate text-xs font-medium text-ink-strong" title={title}>
                     {title}
                   </span>
                   {!leg.operates ? (
-                    <span className="rounded border border-rose-900/80 bg-rose-950/40 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                    <span className="rounded border border-crimson-border bg-crimson-bg px-1.5 py-0.5 font-mono text-[10px] text-crimson-ink">
                       INACTIVE
                     </span>
                   ) : null}
@@ -91,25 +97,25 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                 <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums">
                   {leg.operates ? (
                     <>
-                      <span className="text-[#71717A]">
+                      <span className="text-faint">
                         {formatNormalizedClockHHMM(leg.requiredStartSec)} -&gt;{" "}
                         {formatNormalizedClockHHMM(leg.requiredArrivalSec)}
                       </span>
-                      <span className="font-semibold text-[#EDE9DD]">
+                      <span className="font-semibold text-ink">
                         {formatMinutesDecimal(leg.totalLegMeanMin)}
                       </span>
                     </>
                   ) : (
-                    <span className="text-rose-300">No service</span>
+                    <span className="text-crimson-ink">No service</span>
                   )}
                 </div>
               </div>
 
               {leg.legType === "transit" && leg.operates ? (
-                <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-[#1A1A1A] pt-2 font-mono text-[11px] tabular-nums text-[#A1A1AA]">
+                <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-line-subtle pt-2 font-mono text-[11px] tabular-nums text-muted">
                   <span>
                     Wait{" "}
-                    <strong className="font-medium text-[#EDE9DD]">
+                    <strong className="font-medium text-ink">
                       {formatMinutesDecimal(leg.waitMeanMin)}
                     </strong>
                     {leg.waitRegime === "discrete_dispatch" && leg.selectedDepartureSec !== null
@@ -121,7 +127,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
 
                   <span>
                     Ride{" "}
-                    <strong className="font-medium text-[#EDE9DD]">
+                    <strong className="font-medium text-ink">
                       {formatMinutesDecimal(leg.travelMeanMin)}
                     </strong>
                     {leg.baseTravelMin !== null
@@ -132,7 +138,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                   {hasBias || leg.usedCalibrationBias ? (
                     <span
                       className={
-                        leg.usedCalibrationBias ? "text-emerald-300" : "text-[#A1A1AA]"
+                        leg.usedCalibrationBias ? "text-emerald-ink" : "text-muted"
                       }
                     >
                       Bias {formatSignedMinutes(leg.biasMin ?? 0)} (
@@ -141,25 +147,25 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                   ) : null}
 
                   {hasCiclovia ? (
-                    <span className="rounded border border-amber-900/70 bg-amber-950/35 px-1.5 py-0.5 text-[10px] text-amber-300">
+                    <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[10px] text-amber-ink">
                       Ciclovia {formatSignedMinutes(leg.cicloviaSurchargeMin ?? 0)}
                     </span>
                   ) : leg.cicloviaApplied ? (
-                    <span className="rounded border border-amber-900/60 bg-amber-950/25 px-1.5 py-0.5 text-[10px] text-amber-300/90">
+                    <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[10px] text-amber-ink">
                       Ciclovia window (+0.0m)
                     </span>
                   ) : null}
 
-                  <span className="text-[#71717A]">
+                  <span className="text-faint">
                     sigma_w {formatMinutesDecimal(leg.waitSigmaMin)} / sigma_r{" "}
                     {formatMinutesDecimal(leg.travelSigmaMin)}
                     {leg.usedCalibrationSigma ? " (MAD)" : " (prior)"}
                   </span>
                 </div>
               ) : leg.legType !== "transit" ? (
-                <div className="mt-1.5 font-mono text-[11px] tabular-nums text-[#71717A]">
+                <div className="mt-1.5 font-mono text-[11px] tabular-nums text-faint">
                   {leg.legType === "walk" ? "Walk duration" : "Transfer duration"}:{" "}
-                  <span className="text-[#A1A1AA]">
+                  <span className="text-muted">
                     {formatMinutesDecimal(leg.travelMeanMin)}
                   </span>
                 </div>
@@ -173,9 +179,9 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
       {schedule.inactiveReasons.length > 0 ? (
         <div
           role="status"
-          className="rounded-lg border border-rose-900/80 bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-200"
+          className="rounded-lg border border-crimson-border bg-crimson-bg px-3.5 py-2.5 text-xs text-crimson-ink"
         >
-          <p className="font-mono text-[10px] uppercase tracking-wider text-rose-300">
+          <p className="font-mono text-[10px] uppercase tracking-wider text-crimson-ink">
             Inactive Service Diagnostics
           </p>
           <ul className="mt-1.5 space-y-1">
@@ -190,36 +196,36 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
 
       {/* Transparent Budget Summation Strip */}
       {schedule.mode !== "inactive_service" ? (
-        <div className="grid grid-cols-2 gap-2 rounded-lg border border-[#262626] bg-[#141414] p-3 font-mono text-[11px] tabular-nums sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-elevated p-3 font-mono text-[11px] tabular-nums sm:grid-cols-4">
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+            <p className="text-[10px] uppercase tracking-wider text-faint">
               Leg Means Sum
             </p>
-            <p className="mt-0.5 text-xs font-medium text-[#F5F5F5]">
+            <p className="mt-0.5 text-xs font-medium text-ink-strong">
               {formatMinutesDecimal(schedule.totalMeanMin)}
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+            <p className="text-[10px] uppercase tracking-wider text-faint">
               RSS Buffer ({schedule.zSkew.toFixed(2)} x {schedule.rssSigmaMin.toFixed(1)}m)
             </p>
-            <p className="mt-0.5 text-xs font-medium text-[#EDE9DD]">
+            <p className="mt-0.5 text-xs font-medium text-ink">
               +{formatMinutesDecimal(schedule.reliabilityBufferMin)}
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+            <p className="text-[10px] uppercase tracking-wider text-faint">
               Safety Margin
             </p>
-            <p className="mt-0.5 text-xs font-medium text-[#EDE9DD]">
+            <p className="mt-0.5 text-xs font-medium text-ink">
               +{formatMinutesDecimal(schedule.safetyMarginMin)}
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">
+            <p className="text-[10px] uppercase tracking-wider text-faint">
               Total Budget -&gt; Leave
             </p>
-            <p className="mt-0.5 text-xs font-semibold text-emerald-300">
+            <p className="mt-0.5 text-xs font-semibold text-emerald-ink">
               {formatMinutesDecimal(schedule.totalBudgetedMin)} -&gt;{" "}
               {schedule.recommendedLeaveClock ?? "--:--"} COT
               {schedule.previousDayOffset < 0 ? " (-1d)" : ""}

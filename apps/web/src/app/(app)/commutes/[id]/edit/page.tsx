@@ -284,17 +284,17 @@ export default async function EditCommutePage({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-[#262626] pb-5">
+      <div className="border-b border-line pb-5">
         <Link
           href="/commutes"
-          className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#71717A] transition hover:text-[#EDE9DD]"
+          className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint transition hover:text-ink"
         >
           &lt;- Back to Commutes
         </Link>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink-strong">
           Edit Commute
         </h1>
-        <p className="mt-1 text-xs text-[#A1A1AA]">
+        <p className="mt-1 text-xs text-muted">
           Update settings or reorder legs atomically while preserving surviving leg EWMA calibration
           history.
         </p>

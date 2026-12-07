@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
 
 interface NavItem {
   href: string;
@@ -57,6 +59,17 @@ function NavIcon({ kind }: { kind: NavItem["icon"] }) {
   }
 }
 
+function BrandMark({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="4" y="5" width="16" height="3" rx="1" fill="currentColor" />
+      <rect x="10.5" y="8" width="3" height="11" rx="1" fill="currentColor" />
+      <circle cx="6.5" cy="17" r="2" fill="var(--tm-crimson)" />
+      <circle cx="17.5" cy="17" r="1.5" fill="var(--tl-emerald)" />
+    </svg>
+  );
+}
+
 function isRouteActive(pathname: string, href: string): boolean {
   if (href === "/") {
     return pathname === "/";
@@ -73,25 +86,24 @@ export function AppShell({ userEmail, children }: AppShellProps) {
   const pathname = usePathname();
 
   return (
-    <div className="min-h-screen bg-[#000000] text-[#EDE9DD]">
+    <div className="min-h-screen bg-canvas text-ink">
       {/* Desktop Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-[#262626] bg-[#0A0A0A] md:flex">
-        <div className="flex items-center gap-3 border-b border-[#262626] px-5 py-4">
-          <div className="flex h-8 w-8 items-center justify-center rounded-md border border-[#262626] bg-[#000000]">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="4" y="5" width="16" height="3" rx="1" fill="#EDE9DD" />
-              <rect x="10.5" y="8" width="3" height="11" rx="1" fill="#EDE9DD" />
-              <circle cx="6.5" cy="17" r="1.75" fill="#10B981" />
-            </svg>
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-subtle md:flex">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-strong">
+              <BrandMark size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold tracking-tight text-ink-strong">
+                {APP_NAME}
+              </p>
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
+                Bogota / UTC-5
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold tracking-tight text-[#F5F5F5]">
-              TransMiTracker
-            </p>
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#71717A]">
-              Bogota / UTC-5
-            </p>
-          </div>
+          <ThemeToggle compact />
         </div>
 
         <nav aria-label="Primary" className="flex-1 space-y-1 px-3 py-4">
@@ -104,8 +116,8 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                 aria-current={active ? "page" : undefined}
                 className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-sm transition ${
                   active
-                    ? "border-[#2E2E2E] bg-[#141414] font-medium text-[#F5F5F5]"
-                    : "border-transparent text-[#A1A1AA] hover:border-[#1F1F1F] hover:bg-[#111111] hover:text-[#EDE9DD]"
+                    ? "border-line-strong bg-surface font-medium text-ink-strong"
+                    : "border-transparent text-muted hover:border-line-subtle hover:bg-elevated hover:text-ink"
                 }`}
               >
                 <span className="flex items-center gap-2.5">
@@ -115,7 +127,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                 {active ? (
                   <span
                     aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    className="h-1.5 w-1.5 rounded-full bg-crimson"
                   />
                 ) : null}
               </Link>
@@ -123,51 +135,56 @@ export function AppShell({ userEmail, children }: AppShellProps) {
           })}
         </nav>
 
-        <div className="border-t border-[#262626] p-4">
-          <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+        <div className="border-t border-line p-4">
+          <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
             Authorized Owner
           </p>
-          <p className="mt-1 truncate font-mono text-xs text-[#A1A1AA]" title={userEmail}>
+          <p className="mt-1 truncate font-mono text-xs text-muted" title={userEmail}>
             {userEmail}
           </p>
           <form action="/auth/signout" method="post" className="mt-3">
             <button
               type="submit"
-              className="w-full rounded-md border border-[#262626] bg-[#111111] px-3 py-1.5 font-mono text-xs text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+              className="w-full rounded-md border border-line bg-surface px-3 py-1.5 font-mono text-xs text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
             >
               Sign out
             </button>
           </form>
+          <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
+            <span>Mythic Signal 02</span>
+            <span>{WEB_VERSION_LABEL}</span>
+          </div>
         </div>
       </aside>
 
       {/* Mobile Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[#262626] bg-[#000000]/95 backdrop-blur md:hidden pt-[env(safe-area-inset-top)]">
-        <div className="flex items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-[#262626] bg-[#111111]">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <rect x="4" y="5" width="16" height="3" rx="1" fill="#EDE9DD" />
-                <rect x="10.5" y="8" width="3" height="11" rx="1" fill="#EDE9DD" />
-                <circle cx="6.5" cy="17" r="1.75" fill="#10B981" />
-              </svg>
+      <header className="sticky top-0 z-30 border-b border-line bg-nav backdrop-blur md:hidden pt-[env(safe-area-inset-top)]">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-strong">
+              <BrandMark size={16} />
             </div>
-            <div>
-              <p className="text-sm font-semibold leading-none tracking-tight text-[#F5F5F5]">
-                TransMiTracker
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold leading-none tracking-tight text-ink-strong">
+                {APP_NAME}
               </p>
-              <p className="mt-0.5 font-mono text-[10px] text-[#71717A]">UTC-5</p>
+              <p className="mt-0.5 font-mono text-[10px] tabular-nums text-faint">
+                UTC-5 / {WEB_VERSION_LABEL}
+              </p>
             </div>
           </div>
 
-          <form action="/auth/signout" method="post">
-            <button
-              type="submit"
-              className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 font-mono text-[11px] text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
-            >
-              Sign out
-            </button>
-          </form>
+          <div className="flex shrink-0 items-center gap-2">
+            <ThemeToggle compact />
+            <form action="/auth/signout" method="post">
+              <button
+                type="submit"
+                className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
+              >
+                Sign out
+              </button>
+            </form>
+          </div>
         </div>
       </header>
 
@@ -181,7 +198,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#262626] bg-[#0A0A0A]/95 backdrop-blur md:hidden pb-[env(safe-area-inset-bottom)]"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-nav backdrop-blur md:hidden pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-4">
           {NAV_ITEMS.map((item) => {
@@ -192,12 +209,12 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] transition ${
-                  active ? "text-[#F5F5F5]" : "text-[#71717A] hover:text-[#A1A1AA]"
+                  active ? "text-ink-strong" : "text-faint hover:text-muted"
                 }`}
               >
                 <span
                   className={`flex h-6 w-6 items-center justify-center rounded-md ${
-                    active ? "bg-[#1A1A1A] text-emerald-400" : ""
+                    active ? "bg-elevated text-crimson" : ""
                   }`}
                 >
                   <NavIcon kind={item.icon} />

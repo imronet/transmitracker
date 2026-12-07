@@ -151,21 +151,21 @@ export default async function CommuteSimulatorPage({
   return (
     <div className="space-y-6">
       {/* Header Strip */}
-      <div className="flex flex-col gap-3 border-b border-[#262626] pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] uppercase tracking-[0.16em] text-[#71717A]">
-            <Link href="/" className="transition hover:text-[#EDE9DD]">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] uppercase tracking-[0.16em] text-faint">
+            <Link href="/" className="transition hover:text-ink">
               &lt;- Overview
             </Link>
             <span>/</span>
-            <Link href="/commutes" className="transition hover:text-[#EDE9DD]">
+            <Link href="/commutes" className="transition hover:text-ink">
               Commutes
             </Link>
           </div>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
+          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink-strong">
             What-If Simulator: {commute.name}
           </h1>
-          <p className="mt-1 font-mono text-xs tabular-nums text-[#A1A1AA]">
+          <p className="mt-1 font-mono text-xs tabular-nums text-muted">
             Baseline arrive {secondsToClock(commute.target_arrival_sec)} COT /{" "}
             {formatActiveDaysSummary(commute.active_days_mask)} / Margin{" "}
             {commute.safety_margin_min}m / z_skew {Number(commute.z_skew).toFixed(2)}
@@ -174,7 +174,7 @@ export default async function CommuteSimulatorPage({
 
         <Link
           href={`/commutes/${commute.id}/edit`}
-          className="inline-flex shrink-0 items-center justify-center rounded-lg border border-[#262626] bg-[#111111] px-3.5 py-2 font-mono text-xs text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
+          className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line bg-surface px-3.5 py-2 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
         >
           Edit Commute Rule
         </Link>
@@ -196,15 +196,15 @@ export default async function CommuteSimulatorPage({
           baselineZSkew={Number(commute.z_skew)}
         />
       ) : (
-        <section className="rounded-xl border border-amber-900/80 bg-amber-950/25 p-5 text-sm text-amber-200">
-          <p className="font-mono text-xs uppercase tracking-wider text-amber-300">
+        <section className="rounded-xl border border-amber-border bg-amber-bg p-5 text-sm text-amber-ink">
+          <p className="font-mono text-xs uppercase tracking-wider text-amber-ink">
             Cannot Run Simulation
           </p>
           <p className="mt-2 leading-relaxed">{schedulerLegsResult.reason}</p>
           <div className="mt-4">
             <Link
               href={`/commutes/${commute.id}/edit`}
-              className="inline-flex rounded-md border border-amber-800/80 bg-amber-950/50 px-3 py-1.5 font-mono text-xs text-amber-100 transition hover:bg-amber-900/60"
+              className="inline-flex rounded-md border border-amber-border bg-amber-bg px-3 py-1.5 font-mono text-xs text-amber-ink transition hover:bg-amber-bg"
             >
               Fix Commute Legs
             </Link>

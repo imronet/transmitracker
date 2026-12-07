@@ -49,7 +49,7 @@ export function GoogleSignInButton({ nextPath }: GoogleSignInButtonProps) {
         type="button"
         onClick={handleSignIn}
         disabled={loading}
-        className="flex w-full items-center justify-center gap-3 rounded-lg border border-[#323232] bg-[#EDE9DD] px-4 py-3 text-sm font-medium text-[#000000] transition hover:bg-[#F5F5F5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex w-full items-center justify-center gap-3 rounded-lg border border-line-strong bg-cta-bg px-4 py-3 text-sm font-medium text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal disabled:cursor-not-allowed disabled:opacity-60"
       >
         <svg
           width="18"
@@ -69,7 +69,7 @@ export function GoogleSignInButton({ nextPath }: GoogleSignInButtonProps) {
       {clientError ? (
         <p
           role="alert"
-          className="rounded-md border border-rose-900/80 bg-rose-950/40 px-3 py-2 text-xs text-rose-300"
+          className="rounded-md border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
         >
           {clientError}
         </p>

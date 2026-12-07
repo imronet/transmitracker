@@ -1,6 +1,6 @@
 {
   "name": "@transmitracker/web",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs"
+    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs tests/theme-and-version.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
