@@ -44,15 +44,15 @@ function cicloviaModeToBool(mode: CicloviaMode): boolean | null {
 
 function ruleBadgeClasses(row: ColombiaCalendarPreviewRow): string {
   if (row.isLaw2578) {
-    return "border-sky-800/80 bg-sky-950/45 text-sky-200";
+    return "border-info-border bg-info-bg text-info-ink";
   }
   if (row.isEmilianiTransfer) {
-    return "border-emerald-900/70 bg-emerald-950/35 text-emerald-300";
+    return "border-emerald-border bg-emerald-bg text-emerald-ink";
   }
   if (row.rule === "easter_fixed") {
-    return "border-amber-900/70 bg-amber-950/30 text-amber-300";
+    return "border-amber-border bg-amber-bg text-amber-ink";
   }
-  return "border-[#2E2E2E] bg-[#141414] text-[#A1A1AA]";
+  return "border-line-strong bg-elevated text-muted";
 }
 
 export function HolidaysManager({
@@ -205,15 +205,15 @@ export function HolidaysManager({
         {/* Form Card */}
         <section
           ref={formSectionRef}
-          className="rounded-xl border border-[#262626] bg-[#111111] p-5 lg:col-span-5"
+          className="rounded-xl border border-line bg-surface p-5 lg:col-span-5"
         >
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+              <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
                 {editingDate ? `Edit Override (${editingDate})` : "New Holiday / Ciclovia Override"}
               </h2>
-              <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                Writes directly to <code className="font-mono text-[#EDE9DD]">holiday_overrides</code>{" "}
+              <p className="mt-0.5 text-xs text-muted">
+                Writes directly to <code className="font-mono text-ink">holiday_overrides</code>{" "}
                 under owner RLS
               </p>
             </div>
@@ -221,7 +221,7 @@ export function HolidaysManager({
               <button
                 type="button"
                 onClick={resetForm}
-                className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2 py-1 font-mono text-[10px] text-[#A1A1AA] transition hover:text-[#F5F5F5]"
+                className="rounded-md border border-line bg-subtle px-2 py-1 font-mono text-[10px] text-muted transition hover:text-ink-strong"
               >
                 Cancel Edit
               </button>
@@ -233,7 +233,7 @@ export function HolidaysManager({
             <div>
               <label
                 htmlFor="override-date"
-                className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+                className="block font-mono text-[10px] uppercase tracking-wider text-faint"
               >
                 Override Date (YYYY-MM-DD)
               </label>
@@ -243,16 +243,16 @@ export function HolidaysManager({
                 required
                 value={holidayDate}
                 onChange={(event) => setHolidayDate(event.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 font-mono text-sm tabular-nums text-[#F5F5F5] focus:border-emerald-500 focus:outline-none"
+                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
               />
               {fieldErrors.holidayDate ? (
-                <p className="mt-1 text-xs text-rose-300">{fieldErrors.holidayDate}</p>
+                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.holidayDate}</p>
               ) : null}
             </div>
 
             {/* Service Day Type Toggle */}
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                 Service Day Classification
               </p>
               <div className="mt-1.5 grid grid-cols-2 gap-2">
@@ -261,12 +261,12 @@ export function HolidaysManager({
                   onClick={() => setIsHoliday(true)}
                   className={`rounded-lg border px-3 py-2 text-left font-mono text-xs transition ${
                     isHoliday
-                      ? "border-amber-700/80 bg-amber-950/40 font-medium text-amber-200"
-                      : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA] hover:border-[#3F3F46]"
+                      ? "border-amber-border bg-amber-bg font-medium text-amber-ink"
+                      : "border-line bg-subtle text-muted hover:border-line-strong"
                   }`}
                 >
                   <span className="block">HOLIDAY</span>
-                  <span className="mt-0.5 block text-[10px] font-normal text-[#A1A1AA]">
+                  <span className="mt-0.5 block text-[10px] font-normal text-muted">
                     Use sunday_holiday
                   </span>
                 </button>
@@ -275,12 +275,12 @@ export function HolidaysManager({
                   onClick={() => setIsHoliday(false)}
                   className={`rounded-lg border px-3 py-2 text-left font-mono text-xs transition ${
                     !isHoliday
-                      ? "border-emerald-700/80 bg-emerald-950/40 font-medium text-emerald-200"
-                      : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA] hover:border-[#3F3F46]"
+                      ? "border-emerald-border bg-emerald-bg font-medium text-emerald-ink"
+                      : "border-line bg-subtle text-muted hover:border-line-strong"
                   }`}
                 >
                   <span className="block">REGULAR</span>
-                  <span className="mt-0.5 block text-[10px] font-normal text-[#A1A1AA]">
+                  <span className="mt-0.5 block text-[10px] font-normal text-muted">
                     Force weekday / Sat
                   </span>
                 </button>
@@ -289,7 +289,7 @@ export function HolidaysManager({
 
             {/* Ciclovia Override 3-Way Toggle */}
             <div>
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                 Ciclovia Surcharge Override (07:00-14:00 COT)
               </p>
               <div className="mt-1.5 grid grid-cols-3 gap-1.5">
@@ -309,11 +309,11 @@ export function HolidaysManager({
                       className={`rounded-md border px-2 py-2 font-mono text-[11px] transition ${
                         active
                           ? opt.value === "on"
-                            ? "border-amber-700/80 bg-amber-950/40 font-medium text-amber-200"
+                            ? "border-amber-border bg-amber-bg font-medium text-amber-ink"
                             : opt.value === "off"
-                              ? "border-[#3F3F46] bg-[#1A1A1A] font-medium text-[#F5F5F5]"
-                              : "border-emerald-800/80 bg-emerald-950/35 font-medium text-emerald-200"
-                          : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA] hover:border-[#3F3F46]"
+                              ? "border-line-strong bg-elevated font-medium text-ink-strong"
+                              : "border-emerald-border bg-emerald-bg font-medium text-emerald-ink"
+                          : "border-line bg-subtle text-muted hover:border-line-strong"
                       }`}
                     >
                       {opt.label}
@@ -328,11 +328,11 @@ export function HolidaysManager({
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="override-reason"
-                  className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+                  className="block font-mono text-[10px] uppercase tracking-wider text-faint"
                 >
                   Reason
                 </label>
-                <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                <span className="font-mono text-[10px] tabular-nums text-faint">
                   {reason.trim().length}/{MAX_HOLIDAY_REASON_LENGTH}
                 </span>
               </div>
@@ -344,17 +344,17 @@ export function HolidaysManager({
                 value={reason}
                 onChange={(event) => setReason(event.target.value)}
                 placeholder="e.g., Law 2578/2026 override or Special weekday service"
-                className="mt-1.5 w-full rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#F5F5F5] placeholder:text-[#52525B] focus:border-emerald-500 focus:outline-none"
+                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-xs text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none"
               />
               {fieldErrors.reason ? (
-                <p className="mt-1 text-xs text-rose-300">{fieldErrors.reason}</p>
+                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.reason}</p>
               ) : null}
             </div>
 
             {formError ? (
               <p
                 role="alert"
-                className="rounded-lg border border-rose-900/80 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+                className="rounded-lg border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
               >
                 {formError}
               </p>
@@ -363,7 +363,7 @@ export function HolidaysManager({
             {statusMessage ? (
               <p
                 role="status"
-                className="rounded-lg border border-emerald-900/80 bg-emerald-950/35 px-3 py-2 text-xs text-emerald-200"
+                className="rounded-lg border border-emerald-border bg-emerald-bg px-3 py-2 text-xs text-emerald-ink"
               >
                 {statusMessage}
               </p>
@@ -372,7 +372,7 @@ export function HolidaysManager({
             <button
               type="submit"
               disabled={isPending}
-              className="w-full rounded-lg border border-[#323232] bg-[#EDE9DD] px-4 py-2 text-xs font-semibold text-[#000000] transition hover:bg-[#F5F5F5] disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isPending
                 ? "Saving..."
@@ -384,26 +384,26 @@ export function HolidaysManager({
         </section>
 
         {/* Saved Overrides List Card */}
-        <section className="rounded-xl border border-[#262626] bg-[#111111] p-5 lg:col-span-7">
+        <section className="rounded-xl border border-line bg-surface p-5 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+              <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
                 Saved Custom Overrides
               </h2>
-              <p className="mt-0.5 text-xs text-[#A1A1AA]">
+              <p className="mt-0.5 text-xs text-muted">
                 Overrides take priority over statutory Colombian holiday rules
               </p>
             </div>
-            <span className="font-mono text-xs tabular-nums text-[#A1A1AA]">
+            <span className="font-mono text-xs tabular-nums text-muted">
               {overrides.length} saved
             </span>
           </div>
 
           {overrides.length === 0 ? (
-            <div className="mt-4 rounded-lg border border-[#262626] bg-[#0A0A0A] p-4 text-xs leading-relaxed text-[#A1A1AA]">
+            <div className="mt-4 rounded-lg border border-line bg-subtle p-4 text-xs leading-relaxed text-muted">
               No custom holiday or Ciclovia overrides configured yet. Statutory Colombian holidays
               and Sunday Ciclovia defaults apply automatically. Use the form on the left or click{" "}
-              <span className="font-mono text-[#EDE9DD]">+ Override</span> on any statutory holiday
+              <span className="font-mono text-ink">+ Override</span> on any statutory holiday
               below to customize a date.
             </div>
           ) : (
@@ -416,21 +416,21 @@ export function HolidaysManager({
                 return (
                   <div
                     key={item.holiday_date}
-                    className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5"
+                    className="rounded-lg border border-line-subtle bg-subtle p-3.5"
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
-                          <span className="text-sm font-semibold text-[#F5F5F5]">
+                          <span className="text-sm font-semibold text-ink-strong">
                             {item.holiday_date}
                           </span>
-                          <span className="text-xs text-[#71717A]">{weekday.shortLabel}</span>
+                          <span className="text-xs text-faint">{weekday.shortLabel}</span>
 
                           <span
                             className={`rounded border px-1.5 py-0.5 text-[10px] tracking-wider ${
                               item.is_holiday
-                                ? "border-amber-900/80 bg-amber-950/40 text-amber-300"
-                                : "border-emerald-900/80 bg-emerald-950/40 text-emerald-300"
+                                ? "border-amber-border bg-amber-bg text-amber-ink"
+                                : "border-emerald-border bg-emerald-bg text-emerald-ink"
                             }`}
                           >
                             {item.is_holiday ? "HOLIDAY" : "REGULAR"}
@@ -439,10 +439,10 @@ export function HolidaysManager({
                           <span
                             className={`rounded border px-1.5 py-0.5 text-[10px] tracking-wider ${
                               item.ciclovia_override === true
-                                ? "border-amber-900/80 bg-amber-950/35 text-amber-300"
+                                ? "border-amber-border bg-amber-bg text-amber-ink"
                                 : item.ciclovia_override === false
-                                  ? "border-[#323232] bg-[#141414] text-[#A1A1AA]"
-                                  : "border-[#222222] bg-[#111111] text-[#71717A]"
+                                  ? "border-line-strong bg-elevated text-muted"
+                                  : "border-line-subtle bg-surface text-faint"
                             }`}
                           >
                             {item.ciclovia_override === true
@@ -453,11 +453,11 @@ export function HolidaysManager({
                           </span>
 
                           {isPast ? (
-                            <span className="text-[10px] uppercase text-[#52525B]">Past</span>
+                            <span className="text-[10px] uppercase text-faint">Past</span>
                           ) : null}
                         </div>
 
-                        <p className="text-xs text-[#EDE9DD]">{item.reason}</p>
+                        <p className="text-xs text-ink">{item.reason}</p>
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -465,19 +465,19 @@ export function HolidaysManager({
                           type="button"
                           onClick={() => startEditOverride(item)}
                           disabled={isPending}
-                          className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414] disabled:opacity-50"
+                          className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:opacity-50"
                         >
                           Edit
                         </button>
 
                         {isConfirming ? (
-                          <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-900/80 bg-rose-950/40 px-2 py-1">
-                            <span className="font-mono text-[10px] text-rose-200">Delete?</span>
+                          <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
+                            <span className="font-mono text-[10px] text-crimson-ink">Delete?</span>
                             <button
                               type="button"
                               onClick={() => handleConfirmDelete(item.holiday_date)}
                               disabled={isPending}
-                              className="rounded border border-rose-700/80 bg-rose-900/70 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-100 hover:bg-rose-800 disabled:opacity-50"
+                              className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white hover:bg-crimson disabled:opacity-50"
                             >
                               {isPending ? "..." : "Confirm"}
                             </button>
@@ -485,7 +485,7 @@ export function HolidaysManager({
                               type="button"
                               onClick={() => setConfirmDeleteDate(null)}
                               disabled={isPending}
-                              className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[10px] text-[#A1A1AA] hover:text-[#F5F5F5]"
+                              className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted hover:text-ink-strong"
                             >
                               Cancel
                             </button>
@@ -495,7 +495,7 @@ export function HolidaysManager({
                             type="button"
                             onClick={() => setConfirmDeleteDate(item.holiday_date)}
                             disabled={isPending}
-                            className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 font-mono text-[11px] text-rose-300/90 transition hover:border-rose-900/80 hover:bg-rose-950/40 disabled:opacity-50"
+                            className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:opacity-50"
                           >
                             Delete
                           </button>
@@ -511,15 +511,15 @@ export function HolidaysManager({
       </div>
 
       {/* Section B: Colombian Official Holiday Calendar Preview */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Colombian Official Holiday Calendar ({selectedYear})
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Computed deterministically via{" "}
-              <code className="font-mono text-[#EDE9DD]">getColombiaHolidays({selectedYear})</code>{" "}
+              <code className="font-mono text-ink">getColombiaHolidays({selectedYear})</code>{" "}
               including Ley Emiliani Monday shifts, Easter dates, and Law 2578/2026
             </p>
           </div>
@@ -534,8 +534,8 @@ export function HolidaysManager({
                   onClick={() => setSelectedYear(year)}
                   className={`rounded-md border px-3 py-1.5 transition ${
                     active
-                      ? "border-[#3F3F46] bg-[#EDE9DD] font-semibold text-[#000000]"
-                      : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA] hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+                      ? "border-line-strong bg-cta-bg font-semibold text-cta-ink"
+                      : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink-strong"
                   }`}
                 >
                   {year}
@@ -548,7 +548,7 @@ export function HolidaysManager({
         <div className="mt-4 overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-[#262626] font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <tr className="border-b border-line font-mono text-[10px] uppercase tracking-wider text-faint">
                 <th className="py-2.5 pr-4">Date</th>
                 <th className="py-2.5 pr-4">Day</th>
                 <th className="py-2.5 pr-4">Holiday</th>
@@ -557,28 +557,28 @@ export function HolidaysManager({
                 <th className="py-2.5 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1C1C1C]">
+            <tbody className="divide-y divide-line-subtle">
               {calendarRows.map((row) => {
                 const isToday = row.date === todayIsoDate;
                 return (
                   <tr
                     key={row.date}
-                    className={`transition hover:bg-[#141414]/60 ${
-                      isToday ? "bg-emerald-950/20" : ""
+                    className={`transition hover:bg-elevated/60 ${
+                      isToday ? "bg-emerald-bg" : ""
                     }`}
                   >
-                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono tabular-nums text-[#F5F5F5]">
+                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono tabular-nums text-ink-strong">
                       {row.date}
                       {isToday ? (
-                        <span className="ml-2 rounded border border-emerald-800/80 bg-emerald-950/40 px-1.5 py-0.5 text-[9px] uppercase text-emerald-300">
+                        <span className="ml-2 rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 text-[9px] uppercase text-emerald-ink">
                           Today
                         </span>
                       ) : null}
                     </td>
-                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-[#A1A1AA]">
+                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-muted">
                       {row.weekdayShort}
                     </td>
-                    <td className="py-2.5 pr-4 font-medium text-[#EDE9DD]">{row.name}</td>
+                    <td className="py-2.5 pr-4 font-medium text-ink">{row.name}</td>
                     <td className="whitespace-nowrap py-2.5 pr-4">
                       <span
                         className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] tracking-wider ${ruleBadgeClasses(row)}`}
@@ -588,11 +588,11 @@ export function HolidaysManager({
                     </td>
                     <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-[10px]">
                       {row.isOverridden ? (
-                        <span className="inline-flex rounded border border-amber-800/80 bg-amber-950/40 px-1.5 py-0.5 uppercase tracking-wider text-amber-200">
+                        <span className="inline-flex rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 uppercase tracking-wider text-amber-ink">
                           Overridden ({row.effectiveIsHoliday ? "Holiday" : "Regular"})
                         </span>
                       ) : (
-                        <span className="text-[#71717A]">
+                        <span className="text-faint">
                           sunday_holiday / Ciclovia ON
                         </span>
                       )}
@@ -601,7 +601,7 @@ export function HolidaysManager({
                       <button
                         type="button"
                         onClick={() => prefillFromStatutoryHoliday(row)}
-                        className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
+                        className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
                       >
                         {row.isOverridden ? "Edit Override" : "+ Override"}
                       </button>

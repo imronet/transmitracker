@@ -54,35 +54,35 @@ export function CommuteCardActions({
           type="button"
           onClick={handleToggleEnabled}
           disabled={isPending}
-          className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414] disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
         >
           {enabled ? "Pause" : "Enable"}
         </button>
 
         <Link
           href={`/commutes/${commuteId}/simulator`}
-          className="rounded-md border border-emerald-900/70 bg-emerald-950/30 px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-300 transition hover:border-emerald-700/80 hover:bg-emerald-950/60"
+          className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-ink transition hover:border-emerald-border hover:bg-emerald-bg"
         >
           Simulate What-If
         </Link>
 
         <Link
           href={`/commutes/${commuteId}/edit`}
-          className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
+          className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
         >
           Edit
         </Link>
 
         {confirmingDelete ? (
-          <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-900/80 bg-rose-950/40 px-2 py-1">
-            <span className="font-mono text-[10px] text-rose-200">
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
+            <span className="font-mono text-[10px] text-crimson-ink">
               Delete &quot;{commuteName}&quot;?
             </span>
             <button
               type="button"
               onClick={handleConfirmDelete}
               disabled={isPending}
-              className="rounded border border-rose-700/80 bg-rose-900/70 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-100 transition hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white transition hover:bg-crimson disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isPending ? "Deleting..." : "Confirm"}
             </button>
@@ -90,7 +90,7 @@ export function CommuteCardActions({
               type="button"
               onClick={() => setConfirmingDelete(false)}
               disabled={isPending}
-              className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[10px] text-[#A1A1AA] transition hover:text-[#F5F5F5]"
+              className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted transition hover:text-ink-strong"
             >
               Cancel
             </button>
@@ -103,7 +103,7 @@ export function CommuteCardActions({
               setConfirmingDelete(true);
             }}
             disabled={isPending}
-            className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-rose-300/90 transition hover:border-rose-900/80 hover:bg-rose-950/40 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:cursor-not-allowed disabled:opacity-50"
           >
             Delete
           </button>
@@ -113,7 +113,7 @@ export function CommuteCardActions({
       {error ? (
         <p
           role="alert"
-          className="rounded-md border border-rose-900/80 bg-rose-950/40 px-2.5 py-1.5 text-xs text-rose-200"
+          className="rounded-md border border-crimson-border bg-crimson-bg px-2.5 py-1.5 text-xs text-crimson-ink"
         >
           {error}
         </p>

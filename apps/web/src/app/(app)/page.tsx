@@ -87,22 +87,22 @@ interface NotificationChannelRecord {
 function workerBadgeClasses(status: WorkerHealthStatus): string {
   switch (status) {
     case "healthy":
-      return "border-emerald-900/80 bg-emerald-950/40 text-emerald-300";
+      return "border-emerald-border bg-emerald-bg text-emerald-ink";
     case "stale":
-      return "border-amber-900/80 bg-amber-950/40 text-amber-300";
+      return "border-amber-border bg-amber-bg text-amber-ink";
     case "missing":
-      return "border-rose-900/80 bg-rose-950/40 text-rose-300";
+      return "border-crimson-border bg-crimson-bg text-crimson-ink";
   }
 }
 
 function workerDotClasses(status: WorkerHealthStatus): string {
   switch (status) {
     case "healthy":
-      return "bg-emerald-400";
+      return "bg-emerald-signal";
     case "stale":
-      return "bg-amber-400";
+      return "bg-amber-signal";
     case "missing":
-      return "bg-rose-500";
+      return "bg-crimson";
   }
 }
 
@@ -445,25 +445,25 @@ export default async function OverviewPage() {
   return (
     <div className="space-y-6">
       {/* Header Strip */}
-      <div className="flex flex-col gap-3 border-b border-[#262626] pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#71717A]">
+          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
             System Status &amp; Departure Plans / Plane 1 + 2 + 3
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-strong">
             Overview
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
-          <span className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 text-[#EDE9DD]">
+          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-ink">
             {bogotaNow.isoDate} {formatLocalClock(bogotaNow.secondsOfDay)} COT
           </span>
-          <span className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 text-[#A1A1AA]">
+          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-muted">
             {dayGroupLabel(serviceDay.dayGroup)}
           </span>
           {serviceDay.defaultCicloviaActive ? (
-            <span className="rounded-md border border-amber-900/70 bg-amber-950/35 px-2.5 py-1 text-amber-300">
+            <span className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
               CICLOVIA 07:00-14:00
             </span>
           ) : null}
@@ -474,10 +474,10 @@ export default async function OverviewPage() {
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-base font-semibold tracking-tight text-ink-strong">
               Today&apos;s Departure Plans
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Deterministic backward schedules for {bogotaNow.isoDate} (
               {serviceDay.holidayName ? `${serviceDay.holidayName} / ` : ""}
               {serviceDay.source} service day)
@@ -486,13 +486,13 @@ export default async function OverviewPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/commutes/new"
-              className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1.5 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
+              className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
             >
               + New Commute
             </Link>
             <Link
               href="/holidays"
-              className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1.5 font-mono text-[11px] text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+              className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
             >
               Holiday Overrides
             </Link>
@@ -500,14 +500,14 @@ export default async function OverviewPage() {
         </div>
 
         {todayPlanCards.length === 0 ? (
-          <div className="rounded-xl border border-[#262626] bg-[#111111] p-5">
-            <p className="text-xs leading-relaxed text-[#A1A1AA]">
+          <div className="rounded-xl border border-line bg-surface p-5">
+            <p className="text-xs leading-relaxed text-muted">
               {commutes.length === 0 ? (
                 <>
                   No commutes configured yet.{" "}
                   <Link
                     href="/commutes/new"
-                    className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]"
+                    className="text-ink underline underline-offset-4 hover:text-ink-strong"
                   >
                     Create your first commute
                   </Link>{" "}
@@ -518,7 +518,7 @@ export default async function OverviewPage() {
                   All configured commutes are currently paused.{" "}
                   <Link
                     href="/commutes"
-                    className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]"
+                    className="text-ink underline underline-offset-4 hover:text-ink-strong"
                   >
                     Enable a commute
                   </Link>{" "}
@@ -539,19 +539,19 @@ export default async function OverviewPage() {
       {/* Primary Grid: GTFS Snapshot + Commutes Summary */}
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Active GTFS Snapshot Card */}
-        <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+        <section className="rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Active GTFS Snapshot
             </h2>
             {snapshot ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-900/80 bg-emerald-950/40 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-border bg-emerald-bg px-2 py-0.5 font-mono text-[11px] text-emerald-ink">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-signal" aria-hidden="true" />
                 ACTIVE
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-900/80 bg-amber-950/40 px-2 py-0.5 font-mono text-[11px] text-amber-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-border bg-amber-bg px-2 py-0.5 font-mono text-[11px] text-amber-ink">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-signal" aria-hidden="true" />
                 NOT SYNCED
               </span>
             )}
@@ -559,60 +559,60 @@ export default async function OverviewPage() {
 
           {snapshot ? (
             <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5">
-                <dt className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <div className="rounded-lg border border-line bg-subtle px-3 py-2.5">
+                <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
                   Version Date
                 </dt>
-                <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-[#F5F5F5]">
+                <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-ink-strong">
                   {snapshot.version_date}
                 </dd>
               </div>
-              <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5">
-                <dt className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <div className="rounded-lg border border-line bg-subtle px-3 py-2.5">
+                <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
                   SHA-256 Prefix
                 </dt>
-                <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-[#EDE9DD]">
+                <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-ink">
                   {formatShortSha256(snapshot.sha256)}
                 </dd>
               </div>
-              <div className="col-span-2 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5">
-                <dt className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <div className="col-span-2 rounded-lg border border-line bg-subtle px-3 py-2.5">
+                <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
                   Loaded At (America/Bogota)
                 </dt>
-                <dd className="mt-1 font-mono text-xs tabular-nums text-[#EDE9DD]">
+                <dd className="mt-1 font-mono text-xs tabular-nums text-ink">
                   {formatBogotaTimestamp(snapshot.loaded_at)}
                 </dd>
               </div>
             </dl>
           ) : (
-            <p className="mt-4 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3 text-xs leading-relaxed text-[#A1A1AA]">
+            <p className="mt-4 rounded-lg border border-line bg-subtle px-3.5 py-3 text-xs leading-relaxed text-muted">
               No active GTFS snapshot recorded yet. Run the Plane 3 worker GTFS sync to populate
               tracked routes, stops, and patterns.
             </p>
           )}
 
           <div className="mt-4 grid grid-cols-3 gap-2.5">
-            <div className="rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+            <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                 Routes
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#F5F5F5]">
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {routesCount}
               </p>
             </div>
-            <div className="rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+            <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                 Stops
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#F5F5F5]">
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {stopsCount}
               </p>
             </div>
-            <div className="rounded-lg border border-[#262626] bg-[#141414] px-3 py-2.5">
-              <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+            <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                 Patterns
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#F5F5F5]">
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {patternsCount}
               </p>
             </div>
@@ -620,34 +620,34 @@ export default async function OverviewPage() {
         </section>
 
         {/* Active Commutes & Today's Plans Summary Card */}
-        <section className="flex flex-col justify-between rounded-xl border border-[#262626] bg-[#111111] p-5">
+        <section className="flex flex-col justify-between rounded-xl border border-line bg-surface p-5">
           <div>
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+              <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
                 Commutes &amp; Plan Telemetry
               </h2>
-              <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
+              <span className="font-mono text-[11px] tabular-nums text-faint">
                 {bogotaNow.isoDate}
               </span>
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <div className="rounded-lg border border-line bg-subtle px-3.5 py-3">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                   Active Commutes
                 </p>
-                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F5]">
+                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-ink-strong">
                   {enabledCommutes.length}
-                  <span className="ml-1 text-sm font-normal text-[#71717A]">
+                  <span className="ml-1 text-sm font-normal text-faint">
                     / {commutes.length}
                   </span>
                 </p>
               </div>
-              <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+              <div className="rounded-lg border border-line bg-subtle px-3.5 py-3">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
                   Worker Plans Saved
                 </p>
-                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F5]">
+                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-ink-strong">
                   {plansToday.length}
                 </p>
               </div>
@@ -655,20 +655,20 @@ export default async function OverviewPage() {
 
             {commutes.length > 0 ? (
               <div className="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">
-                <span className="rounded-md border border-emerald-900/70 bg-emerald-950/30 px-2.5 py-1 text-emerald-300">
+                <span className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 text-emerald-ink">
                   Calibrated: {calibratedPlansCount}
                 </span>
-                <span className="rounded-md border border-amber-900/70 bg-amber-950/30 px-2.5 py-1 text-amber-300">
+                <span className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
                   Theoretical: {theoreticalPlansCount}
                 </span>
-                <span className="rounded-md border border-rose-900/70 bg-rose-950/30 px-2.5 py-1 text-rose-300">
+                <span className="rounded-md border border-crimson-border bg-crimson-bg px-2.5 py-1 text-crimson-ink">
                   Inactive: {inactivePlansCount}
                 </span>
               </div>
             ) : null}
           </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-[#262626] pt-3 font-mono text-[11px] text-[#71717A]">
+          <div className="mt-4 flex items-center justify-between border-t border-line pt-3 font-mono text-[11px] text-faint">
             <span>Service day source: {serviceDay.source}</span>
             <span>{serviceDay.isHoliday ? "Holiday active" : "Regular service"}</span>
           </div>
@@ -676,17 +676,17 @@ export default async function OverviewPage() {
       </div>
 
       {/* Worker Health Card */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Worker Health
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Plane 3 heartbeat telemetry from public.worker_heartbeats
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-[#A1A1AA]">
+          <span className="font-mono text-xs tabular-nums text-muted">
             {healthyWorkersCount} / {workerRows.length} live
           </span>
         </div>
@@ -695,14 +695,14 @@ export default async function OverviewPage() {
           {workerRows.map(({ spec, row, classification }) => (
             <div
               key={spec.workerName}
-              className="rounded-lg border border-[#262626] bg-[#0A0A0A] p-3.5"
+              className="rounded-lg border border-line bg-subtle p-3.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate font-mono text-xs font-medium text-[#F5F5F5]">
+                  <p className="truncate font-mono text-xs font-medium text-ink-strong">
                     {spec.workerName}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-[#71717A]">
+                  <p className="mt-0.5 text-[11px] text-faint">
                     {spec.label} / {spec.cadenceLabel}
                   </p>
                 </div>
@@ -717,9 +717,9 @@ export default async function OverviewPage() {
                 </span>
               </div>
 
-              <div className="mt-3 flex items-center justify-between border-t border-[#1C1C1C] pt-2.5 font-mono text-[11px] tabular-nums text-[#A1A1AA]">
+              <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[11px] tabular-nums text-muted">
                 <span>{classification.ageLabel}</span>
-                <span className="text-[#71717A]">
+                <span className="text-faint">
                   {row ? formatBogotaTimestamp(row.last_seen_at) : "No heartbeat"}
                 </span>
               </div>
@@ -729,23 +729,23 @@ export default async function OverviewPage() {
       </section>
 
       {/* Notification Channels Card */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Notification Channels
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Verified Telegram destinations and one-time pairing codes
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-[#A1A1AA]">
+          <span className="font-mono text-xs tabular-nums text-muted">
             {verifiedTelegramCount} verified Telegram
           </span>
         </div>
 
         {channels.length === 0 ? (
-          <p className="mt-4 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3 text-xs leading-relaxed text-[#A1A1AA]">
+          <p className="mt-4 rounded-lg border border-line bg-subtle px-3.5 py-3 text-xs leading-relaxed text-muted">
             No notification channels paired yet. Generate a one-time Telegram pairing code below and
             send it to your bot.
           </p>
@@ -755,10 +755,10 @@ export default async function OverviewPage() {
               const formatted = formatChannelDestination(channel.type, channel.destination_json);
               const badgeClass =
                 channel.verified && channel.active
-                  ? "border-emerald-900/80 bg-emerald-950/40 text-emerald-300"
+                  ? "border-emerald-border bg-emerald-bg text-emerald-ink"
                   : !channel.active
-                    ? "border-rose-900/80 bg-rose-950/40 text-rose-300"
-                    : "border-amber-900/80 bg-amber-950/40 text-amber-300";
+                    ? "border-crimson-border bg-crimson-bg text-crimson-ink"
+                    : "border-amber-border bg-amber-bg text-amber-ink";
               const statusText =
                 channel.verified && channel.active
                   ? "VERIFIED"
@@ -769,27 +769,27 @@ export default async function OverviewPage() {
               return (
                 <div
                   key={channel.id}
-                  className="flex flex-col gap-2 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2 rounded-lg border border-line bg-subtle px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-medium uppercase text-[#EDE9DD]">
+                      <span className="font-mono text-xs font-medium uppercase text-ink">
                         {channel.type}
                       </span>
-                      <span className="text-xs text-[#F5F5F5]">{formatted.label}</span>
-                      <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
+                      <span className="text-xs text-ink-strong">{formatted.label}</span>
+                      <span className="font-mono text-[11px] tabular-nums text-faint">
                         {formatted.maskedTarget}
                       </span>
                     </div>
                     {channel.last_error ? (
-                      <p className="mt-1 truncate font-mono text-[11px] text-rose-300">
+                      <p className="mt-1 truncate font-mono text-[11px] text-crimson-ink">
                         Last error: {channel.last_error}
                       </p>
                     ) : null}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
+                    <span className="font-mono text-[11px] tabular-nums text-faint">
                       {formatBogotaTimestamp(channel.updated_at)}
                     </span>
                     <span

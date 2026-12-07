@@ -27,17 +27,17 @@ export default async function HolidaysPage() {
   return (
     <div className="space-y-6">
       {/* Header Strip */}
-      <div className="flex flex-col gap-3 border-b border-[#262626] pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#71717A]">
+          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
             Colombia Service Calendar / Ley Emiliani + Law 2578/2026
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-strong">
             Holidays &amp; Ciclovia Overrides
           </h1>
         </div>
 
-        <span className="self-start rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 font-mono text-xs tabular-nums text-[#EDE9DD] sm:self-auto">
+        <span className="self-start rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs tabular-nums text-ink sm:self-auto">
           Bogota Today: {bogotaNow.isoDate}
         </span>
       </div>

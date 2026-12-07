@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { GoogleSignInButton } from "@/components/google-sign-in-button";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { sanitizeNextPath } from "@/lib/redirect";
+import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
 
 export const metadata: Metadata = {
   title: "Sign In"
@@ -38,27 +40,32 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     : null;
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-[#000000] px-4 py-12">
-      <div className="w-full max-w-sm rounded-xl border border-[#262626] bg-[#111111] p-6 sm:p-8">
+    <main className="relative flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-12">
+      <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
+        <ThemeToggle />
+      </div>
+
+      <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-6 sm:p-8">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#262626] bg-[#000000]">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-subtle text-ink-strong">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="4" y="5" width="16" height="3" rx="1" fill="#EDE9DD" />
-              <rect x="10.5" y="8" width="3" height="11" rx="1" fill="#EDE9DD" />
-              <circle cx="6.5" cy="17" r="1.75" fill="#10B981" />
+              <rect x="4" y="5" width="16" height="3" rx="1" fill="currentColor" />
+              <rect x="10.5" y="8" width="3" height="11" rx="1" fill="currentColor" />
+              <circle cx="6.5" cy="17" r="2" fill="var(--tm-crimson)" />
+              <circle cx="17.5" cy="17" r="1.5" fill="var(--tl-emerald)" />
             </svg>
           </div>
           <div>
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A1A1AA]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted">
               Plane 1 / Auth Gate
             </p>
-            <h1 className="text-lg font-semibold tracking-tight text-[#F5F5F5]">
-              TransMiTracker
+            <h1 className="text-lg font-semibold tracking-tight text-ink-strong">
+              {APP_NAME}
             </h1>
           </div>
         </div>
 
-        <p className="mt-5 text-sm leading-relaxed text-[#A1A1AA]">
+        <p className="mt-5 text-sm leading-relaxed text-muted">
           Single-owner deterministic departure console for TransMilenio and SITP in Bogota. Sign in
           with your authorized Google account.
         </p>
@@ -66,7 +73,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         {errorMessage ? (
           <div
             role="alert"
-            className="mt-5 rounded-lg border border-rose-900/80 bg-rose-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200"
+            className="mt-5 rounded-lg border border-crimson-border bg-crimson-bg px-3.5 py-2.5 text-xs leading-relaxed text-crimson-ink"
           >
             {errorMessage}
           </div>
@@ -76,11 +83,11 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <GoogleSignInButton nextPath={nextPath} />
         </div>
 
-        <div className="mt-6 flex items-center justify-between border-t border-[#262626] pt-4 font-mono text-[11px] text-[#71717A]">
-          <span>PKCE OAuth + RLS</span>
+        <div className="mt-6 flex items-center justify-between border-t border-line pt-4 font-mono text-[11px] tabular-nums text-faint">
+          <span>PKCE OAuth + RLS / {WEB_VERSION_LABEL}</span>
           <a
             href="/api/health"
-            className="text-[#A1A1AA] underline decoration-[#262626] underline-offset-4 hover:text-[#EDE9DD]"
+            className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
           >
             /api/health
           </a>

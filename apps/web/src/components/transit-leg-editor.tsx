@@ -34,15 +34,15 @@ interface TransitLegEditorProps {
 function systemBadgeClasses(system: TransitSystem): string {
   switch (system) {
     case "troncal":
-      return "border-rose-900/80 bg-rose-950/40 text-rose-300";
+      return "border-crimson-border bg-crimson-bg text-crimson-ink";
     case "dual":
-      return "border-fuchsia-900/80 bg-fuchsia-950/40 text-fuchsia-300";
+      return "border-dual-border bg-dual-bg text-dual-ink";
     case "transmicable":
-      return "border-cyan-900/80 bg-cyan-950/40 text-cyan-300";
+      return "border-cable-border bg-cable-bg text-cable-ink";
     case "alimentador":
-      return "border-emerald-900/80 bg-emerald-950/40 text-emerald-300";
+      return "border-emerald-border bg-emerald-bg text-emerald-ink";
     default:
-      return "border-sky-900/80 bg-sky-950/40 text-sky-300";
+      return "border-info-border bg-info-bg text-info-ink";
   }
 }
 
@@ -361,7 +361,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label
             htmlFor={`leg-${legIndex}-route-search`}
-            className="font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]"
+            className="font-mono text-[11px] uppercase tracking-wider text-muted"
           >
             1. Route
           </label>
@@ -370,7 +370,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               type="button"
               disabled={disabled}
               onClick={() => setSearchOpen((prev) => !prev)}
-              className="font-mono text-[11px] text-[#EDE9DD] underline decoration-[#52525B] underline-offset-4 transition hover:text-[#F5F5F5]"
+              className="font-mono text-[11px] text-ink underline decoration-line-strong underline-offset-4 transition hover:text-ink-strong"
             >
               {searchOpen ? "Close search" : "Change route"}
             </button>
@@ -378,9 +378,9 @@ export const TransitLegEditor = memo(function TransitLegEditor({
         </div>
 
         {draft.route ? (
-          <div className="rounded-lg border border-emerald-900/60 bg-[#0A0A0A] px-3 py-2.5">
+          <div className="rounded-lg border border-emerald-border bg-subtle px-3 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-sm font-semibold text-[#F5F5F5]">
+              <span className="font-mono text-sm font-semibold text-ink-strong">
                 {draft.route.shortName}
               </span>
               <span
@@ -389,22 +389,22 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                 {TRANSIT_SYSTEM_LABELS[draft.route.system]}
               </span>
               {draft.route.riderCodes.length > 0 ? (
-                <span className="font-mono text-[11px] text-[#A1A1AA]">
+                <span className="font-mono text-[11px] text-muted">
                   Codes: {draft.route.riderCodes.join(", ")}
                 </span>
               ) : null}
-              <span className="ml-auto font-mono text-[10px] text-[#71717A]">
+              <span className="ml-auto font-mono text-[10px] text-faint">
                 ID {draft.route.routeId}
               </span>
             </div>
             {draft.route.longName ? (
-              <p className="mt-1 text-xs text-[#A1A1AA]">{draft.route.longName}</p>
+              <p className="mt-1 text-xs text-muted">{draft.route.longName}</p>
             ) : null}
           </div>
         ) : null}
 
         {searchOpen ? (
-          <div className="space-y-2.5 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3">
+          <div className="space-y-2.5 rounded-lg border border-line bg-subtle p-3">
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 id={`leg-${legIndex}-route-search`}
@@ -413,7 +413,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                 disabled={disabled}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search route code or name (e.g. H635, B11, C25, Portal Norte)..."
-                className="w-full rounded-md border border-[#262626] bg-[#000000] px-3 py-2 text-xs text-[#F5F5F5] placeholder-[#71717A] focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-xs text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none"
               />
             </div>
 
@@ -424,8 +424,8 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                 onClick={() => setSystemFilter("")}
                 className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
                   systemFilter === ""
-                    ? "border-[#EDE9DD] bg-[#EDE9DD] text-[#000000]"
-                    : "border-[#262626] bg-[#111111] text-[#A1A1AA] hover:border-[#3F3F46]"
+                    ? "border-cta-bg bg-cta-bg text-cta-ink"
+                    : "border-line bg-surface text-muted hover:border-line-strong"
                 }`}
               >
                 ALL
@@ -438,8 +438,8 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                   onClick={() => setSystemFilter(sys)}
                   className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
                     systemFilter === sys
-                      ? "border-[#EDE9DD] bg-[#EDE9DD] text-[#000000]"
-                      : "border-[#262626] bg-[#111111] text-[#A1A1AA] hover:border-[#3F3F46]"
+                      ? "border-cta-bg bg-cta-bg text-cta-ink"
+                      : "border-line bg-surface text-muted hover:border-line-strong"
                   }`}
                 >
                   {TRANSIT_SYSTEM_LABELS[sys]}
@@ -448,18 +448,18 @@ export const TransitLegEditor = memo(function TransitLegEditor({
             </div>
 
             {searchError ? (
-              <p role="alert" className="text-xs text-rose-300">
+              <p role="alert" className="text-xs text-crimson-ink">
                 {searchError}
               </p>
             ) : null}
 
             <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
               {searchLoading ? (
-                <p className="py-3 text-center font-mono text-[11px] text-[#71717A]">
+                <p className="py-3 text-center font-mono text-[11px] text-faint">
                   Searching synced GTFS catalog...
                 </p>
               ) : searchResults.length === 0 ? (
-                <p className="py-3 text-center text-xs text-[#71717A]">
+                <p className="py-3 text-center text-xs text-faint">
                   No matching routes found. Try a rider code (e.g. H635) or route name.
                 </p>
               ) : (
@@ -473,12 +473,12 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                       onClick={() => handleSelectRoute(route)}
                       className={`w-full rounded-md border px-3 py-2 text-left transition ${
                         isSelected
-                          ? "border-emerald-700/80 bg-emerald-950/30"
-                          : "border-[#1F1F1F] bg-[#111111] hover:border-[#3F3F46] hover:bg-[#161616]"
+                          ? "border-emerald-border bg-emerald-bg"
+                          : "border-line-subtle bg-surface hover:border-line-strong hover:bg-elevated"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-semibold text-[#F5F5F5]">
+                        <span className="font-mono text-xs font-semibold text-ink-strong">
                           {route.shortName}
                         </span>
                         <span
@@ -487,16 +487,16 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                           {TRANSIT_SYSTEM_LABELS[route.system]}
                         </span>
                         {route.riderCodes.length > 0 ? (
-                          <span className="font-mono text-[10px] text-[#A1A1AA]">
+                          <span className="font-mono text-[10px] text-muted">
                             [{route.riderCodes.join(", ")}]
                           </span>
                         ) : null}
-                        <span className="ml-auto font-mono text-[10px] text-[#71717A]">
+                        <span className="ml-auto font-mono text-[10px] text-faint">
                           {route.routeId}
                         </span>
                       </div>
                       {route.longName ? (
-                        <p className="mt-1 truncate text-xs text-[#A1A1AA]">{route.longName}</p>
+                        <p className="mt-1 truncate text-xs text-muted">{route.longName}</p>
                       ) : null}
                     </button>
                   );
@@ -511,22 +511,22 @@ export const TransitLegEditor = memo(function TransitLegEditor({
       {draft.routeId ? (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]">
+            <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
               2. Direction Pattern
             </span>
             {patternsLoading ? (
-              <span className="font-mono text-[11px] text-[#71717A]">Loading stops...</span>
+              <span className="font-mono text-[11px] text-faint">Loading stops...</span>
             ) : null}
           </div>
 
           {patternsError ? (
-            <div className="flex items-center justify-between gap-2 rounded-md border border-rose-900/80 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink">
               <span>{patternsError}</span>
               {draft.route ? (
                 <button
                   type="button"
                   onClick={() => void loadRoutePatterns(draft.route!)}
-                  className="shrink-0 rounded border border-rose-700/80 px-2 py-0.5 font-mono text-[10px] text-rose-100 hover:bg-rose-900/50"
+                  className="shrink-0 rounded border border-crimson-border px-2 py-0.5 font-mono text-[10px] text-white hover:bg-crimson-bg"
                 >
                   Retry
                 </button>
@@ -535,7 +535,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
           ) : null}
 
           {!patternsLoading && draft.patterns.length === 0 && !patternsError ? (
-            <p className="rounded-md border border-amber-900/80 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+            <p className="rounded-md border border-amber-border bg-amber-bg px-3 py-2 text-xs text-amber-ink">
               No synced stop patterns found for this route yet.
             </p>
           ) : null}
@@ -552,19 +552,19 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                     onClick={() => handleSelectDirection(pattern.directionId)}
                     className={`rounded-lg border px-3 py-2 text-left transition ${
                       isActive
-                        ? "border-emerald-700/80 bg-emerald-950/30 text-[#F5F5F5]"
-                        : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA] hover:border-[#3F3F46] hover:text-[#EDE9DD]"
+                        ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                        : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-medium">
                         Dir {pattern.directionId}
                       </span>
-                      <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                      <span className="font-mono text-[10px] tabular-nums text-faint">
                         {pattern.stops.length} stops
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-[#A1A1AA]">
+                    <p className="mt-0.5 truncate text-xs text-muted">
                       {pattern.headsign || "Standard sequence"}
                     </p>
                   </button>
@@ -579,33 +579,33 @@ export const TransitLegEditor = memo(function TransitLegEditor({
       {activePattern && orderedStops.length > 0 ? (
         <div className="grid gap-3 lg:grid-cols-2">
           {/* Origin Stop */}
-          <div className="space-y-2 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3">
+          <div className="space-y-2 rounded-lg border border-line bg-subtle p-3">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`leg-${legIndex}-origin-filter`}
-                className="font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]"
+                className="font-mono text-[11px] uppercase tracking-wider text-muted"
               >
                 3. Origin Stop
               </label>
-              <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+              <span className="font-mono text-[10px] tabular-nums text-faint">
                 {selectableOriginStops.length} stops
               </span>
             </div>
 
             {selectedOriginStop ? (
-              <div className="rounded border border-emerald-900/70 bg-emerald-950/25 px-2.5 py-1.5 text-xs">
-                <span className="font-mono text-[11px] tabular-nums text-emerald-300">
+              <div className="rounded border border-emerald-border bg-emerald-bg px-2.5 py-1.5 text-xs">
+                <span className="font-mono text-[11px] tabular-nums text-emerald-ink">
                   #{String(selectedOriginStop.stopSequence).padStart(2, "0")}
                 </span>{" "}
-                <span className="font-medium text-[#F5F5F5]">{selectedOriginStop.stopName}</span>
+                <span className="font-medium text-ink-strong">{selectedOriginStop.stopName}</span>
                 {selectedOriginStop.stopCode ? (
-                  <span className="ml-1.5 font-mono text-[10px] text-[#A1A1AA]">
+                  <span className="ml-1.5 font-mono text-[10px] text-muted">
                     ({selectedOriginStop.stopCode})
                   </span>
                 ) : null}
               </div>
             ) : (
-              <p className="font-mono text-[11px] text-[#71717A]">Select boarding stop below</p>
+              <p className="font-mono text-[11px] text-faint">Select boarding stop below</p>
             )}
 
             <input
@@ -615,12 +615,12 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               disabled={disabled}
               onChange={(e) => setOriginFilter(e.target.value)}
               placeholder="Filter origin stop..."
-              className="w-full rounded-md border border-[#262626] bg-[#000000] px-2.5 py-1.5 text-xs text-[#F5F5F5] placeholder-[#71717A] focus:border-emerald-600 focus:outline-none"
+              className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none"
             />
 
             <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
               {filteredOriginStops.length === 0 ? (
-                <p className="py-2 text-center text-xs text-[#71717A]">No stops match filter.</p>
+                <p className="py-2 text-center text-xs text-faint">No stops match filter.</p>
               ) : (
                 filteredOriginStops.map((stop) => {
                   const selected = draft.originStopId === stop.stopId;
@@ -632,16 +632,16 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                       onClick={() => handleSelectOrigin(stop)}
                       className={`flex w-full items-center gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition ${
                         selected
-                          ? "border-emerald-700/80 bg-emerald-950/40 text-[#F5F5F5]"
-                          : "border-transparent bg-[#111111] text-[#EDE9DD] hover:border-[#3F3F46]"
+                          ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                          : "border-transparent bg-surface text-ink hover:border-line-strong"
                       }`}
                     >
-                      <span className="w-7 shrink-0 font-mono text-[10px] tabular-nums text-[#71717A]">
+                      <span className="w-7 shrink-0 font-mono text-[10px] tabular-nums text-faint">
                         #{String(stop.stopSequence).padStart(2, "0")}
                       </span>
                       <span className="min-w-0 flex-1 truncate">{stop.stopName}</span>
                       {stop.stopCode ? (
-                        <span className="shrink-0 font-mono text-[10px] text-[#71717A]">
+                        <span className="shrink-0 font-mono text-[10px] text-faint">
                           {stop.stopCode}
                         </span>
                       ) : null}
@@ -653,15 +653,15 @@ export const TransitLegEditor = memo(function TransitLegEditor({
           </div>
 
           {/* Destination Stop (strictly downstream of origin) */}
-          <div className="space-y-2 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3">
+          <div className="space-y-2 rounded-lg border border-line bg-subtle p-3">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`leg-${legIndex}-dest-filter`}
-                className="font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]"
+                className="font-mono text-[11px] uppercase tracking-wider text-muted"
               >
                 4. Destination Stop
               </label>
-              <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+              <span className="font-mono text-[10px] tabular-nums text-faint">
                 {selectedOriginStop
                   ? `${downstreamDestStops.length} downstream`
                   : "Pick origin first"}
@@ -669,19 +669,19 @@ export const TransitLegEditor = memo(function TransitLegEditor({
             </div>
 
             {selectedDestStop ? (
-              <div className="rounded border border-emerald-900/70 bg-emerald-950/25 px-2.5 py-1.5 text-xs">
-                <span className="font-mono text-[11px] tabular-nums text-emerald-300">
+              <div className="rounded border border-emerald-border bg-emerald-bg px-2.5 py-1.5 text-xs">
+                <span className="font-mono text-[11px] tabular-nums text-emerald-ink">
                   #{String(selectedDestStop.stopSequence).padStart(2, "0")}
                 </span>{" "}
-                <span className="font-medium text-[#F5F5F5]">{selectedDestStop.stopName}</span>
+                <span className="font-medium text-ink-strong">{selectedDestStop.stopName}</span>
                 {selectedDestStop.stopCode ? (
-                  <span className="ml-1.5 font-mono text-[10px] text-[#A1A1AA]">
+                  <span className="ml-1.5 font-mono text-[10px] text-muted">
                     ({selectedDestStop.stopCode})
                   </span>
                 ) : null}
               </div>
             ) : (
-              <p className="font-mono text-[11px] text-[#71717A]">
+              <p className="font-mono text-[11px] text-faint">
                 {selectedOriginStop
                   ? "Select alighting stop strictly after origin"
                   : "Waiting for origin stop"}
@@ -697,16 +697,16 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               placeholder={
                 selectedOriginStop ? "Filter destination stop..." : "Select origin stop first"
               }
-              className="w-full rounded-md border border-[#262626] bg-[#000000] px-2.5 py-1.5 text-xs text-[#F5F5F5] placeholder-[#71717A] focus:border-emerald-600 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
             />
 
             <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
               {!selectedOriginStop ? (
-                <p className="py-2 text-center text-xs text-[#71717A]">
+                <p className="py-2 text-center text-xs text-faint">
                   Select an origin stop to list valid downstream destinations.
                 </p>
               ) : filteredDestStops.length === 0 ? (
-                <p className="py-2 text-center text-xs text-[#71717A]">
+                <p className="py-2 text-center text-xs text-faint">
                   No downstream stops match filter.
                 </p>
               ) : (
@@ -720,16 +720,16 @@ export const TransitLegEditor = memo(function TransitLegEditor({
                       onClick={() => handleSelectDest(stop)}
                       className={`flex w-full items-center gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition ${
                         selected
-                          ? "border-emerald-700/80 bg-emerald-950/40 text-[#F5F5F5]"
-                          : "border-transparent bg-[#111111] text-[#EDE9DD] hover:border-[#3F3F46]"
+                          ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                          : "border-transparent bg-surface text-ink hover:border-line-strong"
                       }`}
                     >
-                      <span className="w-7 shrink-0 font-mono text-[10px] tabular-nums text-[#71717A]">
+                      <span className="w-7 shrink-0 font-mono text-[10px] tabular-nums text-faint">
                         #{String(stop.stopSequence).padStart(2, "0")}
                       </span>
                       <span className="min-w-0 flex-1 truncate">{stop.stopName}</span>
                       {stop.stopCode ? (
-                        <span className="shrink-0 font-mono text-[10px] text-[#71717A]">
+                        <span className="shrink-0 font-mono text-[10px] text-faint">
                           {stop.stopCode}
                         </span>
                       ) : null}
@@ -743,11 +743,11 @@ export const TransitLegEditor = memo(function TransitLegEditor({
       ) : null}
 
       {/* Step 5: Fallback Duration & Collapsible Advanced Parameters */}
-      <div className="grid gap-3 border-t border-[#1F1F1F] pt-3 sm:grid-cols-2">
+      <div className="grid gap-3 border-t border-line-subtle pt-3 sm:grid-cols-2">
         <div>
           <label
             htmlFor={`leg-${legIndex}-default-min`}
-            className="block font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]"
+            className="block font-mono text-[11px] uppercase tracking-wider text-muted"
           >
             Fallback Duration (min)
           </label>
@@ -761,9 +761,9 @@ export const TransitLegEditor = memo(function TransitLegEditor({
             disabled={disabled}
             value={draft.defaultMinutes}
             onChange={(e) => onChange({ defaultMinutes: e.target.value })}
-            className="mt-1.5 w-full rounded-md border border-[#262626] bg-[#0A0A0A] px-3 py-2 font-mono text-xs tabular-nums text-[#F5F5F5] focus:border-emerald-600 focus:outline-none"
+            className="mt-1.5 w-full rounded-md border border-line bg-subtle px-3 py-2 font-mono text-xs tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
           />
-          <p className="mt-1 text-[11px] text-[#71717A]">
+          <p className="mt-1 text-[11px] text-faint">
             Used before GTFS leg profiles sync or when schedule runtime is unavailable.
           </p>
         </div>
@@ -773,7 +773,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
             type="button"
             disabled={disabled}
             onClick={() => setShowAdvanced((prev) => !prev)}
-            className="rounded-md border border-[#262626] bg-[#0A0A0A] px-3 py-2 font-mono text-[11px] text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+            className="rounded-md border border-line bg-subtle px-3 py-2 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
           >
             {showAdvanced ? "Hide advanced parameters" : "Advanced parameters"}
           </button>
@@ -781,11 +781,11 @@ export const TransitLegEditor = memo(function TransitLegEditor({
       </div>
 
       {showAdvanced ? (
-        <div className="grid gap-3 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3 sm:grid-cols-3">
+        <div className="grid gap-3 rounded-lg border border-line bg-subtle p-3 sm:grid-cols-3">
           <div>
             <label
               htmlFor={`leg-${legIndex}-cv-h`}
-              className="block font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]"
+              className="block font-mono text-[10px] uppercase tracking-wider text-muted"
             >
               cv_h_prior (0.05..1.5)
             </label>
@@ -799,14 +799,14 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               placeholder="System default"
               value={draft.cvHPrior}
               onChange={(e) => onChange({ cvHPrior: e.target.value })}
-              className="mt-1 w-full rounded-md border border-[#262626] bg-[#000000] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[#F5F5F5] placeholder-[#52525B] focus:border-emerald-600 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink-strong placeholder-faint focus:border-emerald-signal focus:outline-none"
             />
           </div>
 
           <div>
             <label
               htmlFor={`leg-${legIndex}-initial-bias`}
-              className="block font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]"
+              className="block font-mono text-[10px] uppercase tracking-wider text-muted"
             >
               initial_bias_min (-30..60)
             </label>
@@ -820,14 +820,14 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               placeholder="0"
               value={draft.initialBiasMin}
               onChange={(e) => onChange({ initialBiasMin: e.target.value })}
-              className="mt-1 w-full rounded-md border border-[#262626] bg-[#000000] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[#F5F5F5] placeholder-[#52525B] focus:border-emerald-600 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink-strong placeholder-faint focus:border-emerald-signal focus:outline-none"
             />
           </div>
 
           <div>
             <label
               htmlFor={`leg-${legIndex}-ciclovia`}
-              className="block font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]"
+              className="block font-mono text-[10px] uppercase tracking-wider text-muted"
             >
               ciclovia_surcharge_min (0..60)
             </label>
@@ -841,7 +841,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
               placeholder="0"
               value={draft.cicloviaSurchargeMin}
               onChange={(e) => onChange({ cicloviaSurchargeMin: e.target.value })}
-              className="mt-1 w-full rounded-md border border-[#262626] bg-[#000000] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[#F5F5F5] placeholder-[#52525B] focus:border-emerald-600 focus:outline-none"
+              className="mt-1 w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink-strong placeholder-faint focus:border-emerald-signal focus:outline-none"
             />
           </div>
         </div>
@@ -850,7 +850,7 @@ export const TransitLegEditor = memo(function TransitLegEditor({
       {error ? (
         <p
           role="alert"
-          className="rounded-md border border-rose-900/80 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+          className="rounded-md border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
         >
           {error}
         </p>

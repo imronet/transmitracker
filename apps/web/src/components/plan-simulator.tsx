@@ -43,18 +43,18 @@ function modeBadgeProps(mode: string): { label: string; classes: string } {
   if (mode === "calibrated_schedule") {
     return {
       label: "Calibrated",
-      classes: "border-emerald-900/80 bg-emerald-950/40 text-emerald-300"
+      classes: "border-emerald-border bg-emerald-bg text-emerald-ink"
     };
   }
   if (mode === "theoretical_schedule") {
     return {
       label: "Theoretical",
-      classes: "border-amber-900/80 bg-amber-950/40 text-amber-300"
+      classes: "border-amber-border bg-amber-bg text-amber-ink"
     };
   }
   return {
     label: "Inactive Service",
-    classes: "border-rose-900/80 bg-rose-950/40 text-rose-300"
+    classes: "border-crimson-border bg-crimson-bg text-crimson-ink"
   };
 }
 
@@ -207,39 +207,39 @@ export function PlanSimulator({
 
   const deltaBadgeClass =
     delta.direction === "earlier"
-      ? "border-amber-900/80 bg-amber-950/40 text-amber-300"
+      ? "border-amber-border bg-amber-bg text-amber-ink"
       : delta.direction === "later"
-        ? "border-emerald-900/80 bg-emerald-950/40 text-emerald-300"
-        : "border-[#262626] bg-[#141414] text-[#A1A1AA]";
+        ? "border-emerald-border bg-emerald-bg text-emerald-ink"
+        : "border-line bg-elevated text-muted";
 
   return (
     <div className="space-y-6">
       {/* Read-Only Dry-Run Notice */}
-      <div className="rounded-xl border border-sky-900/70 bg-sky-950/20 px-4 py-3 text-xs text-sky-200">
-        <span className="font-mono text-[10px] uppercase tracking-wider text-sky-300">
+      <div className="rounded-xl border border-info-border bg-info-bg px-4 py-3 text-xs text-info-ink">
+        <span className="font-mono text-[10px] uppercase tracking-wider text-info-ink">
           Read-Only Dry-Run Simulator
         </span>
-        <p className="mt-1 leading-relaxed text-[#A1A1AA]">
+        <p className="mt-1 leading-relaxed text-muted">
           Evaluated instantaneously in your browser via{" "}
-          <code className="font-mono text-[#EDE9DD]">computeBackwardSchedule()</code> from{" "}
-          <code className="font-mono text-[#EDE9DD]">@transmitracker/core</code>. Tweaking controls
-          never modifies <code className="font-mono text-[#EDE9DD]">commute_plans_today</code> or
+          <code className="font-mono text-ink">computeBackwardSchedule()</code> from{" "}
+          <code className="font-mono text-ink">@transmitracker/core</code>. Tweaking controls
+          never modifies <code className="font-mono text-ink">commute_plans_today</code> or
           enqueues Telegram alerts.
         </p>
       </div>
 
       {/* Live Output Summary Header */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#71717A]">
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
               Simulated Departure Plan / {commuteName}
             </p>
             <div className="mt-2 flex flex-wrap items-baseline gap-3 font-mono tabular-nums">
-              <span className="text-3xl font-semibold tracking-tight text-[#F5F5F5]">
+              <span className="text-3xl font-semibold tracking-tight text-ink-strong">
                 {simulatedResult.recommendedLeaveClock ?? "--:--"}
               </span>
-              <span className="text-sm text-[#A1A1AA]">
+              <span className="text-sm text-muted">
                 COT{simulatedResult.previousDayOffset < 0 ? " (-1d)" : ""}
               </span>
               <span
@@ -259,7 +259,7 @@ export function PlanSimulator({
             <button
               type="button"
               onClick={handleResetBaseline}
-              className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 font-mono text-[11px] text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+              className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
             >
               Reset to Baseline
             </button>
@@ -267,31 +267,31 @@ export function PlanSimulator({
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">Target Arrival</p>
-            <p className="mt-1 text-sm font-medium text-[#F5F5F5]">
+          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+            <p className="text-[10px] uppercase tracking-wider text-faint">Target Arrival</p>
+            <p className="mt-1 text-sm font-medium text-ink-strong">
               {secondsToClock(parsedTargetArrivalSec)} COT
             </p>
           </div>
-          <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">Expected Mean</p>
-            <p className="mt-1 text-sm font-medium text-[#EDE9DD]">
+          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+            <p className="text-[10px] uppercase tracking-wider text-faint">Expected Mean</p>
+            <p className="mt-1 text-sm font-medium text-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
                 : formatMinutesDecimal(simulatedResult.totalMeanMin)}
             </p>
           </div>
-          <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">RSS Buffer</p>
-            <p className="mt-1 text-sm font-medium text-[#EDE9DD]">
+          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+            <p className="text-[10px] uppercase tracking-wider text-faint">RSS Buffer</p>
+            <p className="mt-1 text-sm font-medium text-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
                 : `+${formatMinutesDecimal(simulatedResult.reliabilityBufferMin)}`}
             </p>
           </div>
-          <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-[#71717A]">Total Budget</p>
-            <p className="mt-1 text-sm font-semibold text-emerald-300">
+          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+            <p className="text-[10px] uppercase tracking-wider text-faint">Total Budget</p>
+            <p className="mt-1 text-sm font-semibold text-emerald-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
                 : formatMinutesDecimal(simulatedResult.totalBudgetedMin)}
@@ -301,21 +301,21 @@ export function PlanSimulator({
       </section>
 
       {/* Interactive Parameter Controls */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
-        <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+      <section className="rounded-xl border border-line bg-surface p-5">
+        <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
           Simulation Parameters
         </h2>
-        <p className="mt-0.5 text-xs text-[#A1A1AA]">
+        <p className="mt-0.5 text-xs text-muted">
           Adjust arrival time, service calendar regime, Ciclovia surcharge, uncertainty buffers, or
           calibration mode to test schedule sensitivity.
         </p>
 
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           {/* Target Arrival Clock */}
-          <div className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <label
               htmlFor="sim-target-arrival"
-              className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+              className="block font-mono text-[10px] uppercase tracking-wider text-faint"
             >
               Target Arrival Time (COT)
             </label>
@@ -324,15 +324,15 @@ export function PlanSimulator({
               type="time"
               value={targetClock}
               onChange={(event) => setTargetClock(event.target.value)}
-              className="mt-2 w-full rounded-md border border-[#262626] bg-[#111111] px-3 py-2 font-mono text-sm tabular-nums text-[#F5F5F5] focus:border-emerald-500 focus:outline-none"
+              className="mt-2 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
             />
           </div>
 
           {/* Service Date Picker (auto-resolves day group + Ciclovia) */}
-          <div className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <label
               htmlFor="sim-service-date"
-              className="block font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+              className="block font-mono text-[10px] uppercase tracking-wider text-faint"
             >
               Inspect Calendar Date (Optional)
             </label>
@@ -341,13 +341,13 @@ export function PlanSimulator({
               type="date"
               value={serviceDate}
               onChange={(event) => handleServiceDateChange(event.target.value)}
-              className="mt-2 w-full rounded-md border border-[#262626] bg-[#111111] px-3 py-2 font-mono text-sm tabular-nums text-[#F5F5F5] focus:border-emerald-500 focus:outline-none"
+              className="mt-2 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
             />
             {dateHint ? (
-              <p className="mt-1.5 font-mono text-[11px] text-[#A1A1AA]">{dateHint}</p>
+              <p className="mt-1.5 font-mono text-[11px] text-muted">{dateHint}</p>
             ) : null}
             {resolvedSimDate.isSyntheticRepresentativeDate ? (
-              <p className="mt-1.5 rounded border border-amber-900/70 bg-amber-950/30 px-2 py-1 font-mono text-[11px] text-amber-200">
+              <p className="mt-1.5 rounded border border-amber-border bg-amber-bg px-2 py-1 font-mono text-[11px] text-amber-ink">
                 Synthetic representative date active ({resolvedSimDate.effectiveServiceDate}):{" "}
                 {resolvedSimDate.reason === "day_group_override"
                   ? `Service Day Group override (${dayGroup.replace("_", " ")}) differs from selected date ${serviceDate}.`
@@ -359,8 +359,8 @@ export function PlanSimulator({
           </div>
 
           {/* Day Group Selector */}
-          <div className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
-            <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
               Service Day Group
             </p>
             <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -377,8 +377,8 @@ export function PlanSimulator({
                     }}
                     className={`rounded-md border px-2 py-2 font-mono text-[11px] transition ${
                       selected
-                        ? "border-emerald-700/80 bg-emerald-950/40 font-medium text-emerald-200"
-                        : "border-[#262626] bg-[#111111] text-[#A1A1AA] hover:border-[#3F3F46] hover:text-[#EDE9DD]"
+                        ? "border-emerald-border bg-emerald-bg font-medium text-emerald-ink"
+                        : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
                     }`}
                   >
                     {option.label}
@@ -389,11 +389,11 @@ export function PlanSimulator({
           </div>
 
           {/* Ciclovia & Calibration Toggles */}
-          <div className="space-y-3 rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
+          <div className="space-y-3 rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="font-mono text-[11px] font-medium text-[#F5F5F5]">Ciclovia Active</p>
-                <p className="text-[11px] text-[#71717A]">
+                <p className="font-mono text-[11px] font-medium text-ink-strong">Ciclovia Active</p>
+                <p className="text-[11px] text-faint">
                   Applies zonal surcharge during 07:00-14:00 COT
                 </p>
               </div>
@@ -404,20 +404,20 @@ export function PlanSimulator({
                 onClick={() => setCicloviaActive((prev) => !prev)}
                 className={`rounded-md border px-3 py-1.5 font-mono text-[11px] font-medium transition ${
                   cicloviaActive
-                    ? "border-amber-700/80 bg-amber-950/40 text-amber-200"
-                    : "border-[#262626] bg-[#111111] text-[#A1A1AA]"
+                    ? "border-amber-border bg-amber-bg text-amber-ink"
+                    : "border-line bg-surface text-muted"
                 }`}
               >
                 {cicloviaActive ? "ON" : "OFF"}
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-[#1A1A1A] pt-3">
+            <div className="flex items-center justify-between gap-3 border-t border-line-subtle pt-3">
               <div>
-                <p className="font-mono text-[11px] font-medium text-[#F5F5F5]">
+                <p className="font-mono text-[11px] font-medium text-ink-strong">
                   Calibration Mode
                 </p>
-                <p className="text-[11px] text-[#71717A]">
+                <p className="text-[11px] text-faint">
                   {hasCalibrationData
                     ? "Compare empirical EWMA/MAD vs theoretical prior"
                     : "No empirical observations recorded yet (prior active)"}
@@ -430,8 +430,8 @@ export function PlanSimulator({
                 onClick={() => setUseCalibration((prev) => !prev)}
                 className={`rounded-md border px-2.5 py-1.5 font-mono text-[11px] font-medium transition ${
                   useCalibration
-                    ? "border-emerald-800/80 bg-emerald-950/40 text-emerald-200"
-                    : "border-amber-800/80 bg-amber-950/40 text-amber-200"
+                    ? "border-emerald-border bg-emerald-bg text-emerald-ink"
+                    : "border-amber-border bg-amber-bg text-amber-ink"
                 }`}
               >
                 {useCalibration ? "Use Empirical" : "Force Theoretical"}
@@ -440,15 +440,15 @@ export function PlanSimulator({
           </div>
 
           {/* Safety Margin Slider */}
-          <div className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="sim-safety-margin"
-                className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+                className="font-mono text-[10px] uppercase tracking-wider text-faint"
               >
                 Safety Margin (min)
               </label>
-              <span className="font-mono text-sm font-semibold tabular-nums text-[#F5F5F5]">
+              <span className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
                 {safetyMarginMin} min
               </span>
             </div>
@@ -460,9 +460,9 @@ export function PlanSimulator({
               step={1}
               value={safetyMarginMin}
               onChange={(event) => setSafetyMarginMin(Number(event.target.value))}
-              className="mt-3 w-full accent-emerald-400"
+              className="mt-3 w-full accent-emerald-signal"
             />
-            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-[#71717A]">
+            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-faint">
               <span>0m</span>
               <span>30m</span>
               <span>60m</span>
@@ -470,15 +470,15 @@ export function PlanSimulator({
           </div>
 
           {/* z_skew Slider */}
-          <div className="rounded-lg border border-[#222222] bg-[#0A0A0A] p-3.5">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="sim-z-skew"
-                className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]"
+                className="font-mono text-[10px] uppercase tracking-wider text-faint"
               >
                 Reliability Multiplier (z_skew)
               </label>
-              <span className="font-mono text-sm font-semibold tabular-nums text-[#F5F5F5]">
+              <span className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
                 {zSkew.toFixed(2)}
               </span>
             </div>
@@ -490,9 +490,9 @@ export function PlanSimulator({
               step={0.05}
               value={zSkew}
               onChange={(event) => setZSkew(Number(event.target.value))}
-              className="mt-3 w-full accent-emerald-400"
+              className="mt-3 w-full accent-emerald-signal"
             />
-            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-[#71717A]">
+            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-faint">
               <span>0.50 (relaxed)</span>
               <span>1.40 (P90)</span>
               <span>3.00 (strict)</span>
@@ -502,17 +502,17 @@ export function PlanSimulator({
       </section>
 
       {/* Detailed Per-Leg + RSS + Safety Margin Breakdown */}
-      <section className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+      <section className="rounded-xl border border-line bg-surface p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
               Simulated Per-Leg Breakdown
             </h2>
-            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+            <p className="mt-0.5 text-xs text-muted">
               Chronological backward-propagated legs, RSS reliability buffer, and safety margin
             </p>
           </div>
-          <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
+          <span className="font-mono text-[11px] tabular-nums text-faint">
             {resolvedSimDate.isSyntheticRepresentativeDate
               ? `SYNTHETIC ${resolvedSimDate.effectiveServiceDate}`
               : resolvedSimDate.effectiveServiceDate}{" "}
