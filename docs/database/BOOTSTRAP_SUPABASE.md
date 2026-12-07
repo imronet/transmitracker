@@ -6,7 +6,7 @@ This guide explains how to initialize the TransMiTracker database on Supabase Po
 
 - A Supabase project on the Free tier.
 - Either the Supabase CLI (`supabase`) linked to your project, or access to the Supabase Dashboard SQL Editor.
-- Your single-owner login email already enabled in Supabase Auth (Email/Password or Magic Link).
+- Your single-owner login email already enabled in Supabase Auth (Google OAuth PKCE).
 
 ## 2. Apply SQL Migrations in Order
 
@@ -16,6 +16,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 2. `supabase/migrations/0002_rls_and_outbox_functions.sql`
 3. `supabase/migrations/0003_route_patterns.sql`
 4. `supabase/migrations/0004_trip_checkins.sql`
+5. `supabase/migrations/0005_whoami_rpc.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -32,6 +33,7 @@ supabase db push
 3. Paste and execute the full contents of `supabase/migrations/0002_rls_and_outbox_functions.sql`.
 4. Paste and execute the full contents of `supabase/migrations/0003_route_patterns.sql`.
 5. Paste and execute the full contents of `supabase/migrations/0004_trip_checkins.sql`.
+6. Paste and execute the full contents of `supabase/migrations/0005_whoami_rpc.sql`.
 
 ## 3. Authorize the Single Owner Account
 
@@ -78,4 +80,10 @@ SELECT indexname, indexdef
 FROM pg_indexes
 WHERE schemaname = 'public'
   AND tablename = 'notification_outbox';
+
+-- Confirm whoami RPC exists with restricted EXECUTE privileges
+SELECT routine_schema, routine_name, security_type
+FROM information_schema.routines
+WHERE routine_schema = 'public'
+  AND routine_name = 'is_current_user_authorized';
 ```
