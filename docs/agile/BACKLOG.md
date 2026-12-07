@@ -41,6 +41,7 @@
 - **US-020** `[Done]`: Interactive `/llegada` (aliases `/eta`, `/arrival`) Forward ETA Telegram bot command, multi-commute inline selector (`cm:eta:<id>:now` / `<HHMM>`), quick-nudge inline controls (`+15m`, `+30m`, `Ahora`), and `setMyCommands` / `/ayuda` integration.
 - **US-023** `[Done]`: Direct URL-driven Forward ETA shortcuts (`mode=forward&now=1`) from Overview and Commutes, quick simulator commute switcher preserving active direction, and unclipped desktop sidebar brand header layout.
 - **US-024** `[Done]`: Installable PWA Web App Manifest (`manifest.ts`), Mythic Signal 02 app icons (`192x192`, `512x512`, `512x512` maskable, `180x180` Apple touch icon, `icon.svg`), iOS standalone metadata and safe-area polish, and public asset bypass verification.
+- **US-025** `[Done]`: Bilingual Open Source documentation (`README.md` / `README.en.md`, `PRIVACY.md` / `PRIVACY.en.md`, `SECURITY.md`, `CONTRIBUTING.md`, MIT `LICENSE`), public `/privacy` web route with ES/EN i18n parity and Mythic Signal 02 theming, login/shell legal links, and anti-PII hygiene tests.
 
 ## Future / Icebox (Out of Current Scope)
 

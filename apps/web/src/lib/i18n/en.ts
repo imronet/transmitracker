@@ -521,5 +521,59 @@ export const en: Dictionary = {
   "tooltip.bufferedArrival":
     "Estimated arrival clock adding the RSS statistical reliability buffer (combined wait and ride uncertainty scaled by your reliability tier).",
   "tooltip.safeArrival":
-    "Estimated arrival clock adding both the RSS reliability buffer and your personal safety margin in minutes."
+    "Estimated arrival clock adding both the RSS reliability buffer and your personal safety margin in minutes.",
+
+  // Footer & Legal Links
+  "footer.privacy": "Privacy",
+  "footer.openSource": "MIT Open Source",
+
+  // Public Privacy Page (/privacy)
+  "privacy.eyebrow": "Privacy Policy / MIT Open Source",
+  "privacy.title": "Privacy & Data Handling",
+  "privacy.subtitle":
+    "TransMiTracker is an independent, deterministic civic tool for TransMilenio and SITP in Bogota. Built to tell you when to leave and when you will arrive with zero GPS tracking and zero data brokering.",
+  "privacy.backToLogin": "Back to Sign In",
+  "privacy.backToDashboard": "Back to Dashboard",
+  "privacy.guaranteesTitle": "Core Guarantees",
+  "privacy.guaranteeNoGpsTitle": "ZERO GPS Tracking",
+  "privacy.guaranteeNoGpsBody":
+    "We never request geolocation permissions and never track your device location in the background.",
+  "privacy.guaranteeNoAdsTitle": "ZERO Ads or Data Brokering",
+  "privacy.guaranteeNoAdsBody":
+    "No advertisements, no third-party analytics trackers, and no commercial data sharing.",
+  "privacy.guaranteeRlsTitle": "PostgreSQL RLS Isolation",
+  "privacy.guaranteeRlsBody":
+    "Every record is isolated by Row-Level Security for the authorized owner. The web tier never uses service-role keys.",
+  "privacy.dataTableTitle": "What Data Is Stored and Why",
+  "privacy.colData": "Data",
+  "privacy.colPurpose": "Purpose",
+  "privacy.colRequired": "Required",
+  "privacy.reqYes": "Yes",
+  "privacy.reqOptional": "Optional",
+  "privacy.reqFunctional": "Functional",
+  "privacy.rowAuthData": "Email & user ID (Google OAuth)",
+  "privacy.rowAuthPurpose":
+    "Verify your identity and restrict access strictly to the authorized instance owner.",
+  "privacy.rowCommutesData": "Commutes, legs & target arrival times",
+  "privacy.rowCommutesPurpose":
+    "Compute deterministic departure windows (Backward Scheduling) and arrival estimates (Forward ETA).",
+  "privacy.rowHolidaysData": "Holiday & Ciclovia overrides",
+  "privacy.rowHolidaysPurpose":
+    "Manually override specific Bogota operating calendar dates when needed.",
+  "privacy.rowTelegramData": "Telegram chat_id",
+  "privacy.rowTelegramPurpose":
+    "Deliver alerts and handle commands (/hoy, /rutas, /hora, /notif, /llegada) exclusively for the /pair-linked chat.",
+  "privacy.rowCalibrationData": "Boarding & alighting timestamps (1-tap)",
+  "privacy.rowCalibrationPurpose":
+    "Calibrate real travel times via robust EWMA/MAD statistics only when you explicitly tap a Telegram button.",
+  "privacy.rowCookiesData": "UI preference cookies (tm_locale, tm_theme)",
+  "privacy.rowCookiesPurpose":
+    "Remember your preferred language (ES/EN) and visual theme (Dark/Light).",
+  "privacy.retentionTitle": "Retention, Revocation & Deletion",
+  "privacy.retentionBody":
+    "Your data remains in Supabase only while your instance is active. You can revoke Google OAuth access anytime from your Google Account security settings, stop the Telegram bot, or delete your user and rows in Supabase Auth to permanently erase all data.",
+  "privacy.disclaimerTitle": "Non-Affiliation & Open Data Attribution",
+  "privacy.disclaimerBody":
+    "TransMiTracker is an independent open-source project released under the MIT License. It has no affiliation, sponsorship, or official endorsement from TransMilenio S.A., SITP, TuLlave, or Alcaldia Mayor de Bogota. Public transit routes and schedules are consumed from official Bogota open GTFS / GTFS-RT datasets.",
+  "privacy.repoLinkLabel": "View source code on GitHub (MIT License)"
 };

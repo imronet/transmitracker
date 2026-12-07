@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -86,21 +87,39 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <GoogleSignInButton nextPath={nextPath} />
         </div>
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 font-mono text-[11px] tabular-nums text-faint">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span>PKCE OAuth + RLS / {WEB_VERSION_LABEL}</span>
-            {RELEASE_STAGE_LABEL ? (
-              <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-ink">
-                {RELEASE_STAGE_LABEL}
-              </span>
-            ) : null}
+        <div className="mt-6 space-y-2 border-t border-line pt-4 font-mono text-[11px] tabular-nums text-faint">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span>PKCE OAuth + RLS / {WEB_VERSION_LABEL}</span>
+              {RELEASE_STAGE_LABEL ? (
+                <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-ink">
+                  {RELEASE_STAGE_LABEL}
+                </span>
+              ) : null}
+            </div>
+            <a
+              href="/api/health"
+              className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+            >
+              /api/health
+            </a>
           </div>
-          <a
-            href="/api/health"
-            className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
-          >
-            /api/health
-          </a>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <Link
+              href="/privacy"
+              className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+            >
+              {t("footer.privacy")}
+            </Link>
+            <a
+              href="https://github.com/imronet/transmitracker"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+            >
+              {t("footer.openSource")}
+            </a>
+          </div>
         </div>
       </div>
     </main>

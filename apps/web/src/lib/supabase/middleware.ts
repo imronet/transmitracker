@@ -4,6 +4,7 @@ import { getSupabasePublicEnv, hasSupabasePublicEnv } from "./env";
 
 const PUBLIC_EXACT_PATHS = new Set([
   "/login",
+  "/privacy",
   "/auth/callback",
   "/auth/signout",
   "/api/health",
