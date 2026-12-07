@@ -11,6 +11,7 @@
     "typecheck": "pnpm --filter \"./packages/*\" build && pnpm -r --if-present typecheck",
     "test": "pnpm --filter \"./packages/*\" build && pnpm -r --if-present test",
     "build": "pnpm -r --if-present build",
-    "check": "pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "gtfsrt:audit": "pnpm --filter @transmitracker/core build && pnpm --filter @transmitracker/worker build && node apps/worker/dist/gtfs-rt/cli.js"
   }
 }
