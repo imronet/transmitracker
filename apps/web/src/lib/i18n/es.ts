@@ -519,7 +519,61 @@ export const es = {
   "tooltip.bufferedArrival":
     "Hora estimada de llegada sumando el colchón estadístico RSS (incertidumbre combinada de espera y viaje según tu nivel de confiabilidad).",
   "tooltip.safeArrival":
-    "Hora estimada de llegada sumando el colchón RSS más tu margen personal de seguridad en minutos."
+    "Hora estimada de llegada sumando el colchón RSS más tu margen personal de seguridad en minutos.",
+
+  // Footer & Legal Links
+  "footer.privacy": "Privacidad",
+  "footer.openSource": "MIT Open Source",
+
+  // Public Privacy Page (/privacy)
+  "privacy.eyebrow": "Política de Privacidad / Código Abierto MIT",
+  "privacy.title": "Privacidad y manejo de datos",
+  "privacy.subtitle":
+    "TransMiTracker es una herramienta cívica y determinista para TransMilenio y SITP en Bogotá. Diseñada para saber cuándo salir y a qué hora llegar sin rastreo GPS ni venta de datos.",
+  "privacy.backToLogin": "Volver a inicio de sesión",
+  "privacy.backToDashboard": "Volver al panel",
+  "privacy.guaranteesTitle": "Garantías fundamentales",
+  "privacy.guaranteeNoGpsTitle": "CERO rastreo GPS",
+  "privacy.guaranteeNoGpsBody":
+    "Nunca solicitamos permisos de geolocalización ni rastreamos tu ubicación en segundo plano.",
+  "privacy.guaranteeNoAdsTitle": "CERO anuncios ni venta de datos",
+  "privacy.guaranteeNoAdsBody":
+    "Sin publicidad, sin analítica de terceros y sin intermediación comercial de datos.",
+  "privacy.guaranteeRlsTitle": "Aislamiento PostgreSQL RLS",
+  "privacy.guaranteeRlsBody":
+    "Cada registro está protegido por Row-Level Security para el propietario autorizado. La web nunca usa claves privilegiadas.",
+  "privacy.dataTableTitle": "Qué datos se almacenan y para qué",
+  "privacy.colData": "Dato",
+  "privacy.colPurpose": "Propósito",
+  "privacy.colRequired": "Requerido",
+  "privacy.reqYes": "Sí",
+  "privacy.reqOptional": "Opcional",
+  "privacy.reqFunctional": "Funcional",
+  "privacy.rowAuthData": "Correo e ID de usuario (Google OAuth)",
+  "privacy.rowAuthPurpose":
+    "Verificar tu identidad y restringir el acceso únicamente al propietario autorizado de la instancia.",
+  "privacy.rowCommutesData": "Trayectos, tramos y horarios objetivo",
+  "privacy.rowCommutesPurpose":
+    "Calcular ventanas de salida (Backward Scheduling) y hora estimada de llegada (Forward ETA).",
+  "privacy.rowHolidaysData": "Excepciones de festivos y Ciclovía",
+  "privacy.rowHolidaysPurpose":
+    "Sobrescribir manualmente fechas del calendario operativo de Bogotá cuando lo necesites.",
+  "privacy.rowTelegramData": "chat_id de Telegram",
+  "privacy.rowTelegramPurpose":
+    "Enviar alertas y responder comandos (/hoy, /rutas, /hora, /notif, /llegada) solo al chat vinculado con /pair.",
+  "privacy.rowCalibrationData": "Marcas de abordaje y llegada (1 toque)",
+  "privacy.rowCalibrationPurpose":
+    "Calibrar tus tiempos reales mediante estadística robusta EWMA/MAD solo cuando presionas un botón en Telegram.",
+  "privacy.rowCookiesData": "Cookies de interfaz (tm_locale, tm_theme)",
+  "privacy.rowCookiesPurpose":
+    "Recordar tu preferencia de idioma (ES/EN) y tema visual (Dark/Light).",
+  "privacy.retentionTitle": "Retención, revocación y eliminación",
+  "privacy.retentionBody":
+    "Tus datos permanecen en Supabase únicamente mientras mantengas activa tu instancia. Puedes revocar el acceso de Google OAuth desde la seguridad de tu cuenta de Google, detener el bot en Telegram o eliminar tu usuario y registros en Supabase Auth para borrar permanentemente toda tu información.",
+  "privacy.disclaimerTitle": "No afiliación y datos abiertos",
+  "privacy.disclaimerBody":
+    "TransMiTracker es un proyecto independiente de código abierto bajo licencia MIT. No tiene afiliación, patrocinio ni respaldo oficial de TransMilenio S.A., SITP, TuLlave ni de la Alcaldía Mayor de Bogotá. Las rutas y horarios públicos provienen de los conjuntos de datos abiertos oficiales GTFS / GTFS-RT de Bogotá.",
+  "privacy.repoLinkLabel": "Ver código fuente en GitHub (Licencia MIT)"
 } as const;
 
 export type TranslationKey = keyof typeof es;

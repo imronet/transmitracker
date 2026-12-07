@@ -172,7 +172,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
               {t("shell.signOut")}
             </button>
           </form>
-          <div className="mt-3 space-y-1 border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
+          <div className="mt-3 space-y-1.5 border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
             <div className="flex items-center justify-between gap-2">
               <span>{WEB_VERSION_LABEL}</span>
               {RELEASE_STAGE_LABEL ? (
@@ -180,6 +180,22 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                   {RELEASE_STAGE_LABEL}
                 </span>
               ) : null}
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <Link
+                href="/privacy"
+                className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+              >
+                {t("footer.privacy")}
+              </Link>
+              <a
+                href="https://github.com/imronet/transmitracker"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+              >
+                {t("footer.openSource")}
+              </a>
             </div>
             <p className="text-[9px] uppercase tracking-[0.14em] text-faint">
               Mythic Signal 02
@@ -229,6 +245,22 @@ export function AppShell({ userEmail, children }: AppShellProps) {
       <div className="md:pl-60">
         <main className="mx-auto max-w-5xl px-4 py-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] sm:px-6 md:py-8 md:pb-12">
           {children}
+          <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-4 font-mono text-[10px] text-faint md:hidden">
+            <Link
+              href="/privacy"
+              className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+            >
+              {t("footer.privacy")}
+            </Link>
+            <a
+              href="https://github.com/imronet/transmitracker"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"
+            >
+              {t("footer.openSource")}
+            </a>
+          </footer>
         </main>
       </div>
 
