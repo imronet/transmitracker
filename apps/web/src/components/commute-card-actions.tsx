@@ -60,6 +60,13 @@ export function CommuteCardActions({
         </button>
 
         <Link
+          href={`/commutes/${commuteId}/simulator`}
+          className="rounded-md border border-emerald-900/70 bg-emerald-950/30 px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-300 transition hover:border-emerald-700/80 hover:bg-emerald-950/60"
+        >
+          Simulate What-If
+        </Link>
+
+        <Link
           href={`/commutes/${commuteId}/edit`}
           className="rounded-md border border-[#262626] bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
         >

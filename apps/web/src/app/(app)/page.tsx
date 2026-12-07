@@ -1,8 +1,36 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { formatLocalClock, resolveServiceDay, toBogotaDateParts, type HolidayOverride } from "@transmitracker/core";
+import {
+  computeBackwardSchedule,
+  formatLocalClock,
+  resolveServiceDay,
+  toBogotaDateParts,
+  type ScheduleResult
+} from "@transmitracker/core";
+import {
+  DeparturePlanCard,
+  type DeparturePlanCardProps
+} from "@/components/departure-plan-card";
 import { TelegramPairingPanel } from "@/components/telegram-pairing-panel";
 import { requireAuthorizedOwner } from "@/lib/auth";
+import { formatActiveDaysSummary, secondsToClock } from "@/lib/commutes";
+import {
+  mapOverrideRecordsToCore,
+  type HolidayOverrideRecord
+} from "@/lib/holidays";
+import {
+  buildCalibrationLookupRecord,
+  buildProfileLookupRecord,
+  buildSchedulerLegsFromRecords,
+  isCommuteActiveOnDay,
+  parsePersistedScheduleResult,
+  type CommutePlanCommuteRecord,
+  type CommutePlanLegRecord,
+  type LegCalibrationStateRecord,
+  type PlanTrackedRouteRecord,
+  type PlanTrackedStopRecord,
+  type RouteLegProfileRecord
+} from "@/lib/plans";
 import {
   classifyWorkerHeartbeat,
   EXPECTED_WORKERS,
@@ -35,16 +63,14 @@ interface WorkerHeartbeatRecord {
   gtfs_version: string | null;
 }
 
-interface CommuteSummaryRecord {
+interface CommutePlanTodayRecord {
   id: string;
-  enabled: boolean;
-}
-
-interface CommutePlanRecord {
-  id: string;
+  commute_id: string;
   mode: string;
   computed_leave_at: string;
   service_date: string;
+  breakdown_json: unknown;
+  updated_at: string;
 }
 
 interface NotificationChannelRecord {
@@ -56,13 +82,6 @@ interface NotificationChannelRecord {
   pairing_expires_at: string | null;
   last_error: string | null;
   updated_at: string;
-}
-
-interface HolidayOverrideRecord {
-  holiday_date: string;
-  is_holiday: boolean;
-  reason: string;
-  ciclovia_override: boolean | null;
 }
 
 function workerBadgeClasses(status: WorkerHealthStatus): string {
@@ -125,6 +144,7 @@ export default async function OverviewPage() {
     patternsCountRes,
     heartbeatsRes,
     commutesRes,
+    legsRes,
     plansRes,
     channelsRes,
     overridesRes
@@ -143,14 +163,30 @@ export default async function OverviewPage() {
       .from("worker_heartbeats")
       .select("worker_name, last_seen_at, gtfs_rt_live, gtfs_version")
       .order("worker_name", { ascending: true }),
-    supabase.from("commutes").select("id, enabled"),
+    supabase
+      .from("commutes")
+      .select(
+        "id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled"
+      )
+      .order("enabled", { ascending: false })
+      .order("target_arrival_sec", { ascending: true })
+      .order("name", { ascending: true }),
+    supabase
+      .from("commute_legs")
+      .select(
+        "id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes, cv_h_prior, initial_bias_min, ciclovia_surcharge_min"
+      )
+      .order("commute_id", { ascending: true })
+      .order("seq", { ascending: true }),
     supabase
       .from("commute_plans_today")
-      .select("id, mode, computed_leave_at, service_date")
+      .select("id, commute_id, mode, computed_leave_at, service_date, breakdown_json, updated_at")
       .eq("service_date", bogotaNow.isoDate),
     supabase
       .from("notification_channels")
-      .select("id, type, destination_json, verified, active, pairing_expires_at, last_error, updated_at")
+      .select(
+        "id, type, destination_json, verified, active, pairing_expires_at, last_error, updated_at"
+      )
       .order("updated_at", { ascending: false }),
     supabase
       .from("holiday_overrides")
@@ -176,30 +212,235 @@ export default async function OverviewPage() {
     };
   });
 
-  const healthyWorkersCount = workerRows.filter((w) => w.classification.status === "healthy").length;
+  const healthyWorkersCount = workerRows.filter(
+    (w) => w.classification.status === "healthy"
+  ).length;
 
-  const commutes = (commutesRes.data ?? []) as CommuteSummaryRecord[];
-  const enabledCommutesCount = commutes.filter((c) => c.enabled).length;
+  const commutes = (commutesRes.data ?? []) as CommutePlanCommuteRecord[];
+  const enabledCommutes = commutes.filter((c) => c.enabled);
+  const allLegs = (legsRes.data ?? []) as CommutePlanLegRecord[];
 
-  const plansToday = (plansRes.data ?? []) as CommutePlanRecord[];
-  const calibratedPlansCount = plansToday.filter((p) => p.mode === "calibrated_schedule").length;
-  const theoreticalPlansCount = plansToday.filter((p) => p.mode === "theoretical_schedule").length;
-  const inactivePlansCount = plansToday.filter((p) => p.mode === "inactive_service").length;
+  const plansToday = (plansRes.data ?? []) as CommutePlanTodayRecord[];
+  const planByCommuteId = new Map(plansToday.map((plan) => [plan.commute_id, plan]));
+
+  const holidayOverrides = mapOverrideRecordsToCore(
+    (overridesRes.data ?? []) as HolidayOverrideRecord[]
+  );
+  const serviceDay = resolveServiceDay(bogotaNow.isoDate, holidayOverrides);
+
+  // Load referenced routes, stops, today's day_group profiles, and leg calibration states
+  // for enabled commutes so we can render full stop names and compute live preview fallbacks.
+  const enabledCommuteIds = new Set(enabledCommutes.map((c) => c.id));
+  const legsByCommuteId = new Map<string, CommutePlanLegRecord[]>();
+  const referencedRouteIds = new Set<string>();
+  const referencedStopIds = new Set<string>();
+  const transitLegIds: string[] = [];
+
+  for (const leg of allLegs) {
+    if (!enabledCommuteIds.has(leg.commute_id)) {
+      continue;
+    }
+    const list = legsByCommuteId.get(leg.commute_id) ?? [];
+    list.push(leg);
+    legsByCommuteId.set(leg.commute_id, list);
+
+    if (leg.route_id) {
+      referencedRouteIds.add(leg.route_id);
+    }
+    if (leg.origin_stop_id) {
+      referencedStopIds.add(leg.origin_stop_id);
+    }
+    if (leg.dest_stop_id) {
+      referencedStopIds.add(leg.dest_stop_id);
+    }
+    if (leg.leg_type === "transit") {
+      transitLegIds.push(leg.id);
+    }
+  }
+
+  const routeIdList = Array.from(referencedRouteIds);
+  const stopIdList = Array.from(referencedStopIds);
+
+  const [routesRes, stopsRes, profilesRes, calibrationsRes] = await Promise.all([
+    routeIdList.length > 0
+      ? supabase
+          .from("tracked_routes")
+          .select("route_id, short_name, system")
+          .in("route_id", routeIdList)
+      : Promise.resolve({ data: [] as PlanTrackedRouteRecord[] }),
+    stopIdList.length > 0
+      ? supabase
+          .from("tracked_stops")
+          .select("stop_id, code, name")
+          .in("stop_id", stopIdList)
+      : Promise.resolve({ data: [] as PlanTrackedStopRecord[] }),
+    routeIdList.length > 0
+      ? supabase
+          .from("route_leg_profiles")
+          .select(
+            "route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket, sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec, operates"
+          )
+          .eq("day_group", serviceDay.dayGroup)
+          .in("route_id", routeIdList)
+      : Promise.resolve({ data: [] as RouteLegProfileRecord[] }),
+    transitLegIds.length > 0
+      ? supabase
+          .from("leg_calibration_state")
+          .select(
+            "leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min, updated_at"
+          )
+          .eq("day_group", serviceDay.dayGroup)
+          .in("leg_id", transitLegIds)
+      : Promise.resolve({ data: [] as LegCalibrationStateRecord[] })
+  ]);
+
+  const routesById: Record<string, PlanTrackedRouteRecord> = {};
+  for (const route of (routesRes.data ?? []) as PlanTrackedRouteRecord[]) {
+    routesById[route.route_id] = route;
+  }
+
+  const stopsById: Record<string, PlanTrackedStopRecord> = {};
+  const stopNamesById: Record<string, string> = {};
+  for (const stop of (stopsRes.data ?? []) as PlanTrackedStopRecord[]) {
+    stopsById[stop.stop_id] = stop;
+    stopNamesById[stop.stop_id] = stop.name;
+  }
+
+  const profileLookup = buildProfileLookupRecord(
+    (profilesRes.data ?? []) as RouteLegProfileRecord[]
+  );
+  const calibrationLookup = buildCalibrationLookupRecord(
+    (calibrationsRes.data ?? []) as LegCalibrationStateRecord[]
+  );
+
+  // Assemble Today's Departure Plan cards for every enabled commute
+  const todayPlanCards: DeparturePlanCardProps[] = enabledCommutes.map((commute, idx) => {
+    const activeToday = isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek);
+    const targetArrivalClock = secondsToClock(commute.target_arrival_sec);
+    const activeDaysSummary = formatActiveDaysSummary(commute.active_days_mask);
+
+    if (!activeToday) {
+      return {
+        commuteId: commute.id,
+        commuteName: commute.name,
+        targetArrivalClock,
+        activeDaysSummary,
+        source: "not_scheduled",
+        persistedMode: null,
+        updatedAtLabel: null,
+        schedule: null,
+        stopNamesById,
+        defaultExpanded: false
+      };
+    }
+
+    const persistedPlan = planByCommuteId.get(commute.id);
+    if (persistedPlan) {
+      const parsedBreakdown = parsePersistedScheduleResult(persistedPlan.breakdown_json);
+      if (parsedBreakdown) {
+        return {
+          commuteId: commute.id,
+          commuteName: commute.name,
+          targetArrivalClock,
+          activeDaysSummary,
+          source: "worker_plan",
+          persistedMode: persistedPlan.mode,
+          updatedAtLabel: formatBogotaTimestamp(persistedPlan.updated_at),
+          schedule: parsedBreakdown,
+          stopNamesById,
+          defaultExpanded: idx === 0
+        };
+      }
+    }
+
+    // Fallback: compute live deterministic preview when worker has not written today's plan yet
+    const commuteLegs = legsByCommuteId.get(commute.id) ?? [];
+    const mapped = buildSchedulerLegsFromRecords(commuteLegs, routesById, stopsById);
+    if (!mapped.ok) {
+      return {
+        commuteId: commute.id,
+        commuteName: commute.name,
+        targetArrivalClock,
+        activeDaysSummary,
+        source: "incomplete",
+        persistedMode: null,
+        updatedAtLabel: null,
+        schedule: null,
+        stopNamesById,
+        errorMessage: mapped.reason,
+        defaultExpanded: false
+      };
+    }
+
+    let previewSchedule: ScheduleResult;
+    try {
+      previewSchedule = computeBackwardSchedule(
+        {
+          targetArrivalSec: commute.target_arrival_sec,
+          serviceDate: bogotaNow.isoDate,
+          holidayOverrides,
+          legs: mapped.legs,
+          safetyMarginMin: commute.safety_margin_min,
+          zSkew: Number(commute.z_skew)
+        },
+        profileLookup,
+        calibrationLookup
+      );
+    } catch {
+      return {
+        commuteId: commute.id,
+        commuteName: commute.name,
+        targetArrivalClock,
+        activeDaysSummary,
+        source: "incomplete",
+        persistedMode: null,
+        updatedAtLabel: null,
+        schedule: null,
+        stopNamesById,
+        errorMessage: "Unable to compute live schedule preview for this commute.",
+        defaultExpanded: false
+      };
+    }
+
+    return {
+      commuteId: commute.id,
+      commuteName: commute.name,
+      targetArrivalClock,
+      activeDaysSummary,
+      source: "live_preview",
+      persistedMode: null,
+      updatedAtLabel: null,
+      schedule: previewSchedule,
+      stopNamesById,
+      defaultExpanded: idx === 0
+    };
+  });
+
+  const calibratedPlansCount = todayPlanCards.filter(
+    (card) =>
+      card.source !== "not_scheduled" &&
+      (card.persistedMode === "calibrated_schedule" ||
+        card.persistedMode === "live_adjusted" ||
+        card.schedule?.mode === "calibrated_schedule")
+  ).length;
+  const theoreticalPlansCount = todayPlanCards.filter(
+    (card) =>
+      card.source !== "not_scheduled" &&
+      card.persistedMode !== "calibrated_schedule" &&
+      card.persistedMode !== "live_adjusted" &&
+      (card.persistedMode === "theoretical_schedule" ||
+        card.schedule?.mode === "theoretical_schedule")
+  ).length;
+  const inactivePlansCount = todayPlanCards.filter(
+    (card) =>
+      card.source !== "not_scheduled" &&
+      (card.persistedMode === "inactive_service" || card.schedule?.mode === "inactive_service")
+  ).length;
 
   const channels = (channelsRes.data ?? []) as NotificationChannelRecord[];
   const verifiedTelegramCount = channels.filter(
     (ch) => ch.type === "telegram" && ch.verified && ch.active
   ).length;
-
-  const holidayOverrides: HolidayOverride[] = (
-    (overridesRes.data ?? []) as HolidayOverrideRecord[]
-  ).map((o) => ({
-    holidayDate: o.holiday_date,
-    isHoliday: o.is_holiday,
-    reason: o.reason,
-    cicloviaOverride: o.ciclovia_override
-  }));
-  const serviceDay = resolveServiceDay(bogotaNow.isoDate, holidayOverrides);
 
   return (
     <div className="space-y-6">
@@ -207,7 +448,7 @@ export default async function OverviewPage() {
       <div className="flex flex-col gap-3 border-b border-[#262626] pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#71717A]">
-            System Status / Plane 1 + 2 + 3
+            System Status &amp; Departure Plans / Plane 1 + 2 + 3
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#F5F5F5]">
             Overview
@@ -221,8 +462,79 @@ export default async function OverviewPage() {
           <span className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1 text-[#A1A1AA]">
             {dayGroupLabel(serviceDay.dayGroup)}
           </span>
+          {serviceDay.defaultCicloviaActive ? (
+            <span className="rounded-md border border-amber-900/70 bg-amber-950/35 px-2.5 py-1 text-amber-300">
+              CICLOVIA 07:00-14:00
+            </span>
+          ) : null}
         </div>
       </div>
+
+      {/* Today's Departure Plans Section */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-[#F5F5F5]">
+              Today&apos;s Departure Plans
+            </h2>
+            <p className="mt-0.5 text-xs text-[#A1A1AA]">
+              Deterministic backward schedules for {bogotaNow.isoDate} (
+              {serviceDay.holidayName ? `${serviceDay.holidayName} / ` : ""}
+              {serviceDay.source} service day)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/commutes/new"
+              className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1.5 font-mono text-[11px] text-[#EDE9DD] transition hover:border-[#3F3F46] hover:bg-[#141414]"
+            >
+              + New Commute
+            </Link>
+            <Link
+              href="/holidays"
+              className="rounded-md border border-[#262626] bg-[#111111] px-2.5 py-1.5 font-mono text-[11px] text-[#A1A1AA] transition hover:border-[#3F3F46] hover:text-[#F5F5F5]"
+            >
+              Holiday Overrides
+            </Link>
+          </div>
+        </div>
+
+        {todayPlanCards.length === 0 ? (
+          <div className="rounded-xl border border-[#262626] bg-[#111111] p-5">
+            <p className="text-xs leading-relaxed text-[#A1A1AA]">
+              {commutes.length === 0 ? (
+                <>
+                  No commutes configured yet.{" "}
+                  <Link
+                    href="/commutes/new"
+                    className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]"
+                  >
+                    Create your first commute
+                  </Link>{" "}
+                  to generate deterministic departure plans and alerts.
+                </>
+              ) : (
+                <>
+                  All configured commutes are currently paused.{" "}
+                  <Link
+                    href="/commutes"
+                    className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]"
+                  >
+                    Enable a commute
+                  </Link>{" "}
+                  to see today&apos;s departure breakdown.
+                </>
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {todayPlanCards.map((card) => (
+              <DeparturePlanCard key={card.commuteId} {...card} />
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Primary Grid: GTFS Snapshot + Commutes Summary */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -312,7 +624,7 @@ export default async function OverviewPage() {
           <div>
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
-                Commutes &amp; Today&apos;s Plans
+                Commutes &amp; Plan Telemetry
               </h2>
               <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
                 {bogotaNow.isoDate}
@@ -325,7 +637,7 @@ export default async function OverviewPage() {
                   Active Commutes
                 </p>
                 <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F5]">
-                  {enabledCommutesCount}
+                  {enabledCommutes.length}
                   <span className="ml-1 text-sm font-normal text-[#71717A]">
                     / {commutes.length}
                   </span>
@@ -333,7 +645,7 @@ export default async function OverviewPage() {
               </div>
               <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3">
                 <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
-                  Plans Evaluated
+                  Worker Plans Saved
                 </p>
                 <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F5]">
                   {plansToday.length}
@@ -341,15 +653,7 @@ export default async function OverviewPage() {
               </div>
             </div>
 
-            {commutes.length === 0 ? (
-              <p className="mt-4 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3 text-xs leading-relaxed text-[#A1A1AA]">
-                No commutes configured yet.{" "}
-                <Link href="/commutes/new" className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]">
-                  Create your first commute
-                </Link>{" "}
-                to start deterministic departure alerts.
-              </p>
-            ) : (
+            {commutes.length > 0 ? (
               <div className="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">
                 <span className="rounded-md border border-emerald-900/70 bg-emerald-950/30 px-2.5 py-1 text-emerald-300">
                   Calibrated: {calibratedPlansCount}
@@ -361,7 +665,7 @@ export default async function OverviewPage() {
                   Inactive: {inactivePlansCount}
                 </span>
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-[#262626] pt-3 font-mono text-[11px] text-[#71717A]">
