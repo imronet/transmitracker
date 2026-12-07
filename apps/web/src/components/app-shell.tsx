@@ -3,21 +3,39 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
+import type { TranslationKey } from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
 
 interface NavItem {
   href: string;
-  label: string;
-  shortLabel: string;
+  labelKey: TranslationKey;
+  shortLabelKey: TranslationKey;
   icon: "overview" | "commutes" | "holidays" | "calibration";
 }
 
 const NAV_ITEMS: readonly NavItem[] = [
-  { href: "/", label: "Overview", shortLabel: "Overview", icon: "overview" },
-  { href: "/commutes", label: "Commutes", shortLabel: "Commutes", icon: "commutes" },
-  { href: "/holidays", label: "Holidays", shortLabel: "Holidays", icon: "holidays" },
-  { href: "/calibration", label: "Calibration", shortLabel: "Calibrate", icon: "calibration" }
+  { href: "/", labelKey: "nav.overview", shortLabelKey: "nav.overviewShort", icon: "overview" },
+  {
+    href: "/commutes",
+    labelKey: "nav.commutes",
+    shortLabelKey: "nav.commutesShort",
+    icon: "commutes"
+  },
+  {
+    href: "/holidays",
+    labelKey: "nav.holidays",
+    shortLabelKey: "nav.holidaysShort",
+    icon: "holidays"
+  },
+  {
+    href: "/calibration",
+    labelKey: "nav.calibration",
+    shortLabelKey: "nav.calibrationShort",
+    icon: "calibration"
+  }
 ];
 
 function NavIcon({ kind }: { kind: NavItem["icon"] }) {
@@ -84,6 +102,7 @@ interface AppShellProps {
 
 export function AppShell({ userEmail, children }: AppShellProps) {
   const pathname = usePathname();
+  const { t } = useLocale();
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
@@ -99,14 +118,17 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                 {APP_NAME}
               </p>
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
-                Bogota / UTC-5
+                {t("shell.timezone")}
               </p>
             </div>
           </div>
-          <ThemeToggle compact />
+          <div className="flex shrink-0 items-center gap-1.5">
+            <LocaleToggle compact />
+            <ThemeToggle compact />
+          </div>
         </div>
 
-        <nav aria-label="Primary" className="flex-1 space-y-1 px-3 py-4">
+        <nav aria-label={t("nav.primaryLabel")} className="flex-1 space-y-1 px-3 py-4">
           {NAV_ITEMS.map((item) => {
             const active = isRouteActive(pathname, item.href);
             return (
@@ -122,7 +144,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
               >
                 <span className="flex items-center gap-2.5">
                   <NavIcon kind={item.icon} />
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                 </span>
                 {active ? (
                   <span
@@ -137,7 +159,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
 
         <div className="border-t border-line p-4">
           <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-            Authorized Owner
+            {t("shell.authorizedOwner")}
           </p>
           <p className="mt-1 truncate font-mono text-xs text-muted" title={userEmail}>
             {userEmail}
@@ -147,7 +169,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
               type="submit"
               className="w-full rounded-md border border-line bg-surface px-3 py-1.5 font-mono text-xs text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
             >
-              Sign out
+              {t("shell.signOut")}
             </button>
           </form>
           <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
@@ -174,14 +196,15 @@ export function AppShell({ userEmail, children }: AppShellProps) {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <LocaleToggle compact />
             <ThemeToggle compact />
             <form action="/auth/signout" method="post">
               <button
                 type="submit"
                 className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
               >
-                Sign out
+                {t("shell.signOut")}
               </button>
             </form>
           </div>
@@ -197,7 +220,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
 
       {/* Mobile Bottom Navigation */}
       <nav
-        aria-label="Mobile Navigation"
+        aria-label={t("nav.mobileLabel")}
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-nav backdrop-blur md:hidden pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-4">
@@ -219,7 +242,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
                 >
                   <NavIcon kind={item.icon} />
                 </span>
-                <span className={active ? "font-medium" : ""}>{item.shortLabel}</span>
+                <span className={active ? "font-medium" : ""}>{t(item.shortLabelKey)}</span>
               </Link>
             );
           })}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useLocale } from "@/lib/i18n/locale-context";
 import {
   DEFAULT_THEME,
   parseTheme,
@@ -21,6 +22,7 @@ function readDomTheme(): ThemeMode {
 }
 
 export function ThemeToggle({ compact = false }: ThemeToggleProps) {
+  const { t } = useLocale();
   const [theme, setTheme] = useState<ThemeMode>(DEFAULT_THEME);
   const [mounted, setMounted] = useState(false);
 
@@ -48,7 +50,7 @@ export function ThemeToggle({ compact = false }: ThemeToggleProps) {
   }
 
   const isDark = mounted ? theme === "dark" : true;
-  const ariaLabel = isDark ? "Switch to light theme" : "Switch to dark theme";
+  const ariaLabel = isDark ? t("shell.themeSwitchToLight") : t("shell.themeSwitchToDark");
 
   return (
     <button
@@ -97,7 +99,7 @@ export function ThemeToggle({ compact = false }: ThemeToggleProps) {
           <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
         </svg>
       )}
-      {!compact ? <span>{isDark ? "Light" : "Dark"}</span> : null}
+      {!compact ? <span>{isDark ? t("shell.themeLight") : t("shell.themeDark")}</span> : null}
     </button>
   );
 }

@@ -16,6 +16,8 @@ import type {
   TransitSystem
 } from "@/lib/commutes";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createTranslator } from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 
 export const metadata: Metadata = {
   title: "Edit Commute"
@@ -103,6 +105,8 @@ export default async function EditCommutePage({
   params: Promise<{ id: string }>;
 }) {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   const { id } = await params;
   const parsedId = UuidParamSchema.safeParse(id);
@@ -289,14 +293,13 @@ export default async function EditCommutePage({
           href="/commutes"
           className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint transition hover:text-ink"
         >
-          &lt;- Back to Commutes
+          {t("common.backToCommutes")}
         </Link>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink-strong">
-          Edit Commute
+          {t("commuteEdit.title")}
         </h1>
         <p className="mt-1 text-xs text-muted">
-          Update settings or reorder legs atomically while preserving surviving leg EWMA calibration
-          history.
+          {t("commuteEdit.subtitle")}
         </p>
       </div>
 

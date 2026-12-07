@@ -5,8 +5,11 @@ import {
   CalibrationObservationsTable,
   type CalibrationObservationRowView
 } from "@/components/calibration-observations-table";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { requireAuthorizedOwner } from "@/lib/auth";
 import { TRANSIT_SYSTEM_LABELS } from "@/lib/commutes";
+import { createTranslator, type Translator } from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 import {
   formatMinutesDecimal,
   formatSignedMinutes,
@@ -27,14 +30,14 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-function formatDayGroupShort(dayGroup: DayGroup): string {
+function formatDayGroupShort(dayGroup: DayGroup, t: Translator): string {
   switch (dayGroup) {
     case "weekday":
-      return "Weekday";
+      return t("dayGroup.short.weekday");
     case "saturday":
-      return "Saturday";
+      return t("dayGroup.short.saturday");
     case "sunday_holiday":
-      return "Sun/Holiday";
+      return t("dayGroup.short.sunday_holiday");
   }
 }
 
@@ -44,6 +47,8 @@ function formatHourBucket(hour: number): string {
 
 export default async function CalibrationPage() {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   const supabase = await createSupabaseServerClient();
 
@@ -161,16 +166,16 @@ export default async function CalibrationPage() {
     if (!leg) {
       return {
         routeShortName: "?",
-        systemLabel: "TRANSIT",
-        corridorLabel: "Unknown leg",
-        compactLabel: "Unknown leg"
+        systemLabel: t("common.transitBadge"),
+        corridorLabel: t("cal.unknownLeg"),
+        compactLabel: t("cal.unknownLeg")
       };
     }
     const route = leg.route_id ? routesById.get(leg.route_id) : undefined;
     const origin = leg.origin_stop_id ? stopsById.get(leg.origin_stop_id) : undefined;
     const dest = leg.dest_stop_id ? stopsById.get(leg.dest_stop_id) : undefined;
     const routeShortName = route?.short_name ?? leg.route_id ?? "?";
-    const systemLabel = route ? TRANSIT_SYSTEM_LABELS[route.system] : "TRANSIT";
+    const systemLabel = route ? TRANSIT_SYSTEM_LABELS[route.system] : t("common.transitBadge");
     const originName = origin?.name ?? leg.origin_stop_id ?? "?";
     const destName = dest?.name ?? leg.dest_stop_id ?? "?";
     const corridorLabel = `${originName} -> ${destName}`;
@@ -192,9 +197,9 @@ export default async function CalibrationPage() {
     return {
       id: obs.id,
       recordedAtLabel: formatBogotaTimestamp(obs.recorded_at),
-      commuteName: commute?.name ?? "Deleted / Unknown Commute",
+      commuteName: commute?.name ?? t("cal.deletedCommute"),
       legLabel: display.compactLabel,
-      dayGroupLabel: formatDayGroupShort(obs.day_group),
+      dayGroupLabel: formatDayGroupShort(obs.day_group, t),
       hourBucketLabel: formatHourBucket(obs.hour_bucket),
       rawMinutes,
       schedMinutes,
@@ -213,15 +218,15 @@ export default async function CalibrationPage() {
       <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
-            EWMA + MAD Telemetry / Empirical Leg Calibration
+            {t("cal.eyebrow")}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-strong">
-            Calibration History
+            {t("cal.title")}
           </h1>
         </div>
 
         <span className="self-start rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs tabular-nums text-muted sm:self-auto">
-          Robust sigma threshold: {CALIBRATION_SIGMA_MIN_SAMPLES} valid obs
+          {t("cal.sigmaThreshold", { count: CALIBRATION_SIGMA_MIN_SAMPLES })}
         </span>
       </div>
 
@@ -229,18 +234,20 @@ export default async function CalibrationPage() {
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
           <p className="text-[10px] uppercase tracking-wider text-faint">
-            Tracked Transit Legs
+            {t("cal.trackedLegs")}
           </p>
           <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
             {summary.totalTransitLegs}
           </p>
           <p className="mt-1 text-[11px] text-faint">
-            Across {commutesWithTransitLegs.length} commutes
+            {t("cal.acrossCommutes", { count: commutesWithTransitLegs.length })}
           </p>
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-faint">Calibrated Legs</p>
+          <p className="text-[10px] uppercase tracking-wider text-faint">
+            {t("cal.calibratedLegs")}
+          </p>
           <p className="mt-1.5 text-2xl font-semibold text-emerald-ink">
             {summary.calibratedLegsCount}
             <span className="ml-1.5 text-sm font-normal text-faint">
@@ -248,35 +255,44 @@ export default async function CalibrationPage() {
             </span>
           </p>
           <p className="mt-1 text-[11px] text-faint">
-            n_valid &gt;= {summary.minSamplesThreshold} ({summary.warmingLegsCount} warming up)
+            {t("cal.warmingUp", {
+              min: summary.minSamplesThreshold,
+              warming: summary.warmingLegsCount
+            })}
           </p>
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
           <p className="text-[10px] uppercase tracking-wider text-faint">
-            Observations Recorded
+            {t("cal.observationsRecorded")}
           </p>
           <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
             {summary.totalObservationsCount}
           </p>
           <p className="mt-1 text-[11px] text-faint">
-            Showing latest {recentObservations.length} below
+            {t("cal.showingLatest", { count: recentObservations.length })}
           </p>
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-faint">
-            Recent Classifications
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="text-[10px] uppercase tracking-wider text-faint">
+              {t("cal.recentClassifications")}
+            </p>
+            <InfoTooltip
+              label={t("cal.recentClassifications")}
+              content={t("tooltip.observationStatuses")}
+            />
+          </div>
           <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
             <span className="rounded border border-emerald-border bg-emerald-bg px-2 py-0.5 text-emerald-ink">
-              Accepted: {summary.statusCounts.accepted}
+              {t("cal.accepted")}: {summary.statusCounts.accepted}
             </span>
             <span className="rounded border border-amber-border bg-amber-bg px-2 py-0.5 text-amber-ink">
-              Clamped: {summary.statusCounts.clamped}
+              {t("cal.clamped")}: {summary.statusCounts.clamped}
             </span>
             <span className="rounded border border-crimson-border bg-crimson-bg px-2 py-0.5 text-crimson-ink">
-              Rejected: {summary.statusCounts.rejected_outlier}
+              {t("cal.rejected")}: {summary.statusCounts.rejected_outlier}
             </span>
           </div>
         </div>
@@ -286,23 +302,21 @@ export default async function CalibrationPage() {
       <section className="space-y-4">
         <div>
           <h2 className="text-base font-semibold tracking-tight text-ink-strong">
-            Per-Leg Calibration State
+            {t("cal.perLegTitle")}
           </h2>
-          <p className="mt-0.5 text-xs text-muted">
-            EWMA travel-time bias, MAD robust sigma, and rolling P85 per transit leg and time bucket
-          </p>
+          <p className="mt-0.5 text-xs text-muted">{t("cal.perLegSubtitle")}</p>
         </div>
 
         {commutesWithTransitLegs.length === 0 ? (
           <div className="rounded-xl border border-line bg-surface p-5 text-xs leading-relaxed text-muted">
-            No transit legs configured yet.{" "}
+            {t("cal.emptyBefore")}{" "}
             <Link
               href="/commutes/new"
               className="text-ink underline underline-offset-4 hover:text-ink-strong"
             >
-              Add a commute with TransMilenio or SITP transit legs
+              {t("cal.emptyLink")}
             </Link>{" "}
-            to start tracking personal travel-time calibration.
+            {t("cal.emptyAfter")}
           </div>
         ) : (
           <div className="space-y-4">
@@ -326,14 +340,14 @@ export default async function CalibrationPage() {
                             : "border-line-strong bg-elevated text-muted"
                         }`}
                       >
-                        {commute.enabled ? "ENABLED" : "PAUSED"}
+                        {commute.enabled ? t("common.enabled") : t("common.paused")}
                       </span>
                     </div>
                     <Link
                       href={`/commutes/${commute.id}/simulator`}
                       className="font-mono text-[11px] text-emerald-ink transition hover:text-emerald-ink"
                     >
-                      Simulate What-If -&gt;
+                      {t("common.simulateWhatIf")} -&gt;
                     </Link>
                   </div>
 
@@ -352,7 +366,7 @@ export default async function CalibrationPage() {
                           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="flex min-w-0 flex-wrap items-center gap-2">
                               <span className="font-mono text-[10px] tabular-nums text-faint">
-                                Leg #{leg.seq}
+                                {t("cal.legNumber", { seq: leg.seq })}
                               </span>
                               <span className="rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 font-mono text-[10px] text-emerald-ink">
                                 {display.systemLabel}
@@ -373,18 +387,17 @@ export default async function CalibrationPage() {
                               }`}
                             >
                               {isCalibrated
-                                ? `Calibrated (${bestN} obs)`
-                                : `Theoretical (${bestN}/${CALIBRATION_SIGMA_MIN_SAMPLES} obs)`}
+                                ? t("cal.calibratedObs", { count: bestN })
+                                : t("cal.theoreticalObs", {
+                                    count: bestN,
+                                    min: CALIBRATION_SIGMA_MIN_SAMPLES
+                                  })}
                             </span>
                           </div>
 
                           {states.length === 0 ? (
                             <p className="mt-3 border-t border-line-subtle pt-2.5 text-xs text-faint">
-                              No empirical observations recorded for this leg yet. Using GTFS
-                              scheduled runtime plus system prior uncertainty until Telegram
-                              check-ins (<span className="font-mono text-muted">Boarded</span>{" "}
-                              / <span className="font-mono text-muted">Alighted</span>) are
-                              logged.
+                              {t("cal.noObservationsLeg")}
                             </p>
                           ) : (
                             <div className="mt-3 space-y-2 border-t border-line-subtle pt-3">
@@ -404,9 +417,11 @@ export default async function CalibrationPage() {
                                     className="grid grid-cols-2 gap-3 rounded-md border border-line-subtle bg-surface px-3 py-2.5 font-mono text-xs tabular-nums sm:grid-cols-6"
                                   >
                                     <div>
-                                      <p className="text-[10px] uppercase text-faint">Bucket</p>
+                                      <p className="text-[10px] uppercase text-faint">
+                                        {t("cal.bucket")}
+                                      </p>
                                       <p className="mt-0.5 text-ink-strong">
-                                        {formatDayGroupShort(state.day_group)}{" "}
+                                        {formatDayGroupShort(state.day_group, t)}{" "}
                                         {formatHourBucket(state.hour_bucket)}
                                       </p>
                                     </div>
@@ -425,9 +440,15 @@ export default async function CalibrationPage() {
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        EWMA Bias
-                                      </p>
+                                      <div className="flex items-center gap-1">
+                                        <p className="text-[10px] uppercase text-faint">
+                                          {t("cal.ewmaBias")}
+                                        </p>
+                                        <InfoTooltip
+                                          label={t("cal.ewmaBias")}
+                                          content={t("tooltip.ewmaBias")}
+                                        />
+                                      </div>
                                       <p
                                         className={`mt-0.5 font-medium ${
                                           ewmaBias > 0.05
@@ -441,17 +462,29 @@ export default async function CalibrationPage() {
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        Robust Sigma
-                                      </p>
+                                      <div className="flex items-center gap-1">
+                                        <p className="text-[10px] uppercase text-faint">
+                                          {t("cal.robustSigma")}
+                                        </p>
+                                        <InfoTooltip
+                                          label={t("cal.robustSigma")}
+                                          content={t("tooltip.madRobustSigma")}
+                                        />
+                                      </div>
                                       <p className="mt-0.5 text-ink">
                                         {formatMinutesDecimal(robustSigma)}
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        Rolling P85
-                                      </p>
+                                      <div className="flex items-center gap-1">
+                                        <p className="text-[10px] uppercase text-faint">
+                                          {t("cal.rollingP85")}
+                                        </p>
+                                        <InfoTooltip
+                                          label={t("cal.rollingP85")}
+                                          content={t("tooltip.rollingP85")}
+                                        />
+                                      </div>
                                       <p className="mt-0.5 text-ink">
                                         {rollingP85 !== null
                                           ? formatMinutesDecimal(rollingP85)
@@ -460,7 +493,7 @@ export default async function CalibrationPage() {
                                     </div>
                                     <div>
                                       <p className="text-[10px] uppercase text-faint">
-                                        Updated (COT)
+                                        {t("cal.updatedCot")}
                                       </p>
                                       <p className="mt-0.5 text-[11px] text-muted">
                                         {formatBogotaTimestamp(state.updated_at)}
@@ -487,15 +520,15 @@ export default async function CalibrationPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Recent Leg Observations (Latest 50)
+              {t("cal.recentLogTitle")}
             </h2>
-            <p className="mt-0.5 text-xs text-muted">
-              Audit trail of observed vs scheduled transit durations classified by the EWMA/MAD
-              sanity gate and winsorizer
-            </p>
+            <p className="mt-0.5 text-xs text-muted">{t("cal.recentLogSubtitle")}</p>
           </div>
           <span className="font-mono text-xs tabular-nums text-faint">
-            {recentObservations.length} loaded / {summary.totalObservationsCount} total
+            {t("cal.loadedTotal", {
+              loaded: recentObservations.length,
+              total: summary.totalObservationsCount
+            })}
           </span>
         </div>
 

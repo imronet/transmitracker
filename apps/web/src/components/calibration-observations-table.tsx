@@ -2,6 +2,9 @@
 
 import { useMemo, useState } from "react";
 import type { ObservationStatus } from "@transmitracker/core";
+import { InfoTooltip } from "@/components/info-tooltip";
+import type { TranslationKey } from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 import { formatMinutesDecimal, formatSignedMinutes } from "@/lib/plans";
 
 export interface CalibrationObservationRowView {
@@ -23,27 +26,28 @@ interface CalibrationObservationsTableProps {
 
 type StatusFilter = "all" | ObservationStatus;
 
-function statusPill(status: ObservationStatus): { label: string; classes: string } {
+function statusPill(status: ObservationStatus): { labelKey: TranslationKey; classes: string } {
   switch (status) {
     case "accepted":
       return {
-        label: "ACCEPTED",
+        labelKey: "cal.pillAccepted",
         classes: "border-emerald-border bg-emerald-bg text-emerald-ink"
       };
     case "clamped":
       return {
-        label: "CLAMPED",
+        labelKey: "cal.pillClamped",
         classes: "border-amber-border bg-amber-bg text-amber-ink"
       };
     case "rejected_outlier":
       return {
-        label: "REJECTED",
+        labelKey: "cal.pillRejected",
         classes: "border-crimson-border bg-crimson-bg text-crimson-ink"
       };
   }
 }
 
 export function CalibrationObservationsTable({ rows }: CalibrationObservationsTableProps) {
+  const { t } = useLocale();
   const [filter, setFilter] = useState<StatusFilter>("all");
 
   const counts = useMemo(() => {
@@ -75,10 +79,10 @@ export function CalibrationObservationsTable({ rows }: CalibrationObservationsTa
   }, [rows, filter]);
 
   const filterTabs: readonly { key: StatusFilter; label: string; count: number }[] = [
-    { key: "all", label: "All", count: counts.all },
-    { key: "accepted", label: "Accepted", count: counts.accepted },
-    { key: "clamped", label: "Clamped", count: counts.clamped },
-    { key: "rejected_outlier", label: "Rejected", count: counts.rejected_outlier }
+    { key: "all", label: t("common.all"), count: counts.all },
+    { key: "accepted", label: t("cal.accepted"), count: counts.accepted },
+    { key: "clamped", label: t("cal.clamped"), count: counts.clamped },
+    { key: "rejected_outlier", label: t("cal.rejected"), count: counts.rejected_outlier }
   ];
 
   return (
@@ -102,32 +106,32 @@ export function CalibrationObservationsTable({ rows }: CalibrationObservationsTa
             </button>
           );
         })}
+        <InfoTooltip
+          label={t("cal.colStatus")}
+          content={t("tooltip.observationStatuses")}
+        />
       </div>
 
       {rows.length === 0 ? (
         <div className="rounded-lg border border-line bg-subtle p-4 text-xs leading-relaxed text-muted">
-          No travel-time observations recorded yet. When you tap{" "}
-          <span className="font-mono text-ink">Boarded</span> and{" "}
-          <span className="font-mono text-ink">Alighted</span> on Telegram departure alerts,
-          the Plane 3 worker runs the 4-step EWMA/MAD calibrator and logs each observation here
-          automatically.
+          {t("cal.tableEmpty")}
         </div>
       ) : visibleRows.length === 0 ? (
         <div className="rounded-lg border border-line bg-subtle p-4 text-xs text-muted">
-          No recent observations match the selected filter.
+          {t("cal.tableNoMatch")}
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line font-mono text-[10px] uppercase tracking-wider text-faint">
-                <th className="py-2.5 pr-4">Recorded (COT)</th>
-                <th className="py-2.5 pr-4">Commute &amp; Leg</th>
-                <th className="py-2.5 pr-4">Bucket</th>
-                <th className="py-2.5 pr-4 text-right">Observed</th>
-                <th className="py-2.5 pr-4 text-right">Scheduled</th>
-                <th className="py-2.5 pr-4 text-right">Residual</th>
-                <th className="py-2.5 text-right">Status</th>
+                <th className="py-2.5 pr-4">{t("cal.colRecorded")}</th>
+                <th className="py-2.5 pr-4">{t("cal.colCommuteLeg")}</th>
+                <th className="py-2.5 pr-4">{t("cal.colBucket")}</th>
+                <th className="py-2.5 pr-4 text-right">{t("cal.colObserved")}</th>
+                <th className="py-2.5 pr-4 text-right">{t("cal.colScheduled")}</th>
+                <th className="py-2.5 pr-4 text-right">{t("cal.colResidual")}</th>
+                <th className="py-2.5 text-right">{t("cal.colStatus")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line-subtle">
@@ -169,7 +173,7 @@ export function CalibrationObservationsTable({ rows }: CalibrationObservationsTa
                       <span
                         className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] tracking-wider ${pill.classes}`}
                       >
-                        {pill.label}
+                        {t(pill.labelKey)}
                       </span>
                     </td>
                   </tr>

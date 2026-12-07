@@ -4,17 +4,26 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type FormEvent } from "react";
 import { saveCommuteAction } from "@/app/actions/commutes";
+import { InfoTooltip } from "@/components/info-tooltip";
 import {
   clockToSeconds,
   DAY_MASK_PRESETS,
   DAY_OF_WEEK_SPECS,
-  formatActiveDaysSummary,
+  presetToZSkew,
+  RELIABILITY_PRESETS,
   secondsToClock,
+  zSkewToPreset,
   type CatalogRouteItem,
   type CommutePayloadInput,
   type LegType,
+  type ReliabilityPreset,
   type RoutePatternItem
 } from "@/lib/commutes";
+import {
+  formatActiveDaysSummaryLocalized,
+  type TranslationKey
+} from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 import { TransitLegEditor, type TransitLegDraftState } from "./transit-leg-editor";
 
 export interface InitialCommuteLegData {
@@ -122,6 +131,7 @@ function parseOptionalNumberInput(raw: string): number | null {
 
 export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProps) {
   const router = useRouter();
+  const { locale, t } = useLocale();
   const [isPending, startTransition] = useTransition();
 
   const [name, setName] = useState(initialData?.name ?? "");
@@ -132,7 +142,9 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
   const [safetyMarginMin, setSafetyMarginMin] = useState(
     String(initialData?.safetyMarginMin ?? 5)
   );
-  const [zSkew, setZSkew] = useState(String(initialData?.zSkew ?? 1.4));
+  const [reliabilityPreset, setReliabilityPreset] = useState<ReliabilityPreset>(() =>
+    initialData ? zSkewToPreset(initialData.zSkew) : "recommended"
+  );
   const [enabled, setEnabled] = useState(initialData?.enabled ?? true);
 
   const [legs, setLegs] = useState<BuilderLegItem[]>(() => toInitialLegs(initialData));
@@ -207,13 +219,13 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
     try {
       targetArrivalSec = clockToSeconds(targetClock);
     } catch {
-      setFieldErrors({ targetArrivalSec: "Enter a valid arrival time (HH:MM)." });
-      setFormError("Enter a valid target arrival time.");
+      setFieldErrors({ targetArrivalSec: t("builder.invalidArrivalField") });
+      setFormError(t("builder.invalidArrivalForm"));
       return;
     }
 
     const parsedSafety = Number(safetyMarginMin);
-    const parsedZSkew = Number(zSkew);
+    const parsedZSkew = presetToZSkew(reliabilityPreset);
 
     const payload: CommutePayloadInput = {
       id: mode === "edit" ? initialData?.id ?? null : null,
@@ -267,10 +279,10 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Commute Settings
+              {t("builder.settingsTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Target arrival clock, active weekdays, and backward-scheduler reliability controls
+              {t("builder.settingsSubtitle")}
             </p>
           </div>
 
@@ -283,7 +295,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               className="h-3.5 w-3.5 rounded border-line-strong bg-canvas accent-emerald-signal"
             />
             <span className="font-mono text-xs text-ink">
-              {enabled ? "Enabled" : "Paused"}
+              {enabled ? t("common.enabledTitle") : t("common.pausedTitle")}
             </span>
           </label>
         </div>
@@ -294,7 +306,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               htmlFor="commute-name"
               className="block font-mono text-[11px] uppercase tracking-wider text-muted"
             >
-              Commute Name
+              {t("builder.commuteName")}
             </label>
             <input
               id="commute-name"
@@ -304,7 +316,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               disabled={isPending}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Morning Office via NQS"
+              placeholder={t("builder.commuteNamePlaceholder")}
               className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3.5 py-2.5 text-sm text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none"
             />
             {fieldErrors.name ? (
@@ -317,7 +329,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               htmlFor="target-arrival"
               className="block font-mono text-[11px] uppercase tracking-wider text-muted"
             >
-              Target Arrival (Bogota COT)
+              {t("builder.targetArrival")}
             </label>
             <input
               id="target-arrival"
@@ -333,65 +345,100 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
             ) : null}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
+          <div>
+            <div className="flex items-center gap-1.5">
               <label
                 htmlFor="safety-margin"
                 className="block font-mono text-[11px] uppercase tracking-wider text-muted"
               >
-                Safety Margin (min)
+                {t("builder.safetyMargin")}
               </label>
-              <input
-                id="safety-margin"
-                type="number"
-                min={0}
-                max={60}
-                step={1}
-                required
-                disabled={isPending}
-                value={safetyMarginMin}
-                onChange={(e) => setSafetyMarginMin(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+              <InfoTooltip
+                label={t("builder.safetyMargin")}
+                content={t("tooltip.safetyMargin")}
               />
-              {fieldErrors.safetyMarginMin ? (
-                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.safetyMarginMin}</p>
-              ) : null}
             </div>
+            <input
+              id="safety-margin"
+              type="number"
+              min={0}
+              max={60}
+              step={1}
+              required
+              disabled={isPending}
+              value={safetyMarginMin}
+              onChange={(e) => setSafetyMarginMin(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+            />
+            {fieldErrors.safetyMarginMin ? (
+              <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.safetyMarginMin}</p>
+            ) : null}
+          </div>
 
-            <div>
-              <label
-                htmlFor="z-skew"
-                className="block font-mono text-[11px] uppercase tracking-wider text-muted"
-              >
-                z_skew (0.5..3.0)
-              </label>
-              <input
-                id="z-skew"
-                type="number"
-                min={0.5}
-                max={3.0}
-                step={0.05}
-                required
-                disabled={isPending}
-                value={zSkew}
-                onChange={(e) => setZSkew(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+          {/* 3-Tier Reliability Segmented Control */}
+          <div className="sm:col-span-2">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                {t("builder.reliability")}
+              </span>
+              <InfoTooltip
+                label={t("builder.reliability")}
+                content={t("tooltip.reliability")}
               />
-              {fieldErrors.zSkew ? (
-                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.zSkew}</p>
-              ) : null}
             </div>
+            <div
+              role="radiogroup"
+              aria-label={t("builder.reliability")}
+              className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-3"
+            >
+              {RELIABILITY_PRESETS.map((preset) => {
+                const selected = reliabilityPreset === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={isPending}
+                    onClick={() => setReliabilityPreset(preset)}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      selected
+                        ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                        : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink"
+                    }`}
+                  >
+                    <span className="block font-mono text-xs font-semibold">
+                      {t(`reliability.${preset}.label` as TranslationKey)}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      {t(`reliability.${preset}.sub` as TranslationKey)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {fieldErrors.zSkew ? (
+              <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.zSkew}</p>
+            ) : null}
           </div>
 
           {/* Active Days Mask */}
           <div className="sm:col-span-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
-                Active Days ({formatActiveDaysSummary(activeDaysMask)})
+                {t("builder.activeDays", {
+                  summary: formatActiveDaysSummaryLocalized(activeDaysMask, locale)
+                })}
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {DAY_MASK_PRESETS.map((preset) => {
                   const active = activeDaysMask === preset.mask;
+                  const presetKey: TranslationKey =
+                    preset.mask === 62
+                      ? "days.preset.monFri"
+                      : preset.mask === 126
+                        ? "days.preset.monSat"
+                        : "days.preset.daily";
                   return (
                     <button
                       key={preset.label}
@@ -404,7 +451,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                           : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink-strong"
                       }`}
                     >
-                      {preset.label}
+                      {t(presetKey)}
                     </button>
                   );
                 })}
@@ -417,6 +464,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                 return (
                   <label
                     key={day.dayOfWeek}
+                    title={t(`day.full.${day.dayOfWeek}` as TranslationKey)}
                     className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border py-2 text-center transition ${
                       checked
                         ? "border-emerald-border bg-emerald-bg text-ink-strong"
@@ -430,9 +478,11 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                       onChange={() => toggleDayBit(day.bit)}
                       className="sr-only"
                     />
-                    <span className="font-mono text-xs font-semibold">{day.letter}</span>
+                    <span className="font-mono text-xs font-semibold">
+                      {t(`day.letter.${day.dayOfWeek}` as TranslationKey)}
+                    </span>
                     <span className="mt-0.5 hidden font-mono text-[10px] sm:inline">
-                      {day.shortLabel}
+                      {t(`day.short.${day.dayOfWeek}` as TranslationKey)}
                     </span>
                   </label>
                 );
@@ -450,11 +500,10 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Ordered Commute Legs
+              {t("builder.orderedLegsTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Compose door-to-door legs in travel order ({legs.length} / {MAX_LEGS}). Existing leg
-              calibration history is preserved when reordering.
+              {t("builder.orderedLegsSubtitle", { count: legs.length, max: MAX_LEGS })}
             </p>
           </div>
 
@@ -465,7 +514,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               onClick={() => handleAddLeg("walk")}
               className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
             >
-              + Walk
+              {t("builder.addWalk")}
             </button>
             <button
               type="button"
@@ -473,7 +522,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               onClick={() => handleAddLeg("transit")}
               className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1.5 font-mono text-[11px] text-emerald-ink transition hover:border-emerald-signal hover:bg-emerald-bg disabled:cursor-not-allowed disabled:opacity-40"
             >
-              + Transit
+              {t("builder.addTransit")}
             </button>
             <button
               type="button"
@@ -481,7 +530,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               onClick={() => handleAddLeg("transfer")}
               className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1.5 font-mono text-[11px] text-amber-ink transition hover:border-amber-signal hover:bg-amber-bg disabled:cursor-not-allowed disabled:opacity-40"
             >
-              + Transfer
+              {t("builder.addTransfer")}
             </button>
           </div>
         </div>
@@ -500,11 +549,15 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                   <span
                     className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${legTypeBadgeClass(leg.legType)}`}
                   >
-                    {leg.legType}
+                    {leg.legType === "walk"
+                      ? t("common.walkBadge")
+                      : leg.legType === "transfer"
+                        ? t("common.transferBadge")
+                        : t("common.transitBadge")}
                   </span>
                   {leg.id ? (
                     <span className="font-mono text-[10px] text-faint">
-                      Saved leg (calibration kept)
+                      {t("builder.savedLeg")}
                     </span>
                   ) : null}
                 </div>
@@ -514,28 +567,28 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                     type="button"
                     disabled={isPending || index === 0}
                     onClick={() => handleMoveLeg(index, -1)}
-                    aria-label={`Move leg ${index + 1} up`}
+                    aria-label={t("builder.moveUpAria", { index: index + 1 })}
                     className="rounded border border-line bg-subtle px-2 py-1 font-mono text-[10px] text-muted transition hover:border-line-strong hover:text-ink-strong disabled:cursor-not-allowed disabled:opacity-35"
                   >
-                    Up
+                    {t("builder.moveUp")}
                   </button>
                   <button
                     type="button"
                     disabled={isPending || index === legs.length - 1}
                     onClick={() => handleMoveLeg(index, 1)}
-                    aria-label={`Move leg ${index + 1} down`}
+                    aria-label={t("builder.moveDownAria", { index: index + 1 })}
                     className="rounded border border-line bg-subtle px-2 py-1 font-mono text-[10px] text-muted transition hover:border-line-strong hover:text-ink-strong disabled:cursor-not-allowed disabled:opacity-35"
                   >
-                    Down
+                    {t("builder.moveDown")}
                   </button>
                   <button
                     type="button"
                     disabled={isPending || legs.length <= 1}
                     onClick={() => handleRemoveLeg(index)}
-                    aria-label={`Remove leg ${index + 1}`}
+                    aria-label={t("builder.removeAria", { index: index + 1 })}
                     className="rounded border border-line bg-subtle px-2 py-1 font-mono text-[10px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:cursor-not-allowed disabled:opacity-35"
                   >
-                    Remove
+                    {t("builder.remove")}
                   </button>
                 </div>
               </div>
@@ -555,7 +608,9 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
                       htmlFor={`leg-${index}-walk-min`}
                       className="block font-mono text-[11px] uppercase tracking-wider text-muted"
                     >
-                      {leg.legType === "walk" ? "Walk Duration (min)" : "Transfer Duration (min)"}
+                      {leg.legType === "walk"
+                        ? t("builder.walkDuration")
+                        : t("builder.transferDuration")}
                     </label>
                     <input
                       id={`leg-${index}-walk-min`}
@@ -591,7 +646,7 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
           href="/commutes"
           className="rounded-lg border border-line bg-surface px-4 py-2.5 font-mono text-xs text-muted transition hover:border-line-strong hover:text-ink-strong"
         >
-          Cancel
+          {t("common.cancel")}
         </Link>
 
         <button
@@ -601,11 +656,11 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
         >
           {isPending
             ? mode === "edit"
-              ? "Saving changes..."
-              : "Creating commute..."
+              ? t("builder.savingChanges")
+              : t("builder.creatingCommute")
             : mode === "edit"
-              ? "Save Commute"
-              : "Create Commute"}
+              ? t("builder.saveCommute")
+              : t("builder.createCommute")}
         </button>
       </div>
     </form>

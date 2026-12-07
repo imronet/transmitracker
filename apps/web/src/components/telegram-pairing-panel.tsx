@@ -5,8 +5,10 @@ import {
   generateTelegramPairingCodeAction,
   type GeneratePairingResult
 } from "@/app/actions/telegram-pairing";
+import { useLocale } from "@/lib/i18n/locale-context";
 
 export function TelegramPairingPanel() {
+  const { t } = useLocale();
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<GeneratePairingResult | null>(null);
   const [copied, setCopied] = useState(false);
@@ -33,10 +35,8 @@ export function TelegramPairingPanel() {
     <div className="mt-4 border-t border-line pt-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-xs font-medium text-ink">Pair a Telegram chat</p>
-          <p className="mt-0.5 text-xs text-muted">
-            Generates a one-time 8-character code stored only as a SHA-256 hash (15 min TTL).
-          </p>
+          <p className="text-xs font-medium text-ink">{t("telegram.title")}</p>
+          <p className="mt-0.5 text-xs text-muted">{t("telegram.subtitle")}</p>
         </div>
 
         <button
@@ -45,7 +45,7 @@ export function TelegramPairingPanel() {
           disabled={isPending}
           className="shrink-0 rounded-lg border border-line-strong bg-cta-bg px-3.5 py-2 text-xs font-medium text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {isPending ? "Generating..." : "Generate Telegram Pairing Code"}
+          {isPending ? t("telegram.generating") : t("telegram.generate")}
         </button>
       </div>
 
@@ -62,10 +62,10 @@ export function TelegramPairingPanel() {
         <div className="mt-4 rounded-lg border border-emerald-border bg-subtle p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-[11px] uppercase tracking-wider text-emerald-ink">
-              One-Time Pairing Code
+              {t("telegram.codeHeader")}
             </span>
             <span className="font-mono text-[11px] tabular-nums text-muted">
-              Expires {result.expiresAtBogota}
+              {t("telegram.expires", { time: result.expiresAtBogota })}
             </span>
           </div>
 
@@ -74,8 +74,11 @@ export function TelegramPairingPanel() {
           </p>
 
           <p className="mt-3 text-xs text-muted">
-            Send the following command to your TransMiTracker Telegram bot within{" "}
-            <span className="tabular-nums text-ink">{result.ttlMinutes} minutes</span>:
+            {t("telegram.instructionBefore")}{" "}
+            <span className="tabular-nums text-ink">
+              {t("telegram.minutesCount", { count: result.ttlMinutes })}
+            </span>
+            :
           </p>
 
           <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-line bg-canvas px-3 py-2">
@@ -87,7 +90,7 @@ export function TelegramPairingPanel() {
               onClick={() => handleCopy(result.command)}
               className="shrink-0 rounded border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
             >
-              {copied ? "Copied" : "Copy"}
+              {copied ? t("common.copied") : t("common.copy")}
             </button>
           </div>
         </div>

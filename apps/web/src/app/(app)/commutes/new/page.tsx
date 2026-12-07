@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CommuteBuilderForm } from "@/components/commute-builder-form";
 import { requireAuthorizedOwner } from "@/lib/auth";
+import { createTranslator } from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 
 export const metadata: Metadata = {
   title: "New Commute"
@@ -11,6 +13,8 @@ export const dynamic = "force-dynamic";
 
 export default async function NewCommutePage() {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   return (
     <div className="space-y-6">
@@ -19,14 +23,13 @@ export default async function NewCommutePage() {
           href="/commutes"
           className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint transition hover:text-ink"
         >
-          &lt;- Back to Commutes
+          {t("common.backToCommutes")}
         </Link>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink-strong">
-          New Commute
+          {t("commuteNew.title")}
         </h1>
         <p className="mt-1 text-xs text-muted">
-          Configure a door-to-door schedule using synced Bogota GTFS routes and ordered stop
-          patterns.
+          {t("commuteNew.subtitle")}
         </p>
       </div>
 

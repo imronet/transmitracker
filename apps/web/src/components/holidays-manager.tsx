@@ -13,6 +13,8 @@ import {
   type ColombiaCalendarPreviewRow,
   type HolidayOverrideRecord
 } from "@/lib/holidays";
+import type { TranslationKey } from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 
 interface HolidaysManagerProps {
   initialOverrides: readonly HolidayOverrideRecord[];
@@ -61,6 +63,7 @@ export function HolidaysManager({
   defaultYear
 }: HolidaysManagerProps) {
   const router = useRouter();
+  const { t } = useLocale();
   const formSectionRef = useRef<HTMLElement | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -125,7 +128,7 @@ export function HolidaysManager({
     setHolidayDate(row.date);
     setIsHoliday(false);
     setCicloviaMode("off");
-    setReason(`Override: ${row.name} (${row.ruleLabel})`);
+    setReason(t("holidays.prefillReason", { name: row.name, rule: row.ruleLabel }));
     setFormError(null);
     setFieldErrors({});
     setStatusMessage(null);
@@ -168,8 +171,8 @@ export function HolidaysManager({
 
       setStatusMessage(
         editingDate
-          ? `Updated override for ${saved.holiday_date}.`
-          : `Saved override for ${saved.holiday_date}.`
+          ? t("holidays.updatedMsg", { date: saved.holiday_date })
+          : t("holidays.savedMsg", { date: saved.holiday_date })
       );
       resetForm();
       router.refresh();
@@ -193,7 +196,7 @@ export function HolidaysManager({
         resetForm();
       }
       setConfirmDeleteDate(null);
-      setStatusMessage(`Deleted override for ${targetDate}.`);
+      setStatusMessage(t("holidays.deletedMsg", { date: targetDate }));
       router.refresh();
     });
   }
@@ -210,12 +213,11 @@ export function HolidaysManager({
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-                {editingDate ? `Edit Override (${editingDate})` : "New Holiday / Ciclovia Override"}
+                {editingDate
+                  ? t("holidays.editOverrideTitle", { date: editingDate })
+                  : t("holidays.newOverrideTitle")}
               </h2>
-              <p className="mt-0.5 text-xs text-muted">
-                Writes directly to <code className="font-mono text-ink">holiday_overrides</code>{" "}
-                under owner RLS
-              </p>
+              <p className="mt-0.5 text-xs text-muted">{t("holidays.formSubtitle")}</p>
             </div>
             {editingDate ? (
               <button
@@ -223,7 +225,7 @@ export function HolidaysManager({
                 onClick={resetForm}
                 className="rounded-md border border-line bg-subtle px-2 py-1 font-mono text-[10px] text-muted transition hover:text-ink-strong"
               >
-                Cancel Edit
+                {t("holidays.cancelEdit")}
               </button>
             ) : null}
           </div>
@@ -235,7 +237,7 @@ export function HolidaysManager({
                 htmlFor="override-date"
                 className="block font-mono text-[10px] uppercase tracking-wider text-faint"
               >
-                Override Date (YYYY-MM-DD)
+                {t("holidays.overrideDate")}
               </label>
               <input
                 id="override-date"
@@ -253,7 +255,7 @@ export function HolidaysManager({
             {/* Service Day Type Toggle */}
             <div>
               <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                Service Day Classification
+                {t("holidays.classification")}
               </p>
               <div className="mt-1.5 grid grid-cols-2 gap-2">
                 <button
@@ -265,9 +267,9 @@ export function HolidaysManager({
                       : "border-line bg-subtle text-muted hover:border-line-strong"
                   }`}
                 >
-                  <span className="block">HOLIDAY</span>
+                  <span className="block">{t("holidays.holidayBtn")}</span>
                   <span className="mt-0.5 block text-[10px] font-normal text-muted">
-                    Use sunday_holiday
+                    {t("holidays.holidayBtnSub")}
                   </span>
                 </button>
                 <button
@@ -279,9 +281,9 @@ export function HolidaysManager({
                       : "border-line bg-subtle text-muted hover:border-line-strong"
                   }`}
                 >
-                  <span className="block">REGULAR</span>
+                  <span className="block">{t("holidays.regularBtn")}</span>
                   <span className="mt-0.5 block text-[10px] font-normal text-muted">
-                    Force weekday / Sat
+                    {t("holidays.regularBtnSub")}
                   </span>
                 </button>
               </div>
@@ -290,14 +292,14 @@ export function HolidaysManager({
             {/* Ciclovia Override 3-Way Toggle */}
             <div>
               <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                Ciclovia Surcharge Override (07:00-14:00 COT)
+                {t("holidays.cicloviaOverride")}
               </p>
               <div className="mt-1.5 grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { value: "auto", label: "Auto" },
-                    { value: "on", label: "Ciclovia ON" },
-                    { value: "off", label: "Ciclovia OFF" }
+                    { value: "auto", labelKey: "holidays.cicloviaAuto" },
+                    { value: "on", labelKey: "holidays.cicloviaOn" },
+                    { value: "off", labelKey: "holidays.cicloviaOff" }
                   ] as const
                 ).map((opt) => {
                   const active = cicloviaMode === opt.value;
@@ -316,7 +318,7 @@ export function HolidaysManager({
                           : "border-line bg-subtle text-muted hover:border-line-strong"
                       }`}
                     >
-                      {opt.label}
+                      {t(opt.labelKey)}
                     </button>
                   );
                 })}
@@ -330,7 +332,7 @@ export function HolidaysManager({
                   htmlFor="override-reason"
                   className="block font-mono text-[10px] uppercase tracking-wider text-faint"
                 >
-                  Reason
+                  {t("holidays.reason")}
                 </label>
                 <span className="font-mono text-[10px] tabular-nums text-faint">
                   {reason.trim().length}/{MAX_HOLIDAY_REASON_LENGTH}
@@ -343,7 +345,7 @@ export function HolidaysManager({
                 maxLength={MAX_HOLIDAY_REASON_LENGTH}
                 value={reason}
                 onChange={(event) => setReason(event.target.value)}
-                placeholder="e.g., Law 2578/2026 override or Special weekday service"
+                placeholder={t("holidays.reasonPlaceholder")}
                 className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3 py-2 text-xs text-ink-strong placeholder:text-faint focus:border-emerald-signal focus:outline-none"
               />
               {fieldErrors.reason ? (
@@ -375,10 +377,10 @@ export function HolidaysManager({
               className="w-full rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isPending
-                ? "Saving..."
+                ? t("common.saving")
                 : editingDate
-                  ? "Update Override"
-                  : "Save Override"}
+                  ? t("holidays.updateOverride")
+                  : t("holidays.saveOverride")}
             </button>
           </form>
         </section>
@@ -388,23 +390,18 @@ export function HolidaysManager({
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-                Saved Custom Overrides
+                {t("holidays.savedListTitle")}
               </h2>
-              <p className="mt-0.5 text-xs text-muted">
-                Overrides take priority over statutory Colombian holiday rules
-              </p>
+              <p className="mt-0.5 text-xs text-muted">{t("holidays.savedListSubtitle")}</p>
             </div>
             <span className="font-mono text-xs tabular-nums text-muted">
-              {overrides.length} saved
+              {t("holidays.savedCount", { count: overrides.length })}
             </span>
           </div>
 
           {overrides.length === 0 ? (
             <div className="mt-4 rounded-lg border border-line bg-subtle p-4 text-xs leading-relaxed text-muted">
-              No custom holiday or Ciclovia overrides configured yet. Statutory Colombian holidays
-              and Sunday Ciclovia defaults apply automatically. Use the form on the left or click{" "}
-              <span className="font-mono text-ink">+ Override</span> on any statutory holiday
-              below to customize a date.
+              {t("holidays.savedEmpty")}
             </div>
           ) : (
             <div className="mt-4 space-y-2.5">
@@ -424,7 +421,9 @@ export function HolidaysManager({
                           <span className="text-sm font-semibold text-ink-strong">
                             {item.holiday_date}
                           </span>
-                          <span className="text-xs text-faint">{weekday.shortLabel}</span>
+                          <span className="text-xs text-faint">
+                            {t(`day.short.${weekday.dayOfWeek}` as TranslationKey)}
+                          </span>
 
                           <span
                             className={`rounded border px-1.5 py-0.5 text-[10px] tracking-wider ${
@@ -433,7 +432,7 @@ export function HolidaysManager({
                                 : "border-emerald-border bg-emerald-bg text-emerald-ink"
                             }`}
                           >
-                            {item.is_holiday ? "HOLIDAY" : "REGULAR"}
+                            {item.is_holiday ? t("holidays.holidayBtn") : t("holidays.regularBtn")}
                           </span>
 
                           <span
@@ -446,14 +445,16 @@ export function HolidaysManager({
                             }`}
                           >
                             {item.ciclovia_override === true
-                              ? "CICLOVIA ON"
+                              ? t("holidays.cicloviaOn").toUpperCase()
                               : item.ciclovia_override === false
-                                ? "CICLOVIA OFF"
-                                : "CICLOVIA AUTO"}
+                                ? t("holidays.cicloviaOff").toUpperCase()
+                                : t("holidays.cicloviaAutoBadge")}
                           </span>
 
                           {isPast ? (
-                            <span className="text-[10px] uppercase text-faint">Past</span>
+                            <span className="text-[10px] uppercase text-faint">
+                              {t("holidays.past")}
+                            </span>
                           ) : null}
                         </div>
 
@@ -467,19 +468,21 @@ export function HolidaysManager({
                           disabled={isPending}
                           className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:opacity-50"
                         >
-                          Edit
+                          {t("common.edit")}
                         </button>
 
                         {isConfirming ? (
                           <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
-                            <span className="font-mono text-[10px] text-crimson-ink">Delete?</span>
+                            <span className="font-mono text-[10px] text-crimson-ink">
+                              {t("holidays.deletePrompt")}
+                            </span>
                             <button
                               type="button"
                               onClick={() => handleConfirmDelete(item.holiday_date)}
                               disabled={isPending}
                               className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white hover:bg-crimson disabled:opacity-50"
                             >
-                              {isPending ? "..." : "Confirm"}
+                              {isPending ? "..." : t("common.confirm")}
                             </button>
                             <button
                               type="button"
@@ -487,7 +490,7 @@ export function HolidaysManager({
                               disabled={isPending}
                               className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted hover:text-ink-strong"
                             >
-                              Cancel
+                              {t("common.cancel")}
                             </button>
                           </div>
                         ) : (
@@ -497,7 +500,7 @@ export function HolidaysManager({
                             disabled={isPending}
                             className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:opacity-50"
                           >
-                            Delete
+                            {t("common.delete")}
                           </button>
                         )}
                       </div>
@@ -515,12 +518,10 @@ export function HolidaysManager({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Colombian Official Holiday Calendar ({selectedYear})
+              {t("holidays.officialCalendarTitle", { year: selectedYear })}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Computed deterministically via{" "}
-              <code className="font-mono text-ink">getColombiaHolidays({selectedYear})</code>{" "}
-              including Ley Emiliani Monday shifts, Easter dates, and Law 2578/2026
+              {t("holidays.officialCalendarSubtitle", { year: selectedYear })}
             </p>
           </div>
 
@@ -549,12 +550,12 @@ export function HolidaysManager({
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line font-mono text-[10px] uppercase tracking-wider text-faint">
-                <th className="py-2.5 pr-4">Date</th>
-                <th className="py-2.5 pr-4">Day</th>
-                <th className="py-2.5 pr-4">Holiday</th>
-                <th className="py-2.5 pr-4">Statutory Rule</th>
-                <th className="py-2.5 pr-4">Status</th>
-                <th className="py-2.5 text-right">Action</th>
+                <th className="py-2.5 pr-4">{t("holidays.colDate")}</th>
+                <th className="py-2.5 pr-4">{t("holidays.colDay")}</th>
+                <th className="py-2.5 pr-4">{t("holidays.colHoliday")}</th>
+                <th className="py-2.5 pr-4">{t("holidays.colRule")}</th>
+                <th className="py-2.5 pr-4">{t("holidays.colStatus")}</th>
+                <th className="py-2.5 text-right">{t("holidays.colAction")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line-subtle">
@@ -571,12 +572,12 @@ export function HolidaysManager({
                       {row.date}
                       {isToday ? (
                         <span className="ml-2 rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 text-[9px] uppercase text-emerald-ink">
-                          Today
+                          {t("holidays.todayBadge")}
                         </span>
                       ) : null}
                     </td>
                     <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-muted">
-                      {row.weekdayShort}
+                      {t(`day.short.${getIsoDateWeekdayInfo(row.date).dayOfWeek}` as TranslationKey)}
                     </td>
                     <td className="py-2.5 pr-4 font-medium text-ink">{row.name}</td>
                     <td className="whitespace-nowrap py-2.5 pr-4">
@@ -589,12 +590,14 @@ export function HolidaysManager({
                     <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-[10px]">
                       {row.isOverridden ? (
                         <span className="inline-flex rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 uppercase tracking-wider text-amber-ink">
-                          Overridden ({row.effectiveIsHoliday ? "Holiday" : "Regular"})
+                          {t("holidays.overriddenBadge", {
+                            type: row.effectiveIsHoliday
+                              ? t("holidays.holidayBtn")
+                              : t("holidays.regularBtn")
+                          })}
                         </span>
                       ) : (
-                        <span className="text-faint">
-                          sunday_holiday / Ciclovia ON
-                        </span>
+                        <span className="text-faint">{t("holidays.defaultStatus")}</span>
                       )}
                     </td>
                     <td className="whitespace-nowrap py-2.5 text-right">
@@ -603,7 +606,9 @@ export function HolidaysManager({
                         onClick={() => prefillFromStatutoryHoliday(row)}
                         className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
                       >
-                        {row.isOverridden ? "Edit Override" : "+ Override"}
+                        {row.isOverridden
+                          ? t("holidays.editOverrideBtn")
+                          : t("holidays.addOverrideBtn")}
                       </button>
                     </td>
                   </tr>
