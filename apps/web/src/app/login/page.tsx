@@ -5,7 +5,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { createTranslator, type TranslationKey } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
 import { sanitizeNextPath } from "@/lib/redirect";
-import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
+import { APP_NAME, RELEASE_STAGE_LABEL, WEB_VERSION_LABEL } from "@/lib/version";
 
 export const metadata: Metadata = {
   title: "Sign In"
@@ -86,8 +86,15 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <GoogleSignInButton nextPath={nextPath} />
         </div>
 
-        <div className="mt-6 flex items-center justify-between border-t border-line pt-4 font-mono text-[11px] tabular-nums text-faint">
-          <span>PKCE OAuth + RLS / {WEB_VERSION_LABEL}</span>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 font-mono text-[11px] tabular-nums text-faint">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span>PKCE OAuth + RLS / {WEB_VERSION_LABEL}</span>
+            {RELEASE_STAGE_LABEL ? (
+              <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-ink">
+                {RELEASE_STAGE_LABEL}
+              </span>
+            ) : null}
+          </div>
           <a
             href="/api/health"
             className="text-muted underline decoration-line underline-offset-4 hover:text-ink-strong"

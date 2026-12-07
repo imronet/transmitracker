@@ -4,9 +4,12 @@ import {
   buildCalibrationKey,
   buildProfileKey,
   computeBackwardSchedule,
+  computeForwardEta,
+  formatClockWithDayOffset,
   resolveServiceDay,
   type CommuteLegInput,
   type DayGroup,
+  type ForwardEtaResult,
   type HolidayOverride,
   type LegCalibrationSnapshot,
   type LegProfileSnapshot,
@@ -14,6 +17,7 @@ import {
   type ObservationStatus,
   type ScheduleResult,
   ScheduleResultSchema,
+  type ServiceDayInfo,
   type TransitSystem
 } from "@transmitracker/core";
 
@@ -366,11 +370,20 @@ export function resolveSimulationServiceDate(params: {
   }
 }
 
-/**
- * Executes a pure client/server dry-run backward schedule simulation using
- * `@transmitracker/core` (`computeBackwardSchedule()`). Zero database writes.
- */
-export function simulateCommuteSchedule(params: DryRunSimulationParams): ScheduleResult {
+interface SharedSimulationPrepParams {
+  legs: readonly CommuteLegInput[];
+  dayGroup: DayGroup;
+  cicloviaActive: boolean;
+  useCalibration: boolean;
+  serviceDate?: string | null | undefined;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}
+
+function prepareSimulationInputs(params: SharedSimulationPrepParams): {
+  effectiveServiceDate: string;
+  effectiveOverrides: HolidayOverride[] | undefined;
+  sanitizedLegs: CommuteLegInput[];
+} {
   const resolvedDate = resolveSimulationServiceDate({
     selectedServiceDate: params.serviceDate,
     dayGroup: params.dayGroup,
@@ -387,6 +400,9 @@ export function simulateCommuteSchedule(params: DryRunSimulationParams): Schedul
       effectiveOverrides = params.holidayOverrides ? [...params.holidayOverrides] : undefined;
     } else {
       effectiveOverrides = [
+        ...(params.holidayOverrides ?? []).filter(
+          (entry) => entry.holidayDate !== resolvedDate.effectiveServiceDate
+        ),
         {
           holidayDate: resolvedDate.effectiveServiceDate,
           isHoliday: naturalServiceDay.isHoliday,
@@ -399,6 +415,9 @@ export function simulateCommuteSchedule(params: DryRunSimulationParams): Schedul
     }
   } else {
     effectiveOverrides = [
+      ...(params.holidayOverrides ?? []).filter(
+        (entry) => entry.holidayDate !== resolvedDate.effectiveServiceDate
+      ),
       {
         holidayDate: resolvedDate.effectiveServiceDate,
         isHoliday: params.dayGroup === "sunday_holiday",
@@ -420,12 +439,28 @@ export function simulateCommuteSchedule(params: DryRunSimulationParams): Schedul
         };
       });
 
+  return {
+    effectiveServiceDate: resolvedDate.effectiveServiceDate,
+    effectiveOverrides,
+    sanitizedLegs
+  };
+}
+
+/**
+ * Executes a pure client/server dry-run backward schedule simulation using
+ * `@transmitracker/core` (`computeBackwardSchedule()`). Zero database writes.
+ */
+export function simulateCommuteSchedule(params: DryRunSimulationParams): ScheduleResult {
+  const prepared = prepareSimulationInputs(params);
+
   return computeBackwardSchedule(
     {
       targetArrivalSec: params.targetArrivalSec,
-      serviceDate: resolvedDate.effectiveServiceDate,
-      ...(effectiveOverrides !== undefined ? { holidayOverrides: effectiveOverrides } : {}),
-      legs: sanitizedLegs,
+      serviceDate: prepared.effectiveServiceDate,
+      ...(prepared.effectiveOverrides !== undefined
+        ? { holidayOverrides: prepared.effectiveOverrides }
+        : {}),
+      legs: prepared.sanitizedLegs,
       safetyMarginMin: params.safetyMarginMin,
       zSkew: params.zSkew
     },
@@ -433,6 +468,240 @@ export function simulateCommuteSchedule(params: DryRunSimulationParams): Schedul
     params.useCalibration ? params.calibrationLookup : {}
   );
 }
+
+export interface ForwardEtaSimulationParams {
+  legs: readonly CommuteLegInput[];
+  profileLookup: Readonly<Record<string, LegProfileSnapshot>>;
+  calibrationLookup: Readonly<Record<string, LegCalibrationSnapshot>>;
+  departureSec: number;
+  dayGroup: DayGroup;
+  cicloviaActive: boolean;
+  safetyMarginMin: number;
+  zSkew: number;
+  useCalibration: boolean;
+  serviceDate?: string | null | undefined;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}
+
+/**
+ * Executes a pure client/server dry-run forward ETA simulation using
+ * `@transmitracker/core` (`computeForwardEta()`). Zero database writes.
+ */
+export function simulateForwardEta(params: ForwardEtaSimulationParams): ForwardEtaResult {
+  const prepared = prepareSimulationInputs(params);
+
+  return computeForwardEta(
+    {
+      departureSec: params.departureSec,
+      serviceDate: prepared.effectiveServiceDate,
+      ...(prepared.effectiveOverrides !== undefined
+        ? { holidayOverrides: prepared.effectiveOverrides }
+        : {}),
+      legs: prepared.sanitizedLegs,
+      safetyMarginMin: params.safetyMarginMin,
+      zSkew: params.zSkew
+    },
+    params.profileLookup,
+    params.useCalibration ? params.calibrationLookup : {}
+  );
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function addDaysIsoDate(isoDate: string, days: number): string {
+  const match = ISO_DATE_RE.exec(isoDate);
+  if (!match) {
+    throw new RangeError(`Invalid ISO date "${isoDate}". Expected YYYY-MM-DD.`);
+  }
+  const date = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  );
+  date.setUTCDate(date.getUTCDate() + days);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function preferredDayGroupFromMask(activeDaysMask: number): DayGroup {
+  if ((activeDaysMask & 62) !== 0) {
+    return "weekday";
+  }
+  if ((activeDaysMask & 64) !== 0) {
+    return "saturday";
+  }
+  return "sunday_holiday";
+}
+
+function isScheduledOperatingDay(
+  activeDaysMask: number,
+  serviceDay: ServiceDayInfo
+): boolean {
+  if (!isCommuteActiveOnDay(activeDaysMask, serviceDay.dayOfWeek)) {
+    return false;
+  }
+  // Treat statutory/overridden holidays as non-scheduled for weekday/Saturday-only commutes
+  if (serviceDay.isHoliday && !isCommuteActiveOnDay(activeDaysMask, 0)) {
+    return false;
+  }
+  return true;
+}
+
+export interface SimulatorBaselineContext {
+  serviceDate: string;
+  serviceDay: ServiceDayInfo;
+  dayGroup: DayGroup;
+  cicloviaActive: boolean;
+  usedFallbackScheduledDay: boolean;
+}
+
+/**
+ * Resolves the active baseline calendar date and service day for the simulator.
+ * When opened on a non-scheduled day (e.g., Sunday for a Mon-Fri commute),
+ * advances cleanly to the commute's next scheduled active day so baseline
+ * comparisons stay meaningful.
+ */
+export function resolveSimulatorBaselineContext(params: {
+  todayIsoDate: string;
+  activeDaysMask: number;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}): SimulatorBaselineContext {
+  const todayInfo = resolveServiceDay(params.todayIsoDate, params.holidayOverrides);
+
+  if (isScheduledOperatingDay(params.activeDaysMask, todayInfo)) {
+    return {
+      serviceDate: params.todayIsoDate,
+      serviceDay: todayInfo,
+      dayGroup: todayInfo.dayGroup,
+      cicloviaActive: todayInfo.defaultCicloviaActive,
+      usedFallbackScheduledDay: false
+    };
+  }
+
+  for (let offset = 1; offset <= 14; offset += 1) {
+    const candidateDate = addDaysIsoDate(params.todayIsoDate, offset);
+    const candidateInfo = resolveServiceDay(candidateDate, params.holidayOverrides);
+    if (isScheduledOperatingDay(params.activeDaysMask, candidateInfo)) {
+      return {
+        serviceDate: candidateDate,
+        serviceDay: candidateInfo,
+        dayGroup: candidateInfo.dayGroup,
+        cicloviaActive: candidateInfo.defaultCicloviaActive,
+        usedFallbackScheduledDay: true
+      };
+    }
+  }
+
+  const fallbackDayGroup = preferredDayGroupFromMask(params.activeDaysMask);
+  const fallbackDate = SIMULATION_ANCHOR_DATES[fallbackDayGroup];
+  const fallbackInfo = resolveServiceDay(fallbackDate, params.holidayOverrides);
+
+  return {
+    serviceDate: fallbackDate,
+    serviceDay: fallbackInfo,
+    dayGroup: fallbackDayGroup,
+    cicloviaActive: fallbackDayGroup === "sunday_holiday",
+    usedFallbackScheduledDay: true
+  };
+}
+
+export interface SimulatorBaselineScheduleParams {
+  legs: readonly CommuteLegInput[];
+  profileLookup: Readonly<Record<string, LegProfileSnapshot>>;
+  calibrationLookup: Readonly<Record<string, LegCalibrationSnapshot>>;
+  baselineTargetArrivalSec: number;
+  baselineDayGroup: DayGroup;
+  baselineCicloviaActive: boolean;
+  baselineSafetyMarginMin: number;
+  baselineZSkew: number;
+  baselineServiceDate?: string | null | undefined;
+  activeDaysMask?: number | undefined;
+  selectedDayGroup?: DayGroup | undefined;
+  selectedCicloviaActive?: boolean | undefined;
+  selectedServiceDate?: string | null | undefined;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}
+
+/**
+ * Computes the backward simulator baseline schedule resiliently:
+ * 1. If `activeDaysMask` and a valid `baselineServiceDate` are provided, resolves
+ *    against the commute's active scheduled day (avoiding inactive Sunday baselines
+ *    on Mon-Fri commutes).
+ * 2. If the primary baseline still evaluates to `inactive_service` while the
+ *    currently selected simulator service day has active profiles, computes the
+ *    baseline on the selected service day using the commute's saved rule parameters
+ *    so `vs baseline` deltas remain informative.
+ */
+export function computeSimulatorBaselineSchedule(
+  params: SimulatorBaselineScheduleParams
+): ScheduleResult {
+  let primaryServiceDate = params.baselineServiceDate;
+  let primaryDayGroup = params.baselineDayGroup;
+  let primaryCicloviaActive = params.baselineCicloviaActive;
+
+  if (
+    params.activeDaysMask !== undefined &&
+    params.baselineServiceDate &&
+    ISO_DATE_RE.test(params.baselineServiceDate.trim())
+  ) {
+    try {
+      const ctx = resolveSimulatorBaselineContext({
+        todayIsoDate: params.baselineServiceDate.trim(),
+        activeDaysMask: params.activeDaysMask,
+        holidayOverrides: params.holidayOverrides
+      });
+      primaryServiceDate = ctx.serviceDate;
+      primaryDayGroup = ctx.dayGroup;
+      primaryCicloviaActive = ctx.cicloviaActive;
+    } catch {
+      // Fall back to explicit baseline params when date is invalid
+    }
+  }
+
+  const primary = simulateCommuteSchedule({
+    legs: params.legs,
+    profileLookup: params.profileLookup,
+    calibrationLookup: params.calibrationLookup,
+    targetArrivalSec: params.baselineTargetArrivalSec,
+    dayGroup: primaryDayGroup,
+    cicloviaActive: primaryCicloviaActive,
+    safetyMarginMin: params.baselineSafetyMarginMin,
+    zSkew: params.baselineZSkew,
+    useCalibration: true,
+    serviceDate: primaryServiceDate,
+    holidayOverrides: params.holidayOverrides
+  });
+
+  if (primary.mode !== "inactive_service") {
+    return primary;
+  }
+
+  // Fallback to selected service day so baseline delta stays meaningful when active profiles exist there
+  if (params.selectedDayGroup !== undefined) {
+    const selectedFallback = simulateCommuteSchedule({
+      legs: params.legs,
+      profileLookup: params.profileLookup,
+      calibrationLookup: params.calibrationLookup,
+      targetArrivalSec: params.baselineTargetArrivalSec,
+      dayGroup: params.selectedDayGroup,
+      cicloviaActive:
+        params.selectedCicloviaActive ?? params.selectedDayGroup === "sunday_holiday",
+      safetyMarginMin: params.baselineSafetyMarginMin,
+      zSkew: params.baselineZSkew,
+      useCalibration: true,
+      serviceDate: params.selectedServiceDate,
+      holidayOverrides: params.holidayOverrides
+    });
+
+    if (selectedFallback.mode !== "inactive_service") {
+      return selectedFallback;
+    }
+  }
+
+  return primary;
+}
+
+export { formatClockWithDayOffset };
 
 /**
  * Formats a minute duration cleanly with fixed decimals (e.g. "12.5m").

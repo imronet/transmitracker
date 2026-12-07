@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from "react";
 import {
+  formatLocalClock,
   resolveServiceDay,
+  toBogotaDateParts,
   type CommuteLegInput,
   type DayGroup,
   type HolidayOverride,
@@ -23,10 +25,15 @@ import type { TranslationKey } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
 import {
   computeLeaveTimeDelta,
+  computeSimulatorBaselineSchedule,
+  formatClockWithDayOffset,
   formatMinutesDecimal,
   resolveSimulationServiceDate,
-  simulateCommuteSchedule
+  simulateCommuteSchedule,
+  simulateForwardEta
 } from "@/lib/plans";
+
+type SimulatorDirection = "backward" | "forward";
 
 export interface PlanSimulatorProps {
   commuteName: string;
@@ -36,6 +43,9 @@ export interface PlanSimulatorProps {
   stopNamesById: Readonly<Record<string, string>>;
   savedHolidayOverrides: readonly HolidayOverride[];
   defaultServiceDate: string;
+  defaultDepartureClock?: string;
+  activeDaysMask?: number;
+  usedBaselineFallbackDay?: boolean;
   baselineTargetArrivalSec: number;
   baselineDayGroup: DayGroup;
   baselineCicloviaActive: boolean;
@@ -50,13 +60,13 @@ const DAY_GROUP_OPTIONS: readonly { value: DayGroup; labelKey: TranslationKey }[
 ];
 
 function modeBadgeProps(mode: string): { labelKey: TranslationKey; classes: string } {
-  if (mode === "calibrated_schedule") {
+  if (mode === "calibrated_schedule" || mode === "calibrated") {
     return {
       labelKey: "plan.calibrated",
       classes: "border-emerald-border bg-emerald-bg text-emerald-ink"
     };
   }
-  if (mode === "theoretical_schedule") {
+  if (mode === "theoretical_schedule" || mode === "theoretical") {
     return {
       labelKey: "plan.theoretical",
       classes: "border-amber-border bg-amber-bg text-amber-ink"
@@ -76,6 +86,9 @@ export function PlanSimulator({
   stopNamesById,
   savedHolidayOverrides,
   defaultServiceDate,
+  defaultDepartureClock,
+  activeDaysMask,
+  usedBaselineFallbackDay = false,
   baselineTargetArrivalSec,
   baselineDayGroup,
   baselineCicloviaActive,
@@ -83,9 +96,18 @@ export function PlanSimulator({
   baselineZSkew
 }: PlanSimulatorProps) {
   const { t } = useLocale();
+  const initialDepartureClock = useMemo(() => {
+    if (defaultDepartureClock) {
+      return defaultDepartureClock;
+    }
+    return secondsToClock(Math.max(0, baselineTargetArrivalSec - 3600));
+  }, [defaultDepartureClock, baselineTargetArrivalSec]);
+
+  const [direction, setDirection] = useState<SimulatorDirection>("backward");
   const [targetClock, setTargetClock] = useState<string>(() =>
     secondsToClock(baselineTargetArrivalSec)
   );
+  const [departureClock, setDepartureClock] = useState<string>(initialDepartureClock);
   const [serviceDate, setServiceDate] = useState<string>(defaultServiceDate);
   const [dayGroup, setDayGroup] = useState<DayGroup>(baselineDayGroup);
   const [cicloviaActive, setCicloviaActive] = useState<boolean>(baselineCicloviaActive);
@@ -110,6 +132,18 @@ export function PlanSimulator({
     }
   }, [targetClock, baselineTargetArrivalSec]);
 
+  const parsedDepartureSec = useMemo(() => {
+    try {
+      return clockToSeconds(departureClock);
+    } catch {
+      try {
+        return clockToSeconds(initialDepartureClock);
+      } catch {
+        return 7 * 3600;
+      }
+    }
+  }, [departureClock, initialDepartureClock]);
+
   const resolvedSimDate = useMemo(
     () =>
       resolveSimulationServiceDate({
@@ -122,17 +156,20 @@ export function PlanSimulator({
 
   const baselineResult = useMemo(
     () =>
-      simulateCommuteSchedule({
+      computeSimulatorBaselineSchedule({
         legs,
         profileLookup,
         calibrationLookup,
-        targetArrivalSec: baselineTargetArrivalSec,
-        dayGroup: baselineDayGroup,
-        cicloviaActive: baselineCicloviaActive,
-        safetyMarginMin: baselineSafetyMarginMin,
-        zSkew: baselineZSkew,
-        useCalibration: true,
-        serviceDate: defaultServiceDate,
+        baselineTargetArrivalSec,
+        baselineDayGroup,
+        baselineCicloviaActive,
+        baselineSafetyMarginMin,
+        baselineZSkew,
+        baselineServiceDate: defaultServiceDate,
+        activeDaysMask,
+        selectedDayGroup: dayGroup,
+        selectedCicloviaActive: cicloviaActive,
+        selectedServiceDate: serviceDate,
         holidayOverrides: savedHolidayOverrides
       }),
     [
@@ -145,6 +182,10 @@ export function PlanSimulator({
       baselineSafetyMarginMin,
       baselineZSkew,
       defaultServiceDate,
+      activeDaysMask,
+      dayGroup,
+      cicloviaActive,
+      serviceDate,
       savedHolidayOverrides
     ]
   );
@@ -169,6 +210,36 @@ export function PlanSimulator({
       profileLookup,
       calibrationLookup,
       parsedTargetArrivalSec,
+      dayGroup,
+      cicloviaActive,
+      safetyMarginMin,
+      zSkew,
+      useCalibration,
+      serviceDate,
+      savedHolidayOverrides
+    ]
+  );
+
+  const forwardResult = useMemo(
+    () =>
+      simulateForwardEta({
+        legs,
+        profileLookup,
+        calibrationLookup,
+        departureSec: parsedDepartureSec,
+        dayGroup,
+        cicloviaActive,
+        safetyMarginMin,
+        zSkew,
+        useCalibration,
+        serviceDate,
+        holidayOverrides: savedHolidayOverrides
+      }),
+    [
+      legs,
+      profileLookup,
+      calibrationLookup,
+      parsedDepartureSec,
       dayGroup,
       cicloviaActive,
       safetyMarginMin,
@@ -216,8 +287,29 @@ export function PlanSimulator({
     }
   }
 
+  function handleLeaveNow() {
+    const bogotaNow = toBogotaDateParts(new Date());
+    const nowClock = formatLocalClock(bogotaNow.secondsOfDay);
+    setDepartureClock(nowClock);
+    setServiceDate(bogotaNow.isoDate);
+    try {
+      const info = resolveServiceDay(bogotaNow.isoDate, savedHolidayOverrides);
+      setDayGroup(info.dayGroup);
+      setCicloviaActive(info.defaultCicloviaActive);
+      setDateHint(
+        t("sim.leaveNowHint", {
+          date: bogotaNow.isoDate,
+          time: nowClock
+        })
+      );
+    } catch {
+      setDateHint(null);
+    }
+  }
+
   function handleResetBaseline() {
     setTargetClock(secondsToClock(baselineTargetArrivalSec));
+    setDepartureClock(initialDepartureClock);
     setServiceDate(defaultServiceDate);
     setDayGroup(baselineDayGroup);
     setCicloviaActive(baselineCicloviaActive);
@@ -227,7 +319,9 @@ export function PlanSimulator({
     setDateHint(null);
   }
 
-  const badge = modeBadgeProps(simulatedResult.mode);
+  const activeBadge = modeBadgeProps(
+    direction === "backward" ? simulatedResult.mode : forwardResult.mode
+  );
 
   const deltaBadgeClass =
     delta.direction === "earlier"
@@ -236,139 +330,399 @@ export function PlanSimulator({
         ? "border-emerald-border bg-emerald-bg text-emerald-ink"
         : "border-line bg-elevated text-muted";
 
+  const expectedArrivalDisplay =
+    forwardResult.mode !== "inactive_service" && forwardResult.expectedArrivalClock
+      ? formatClockWithDayOffset(
+          forwardResult.expectedArrivalClock,
+          forwardResult.expectedArrivalDayOffset
+        )
+      : "--:--";
+
+  const bufferedArrivalDisplay =
+    forwardResult.mode !== "inactive_service" && forwardResult.bufferedArrivalClock
+      ? formatClockWithDayOffset(
+          forwardResult.bufferedArrivalClock,
+          forwardResult.bufferedArrivalDayOffset
+        )
+      : "--:--";
+
+  const safeArrivalDisplay =
+    forwardResult.mode !== "inactive_service" && forwardResult.safeArrivalClock
+      ? formatClockWithDayOffset(
+          forwardResult.safeArrivalClock,
+          forwardResult.safeArrivalDayOffset
+        )
+      : "--:--";
+
   return (
     <div className="space-y-6">
+      {/* Prominent Segmented Mode Switcher */}
+      <div
+        role="tablist"
+        aria-label={t("sim.modeLabel")}
+        className="grid grid-cols-1 gap-1.5 rounded-xl border border-line bg-subtle p-1.5 sm:grid-cols-2"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={direction === "backward"}
+          onClick={() => setDirection("backward")}
+          className={`flex items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-left transition ${
+            direction === "backward"
+              ? "border-emerald-border bg-surface text-ink-strong"
+              : "border-transparent bg-transparent text-muted hover:bg-elevated hover:text-ink"
+          }`}
+        >
+          <div>
+            <span className="block text-sm font-semibold tracking-tight">
+              {t("sim.modeBackward")}
+            </span>
+            <span className="mt-0.5 block font-mono text-[10px] text-faint">
+              {t("sim.modeBackwardSub")}
+            </span>
+          </div>
+          {direction === "backward" ? (
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-emerald-signal" />
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={direction === "forward"}
+          onClick={() => setDirection("forward")}
+          className={`flex items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-left transition ${
+            direction === "forward"
+              ? "border-emerald-border bg-surface text-ink-strong"
+              : "border-transparent bg-transparent text-muted hover:bg-elevated hover:text-ink"
+          }`}
+        >
+          <div>
+            <span className="block text-sm font-semibold tracking-tight">
+              {t("sim.modeForward")}
+            </span>
+            <span className="mt-0.5 block font-mono text-[10px] text-faint">
+              {t("sim.modeForwardSub")}
+            </span>
+          </div>
+          {direction === "forward" ? (
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-crimson" />
+          ) : null}
+        </button>
+      </div>
+
       {/* Read-Only Dry-Run Notice */}
       <div className="rounded-xl border border-info-border bg-info-bg px-4 py-3 text-xs text-info-ink">
         <span className="font-mono text-[10px] uppercase tracking-wider text-info-ink">
           {t("sim.dryRunBadge")}
         </span>
-        <p className="mt-1 leading-relaxed text-muted">{t("sim.dryRunBody")}</p>
+        <p className="mt-1 leading-relaxed text-muted">
+          {direction === "backward" ? t("sim.dryRunBody") : t("sim.dryRunBodyForward")}
+        </p>
       </div>
 
       {/* Live Output Summary Header */}
-      <section className="rounded-xl border border-line bg-surface p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
-              {t("sim.planEyebrow", { name: commuteName })}
-            </p>
-            <div className="mt-2 flex flex-wrap items-baseline gap-3 font-mono tabular-nums">
-              <span className="text-3xl font-semibold tracking-tight text-ink-strong">
-                {simulatedResult.recommendedLeaveClock ?? "--:--"}
-              </span>
-              <span className="text-sm text-muted">
-                COT{simulatedResult.previousDayOffset < 0 ? " (-1d)" : ""}
-              </span>
+      {direction === "backward" ? (
+        <section className="rounded-xl border border-line bg-surface p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
+                {t("sim.planEyebrow", { name: commuteName })}
+              </p>
+              <div className="mt-2 flex flex-wrap items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-3xl font-semibold tracking-tight text-ink-strong">
+                  {simulatedResult.recommendedLeaveClock ?? "--:--"}
+                </span>
+                <span className="text-sm text-muted">
+                  COT{simulatedResult.previousDayOffset < 0 ? " (-1d)" : ""}
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${deltaBadgeClass}`}
+                >
+                  {t("sim.vsBaseline", {
+                    time: baselineResult.recommendedLeaveClock ?? "--:--",
+                    delta: delta.label
+                  })}
+                </span>
+              </div>
+              {usedBaselineFallbackDay ? (
+                <p className="mt-1.5 font-mono text-[11px] text-faint">
+                  {t("sim.baselineAdjustedNotice", { date: defaultServiceDate })}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${deltaBadgeClass}`}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider ${activeBadge.classes}`}
               >
-                {t("sim.vsBaseline", {
-                  time: baselineResult.recommendedLeaveClock ?? "--:--",
-                  delta: delta.label
-                })}
+                {t(activeBadge.labelKey)}
+                <InfoTooltip
+                  label={t(activeBadge.labelKey)}
+                  content={t("tooltip.theoreticalVsCalibrated")}
+                />
               </span>
+              <button
+                type="button"
+                onClick={handleResetBaseline}
+                className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
+              >
+                {t("sim.resetBaseline")}
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider ${badge.classes}`}
-            >
-              {t(badge.labelKey)}
-              <InfoTooltip
-                label={t(badge.labelKey)}
-                content={t("tooltip.theoreticalVsCalibrated")}
-              />
-            </span>
-            <button
-              type="button"
-              onClick={handleResetBaseline}
-              className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
-            >
-              {t("sim.resetBaseline")}
-            </button>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("plan.targetArrival")}
+              </p>
+              <p className="mt-1 text-sm font-medium text-ink-strong">
+                {secondsToClock(parsedTargetArrivalSec)} COT
+              </p>
+            </div>
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  {t("sim.expectedMean")}
+                </p>
+                <InfoTooltip
+                  label={t("sim.expectedMean")}
+                  content={t("tooltip.expectedMean")}
+                />
+              </div>
+              <p className="mt-1 text-sm font-medium text-ink">
+                {simulatedResult.mode === "inactive_service"
+                  ? "--"
+                  : formatMinutesDecimal(simulatedResult.totalMeanMin)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  {t("breakdown.rssBuffer")}
+                </p>
+                <InfoTooltip
+                  label={t("breakdown.rssBuffer")}
+                  content={t("tooltip.rssBuffer")}
+                />
+              </div>
+              <p className="mt-1 text-sm font-medium text-ink">
+                {simulatedResult.mode === "inactive_service"
+                  ? "--"
+                  : `+${formatMinutesDecimal(simulatedResult.reliabilityBufferMin)}`}
+              </p>
+            </div>
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("sim.totalBudget")}
+              </p>
+              <p className="mt-1 text-sm font-semibold text-emerald-ink">
+                {simulatedResult.mode === "inactive_service"
+                  ? "--"
+                  : formatMinutesDecimal(simulatedResult.totalBudgetedMin)}
+              </p>
+            </div>
           </div>
-        </div>
+        </section>
+      ) : (
+        <section className="rounded-xl border border-line bg-surface p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
+                {t("sim.forwardEyebrow", { name: commuteName })}
+              </p>
+              <div className="mt-2 flex flex-wrap items-baseline gap-3 font-mono tabular-nums">
+                <span className="text-3xl font-semibold tracking-tight text-ink-strong">
+                  {expectedArrivalDisplay}
+                </span>
+                <span className="text-sm text-muted">COT</span>
+                <span className="rounded-md border border-line bg-subtle px-2 py-0.5 text-[11px] font-medium text-muted">
+                  {t("sim.departingAt", { time: secondsToClock(parsedDepartureSec) })}
+                </span>
+              </div>
+            </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              {t("plan.targetArrival")}
-            </p>
-            <p className="mt-1 text-sm font-medium text-ink-strong">
-              {secondsToClock(parsedTargetArrivalSec)} COT
-            </p>
-          </div>
-          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <div className="flex items-center gap-1.5">
-              <p className="text-[10px] uppercase tracking-wider text-faint">
-                {t("sim.expectedMean")}
-              </p>
-              <InfoTooltip
-                label={t("sim.expectedMean")}
-                content={t("tooltip.expectedMean")}
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider ${activeBadge.classes}`}
+              >
+                {t(activeBadge.labelKey)}
+                <InfoTooltip
+                  label={t(activeBadge.labelKey)}
+                  content={t("tooltip.theoreticalVsCalibrated")}
+                />
+              </span>
+              <button
+                type="button"
+                onClick={handleResetBaseline}
+                className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
+              >
+                {t("sim.resetBaseline")}
+              </button>
             </div>
-            <p className="mt-1 text-sm font-medium text-ink">
-              {simulatedResult.mode === "inactive_service"
-                ? "--"
-                : formatMinutesDecimal(simulatedResult.totalMeanMin)}
-            </p>
           </div>
-          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <div className="flex items-center gap-1.5">
-              <p className="text-[10px] uppercase tracking-wider text-faint">
-                {t("breakdown.rssBuffer")}
+
+          {/* Crimson Late-Night / Service Cutoff Warning Banner */}
+          {forwardResult.mode === "inactive_service" ? (
+            <div
+              role="alert"
+              className="mt-4 rounded-lg border border-crimson-border bg-crimson-bg px-4 py-3 text-xs text-crimson-ink"
+            >
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-crimson-ink">
+                {t("sim.cutoffWarningTitle")}
               </p>
-              <InfoTooltip
-                label={t("breakdown.rssBuffer")}
-                content={t("tooltip.rssBuffer")}
-              />
+              <p className="mt-1 leading-relaxed">{t("sim.cutoffWarningBody")}</p>
+              {forwardResult.inactiveReasons.length > 0 ? (
+                <ul className="mt-2 space-y-1 font-mono text-[11px]">
+                  {forwardResult.inactiveReasons.map((reason) => (
+                    <li key={`${reason.seq}-${reason.code}`} className="leading-relaxed">
+                      {t("breakdown.legInactiveItem", {
+                        seq: reason.seq,
+                        code: reason.code,
+                        message: reason.message
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
-            <p className="mt-1 text-sm font-medium text-ink">
-              {simulatedResult.mode === "inactive_service"
-                ? "--"
-                : `+${formatMinutesDecimal(simulatedResult.reliabilityBufferMin)}`}
-            </p>
+          ) : null}
+
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  {t("sim.expectedArrival")}
+                </p>
+                <InfoTooltip
+                  label={t("sim.expectedArrival")}
+                  content={t("tooltip.expectedMean")}
+                />
+              </div>
+              <p className="mt-1 text-sm font-semibold text-ink-strong">
+                {expectedArrivalDisplay}
+                {forwardResult.mode !== "inactive_service" ? " COT" : ""}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  {t("sim.bufferedArrival")}
+                </p>
+                <InfoTooltip
+                  label={t("sim.bufferedArrival")}
+                  content={t("tooltip.bufferedArrival")}
+                />
+              </div>
+              <p className="mt-1 text-sm font-medium text-ink">
+                {bufferedArrivalDisplay}
+                {forwardResult.mode !== "inactive_service" ? " COT" : ""}
+              </p>
+              {forwardResult.mode !== "inactive_service" ? (
+                <p className="mt-0.5 text-[10px] text-faint">
+                  +{formatMinutesDecimal(forwardResult.rssBufferMin)} RSS
+                </p>
+              ) : null}
+            </div>
+
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  {t("sim.safeArrival")}
+                </p>
+                <InfoTooltip
+                  label={t("sim.safeArrival")}
+                  content={t("tooltip.safeArrival")}
+                />
+              </div>
+              <p className="mt-1 text-sm font-semibold text-emerald-ink">
+                {safeArrivalDisplay}
+                {forwardResult.mode !== "inactive_service" ? " COT" : ""}
+              </p>
+              {forwardResult.mode !== "inactive_service" ? (
+                <p className="mt-0.5 text-[10px] text-faint">
+                  +{formatMinutesDecimal(forwardResult.safetyMarginMin)} {t("common.margin")}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("sim.totalDuration")}
+              </p>
+              <p className="mt-1 text-sm font-medium text-ink">
+                {forwardResult.mode === "inactive_service"
+                  ? "--"
+                  : formatMinutesDecimal(forwardResult.totalExpectedMin)}
+              </p>
+              {forwardResult.mode !== "inactive_service" ? (
+                <p className="mt-0.5 text-[10px] text-faint">
+                  {t("sim.durationSummary", {
+                    expected: formatMinutesDecimal(forwardResult.totalExpectedMin),
+                    budget: formatMinutesDecimal(forwardResult.totalBudgetMin)
+                  })}
+                </p>
+              ) : null}
+            </div>
           </div>
-          <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              {t("sim.totalBudget")}
-            </p>
-            <p className="mt-1 text-sm font-semibold text-emerald-ink">
-              {simulatedResult.mode === "inactive_service"
-                ? "--"
-                : formatMinutesDecimal(simulatedResult.totalBudgetedMin)}
-            </p>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Interactive Parameter Controls */}
       <section className="rounded-xl border border-line bg-surface p-5">
         <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
           {t("sim.paramsTitle")}
         </h2>
-        <p className="mt-0.5 text-xs text-muted">{t("sim.paramsSubtitle")}</p>
+        <p className="mt-0.5 text-xs text-muted">
+          {direction === "backward" ? t("sim.paramsSubtitle") : t("sim.paramsSubtitleForward")}
+        </p>
 
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          {/* Target Arrival Clock */}
-          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
-            <label
-              htmlFor="sim-target-arrival"
-              className="block font-mono text-[10px] uppercase tracking-wider text-faint"
-            >
-              {t("sim.targetArrivalLabel")}
-            </label>
-            <input
-              id="sim-target-arrival"
-              type="time"
-              value={targetClock}
-              onChange={(event) => setTargetClock(event.target.value)}
-              className="mt-2 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
-            />
-          </div>
+          {/* Primary Clock Input (Target Arrival in Backward mode, Departure + Leave Now in Forward mode) */}
+          {direction === "backward" ? (
+            <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
+              <label
+                htmlFor="sim-target-arrival"
+                className="block font-mono text-[10px] uppercase tracking-wider text-faint"
+              >
+                {t("sim.targetArrivalLabel")}
+              </label>
+              <input
+                id="sim-target-arrival"
+                type="time"
+                value={targetClock}
+                onChange={(event) => setTargetClock(event.target.value)}
+                className="mt-2 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+              />
+            </div>
+          ) : (
+            <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="sim-departure-clock"
+                  className="block font-mono text-[10px] uppercase tracking-wider text-faint"
+                >
+                  {t("sim.departureClockLabel")}
+                </label>
+                <button
+                  type="button"
+                  onClick={handleLeaveNow}
+                  className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-ink transition hover:opacity-90"
+                >
+                  {t("sim.leaveNow")}
+                </button>
+              </div>
+              <input
+                id="sim-departure-clock"
+                type="time"
+                value={departureClock}
+                onChange={(event) => setDepartureClock(event.target.value)}
+                className="mt-2 w-full rounded-md border border-line bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+              />
+            </div>
+          )}
 
           {/* Service Date Picker (auto-resolves day group + Ciclovia) */}
           <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
@@ -590,9 +944,15 @@ export function PlanSimulator({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              {t("sim.breakdownTitle")}
+              {direction === "backward"
+                ? t("sim.breakdownTitle")
+                : t("sim.breakdownTitleForward")}
             </h2>
-            <p className="mt-0.5 text-xs text-muted">{t("sim.breakdownSubtitle")}</p>
+            <p className="mt-0.5 text-xs text-muted">
+              {direction === "backward"
+                ? t("sim.breakdownSubtitle")
+                : t("sim.breakdownSubtitleForward")}
+            </p>
           </div>
           <span className="font-mono text-[11px] tabular-nums text-faint">
             {resolvedSimDate.isSyntheticRepresentativeDate
@@ -603,7 +963,10 @@ export function PlanSimulator({
           </span>
         </div>
 
-        <ScheduleBreakdown schedule={simulatedResult} stopNamesById={stopNamesById} />
+        <ScheduleBreakdown
+          schedule={direction === "backward" ? simulatedResult : forwardResult}
+          stopNamesById={stopNamesById}
+        />
       </section>
     </div>
   );
