@@ -1,0 +1,91 @@
+import type { Metadata } from "next";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
+import { sanitizeNextPath } from "@/lib/redirect";
+
+export const metadata: Metadata = {
+  title: "Sign In"
+};
+
+export const dynamic = "force-dynamic";
+
+const ERROR_MESSAGES: Record<string, string> = {
+  oauth_denied: "Google sign-in was cancelled or denied. Please try again.",
+  missing_code: "Authentication callback was missing an authorization code.",
+  exchange_failed: "Could not establish a verified session. Please try signing in again.",
+  config_missing: "Supabase environment variables are not configured on this deployment."
+};
+
+function firstParam(value: string | string[] | undefined): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+  return undefined;
+}
+
+interface LoginPageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const params = await searchParams;
+  const errorKey = firstParam(params.error);
+  const nextPath = sanitizeNextPath(firstParam(params.next));
+  const errorMessage = errorKey
+    ? (ERROR_MESSAGES[errorKey] ?? "Authentication failed. Please try signing in again.")
+    : null;
+
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center bg-[#000000] px-4 py-12">
+      <div className="w-full max-w-sm rounded-xl border border-[#262626] bg-[#111111] p-6 sm:p-8">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#262626] bg-[#000000]">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="4" y="5" width="16" height="3" rx="1" fill="#EDE9DD" />
+              <rect x="10.5" y="8" width="3" height="11" rx="1" fill="#EDE9DD" />
+              <circle cx="6.5" cy="17" r="1.75" fill="#10B981" />
+            </svg>
+          </div>
+          <div>
+            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A1A1AA]">
+              Plane 1 / Auth Gate
+            </p>
+            <h1 className="text-lg font-semibold tracking-tight text-[#F5F5F5]">
+              TransMiTracker
+            </h1>
+          </div>
+        </div>
+
+        <p className="mt-5 text-sm leading-relaxed text-[#A1A1AA]">
+          Single-owner deterministic departure console for TransMilenio and SITP in Bogota. Sign in
+          with your authorized Google account.
+        </p>
+
+        {errorMessage ? (
+          <div
+            role="alert"
+            className="mt-5 rounded-lg border border-rose-900/80 bg-rose-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200"
+          >
+            {errorMessage}
+          </div>
+        ) : null}
+
+        <div className="mt-6">
+          <GoogleSignInButton nextPath={nextPath} />
+        </div>
+
+        <div className="mt-6 flex items-center justify-between border-t border-[#262626] pt-4 font-mono text-[11px] text-[#71717A]">
+          <span>PKCE OAuth + RLS</span>
+          <a
+            href="/api/health"
+            className="text-[#A1A1AA] underline decoration-[#262626] underline-offset-4 hover:text-[#EDE9DD]"
+          >
+            /api/health
+          </a>
+        </div>
+      </div>
+    </main>
+  );
+}

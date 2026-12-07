@@ -5,3 +5,14 @@
 :root {
   color-scheme: dark;
 }
+
+html,
+body {
+  background-color: #000000;
+  color: #ede9dd;
+}
+
+::selection {
+  background-color: #10b981;
+  color: #000000;
+}

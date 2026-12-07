@@ -104,11 +104,16 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0004_trip_checkins.sql"),
     "utf8"
   );
+  const migration0005 = await readFile(
+    path.join(MIGRATIONS_DIR, "0005_whoami_rpc.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
   await db.exec(migration0003);
   await db.exec(migration0004);
+  await db.exec(migration0005);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -1705,5 +1710,55 @@ describe("US-002 SQL migrations on PGlite", () => {
     const legacyHb = await getWorkerHeartbeat(simSql, "legacy-poller");
     assert.ok(legacyHb);
     assert.equal(legacyHb.meta_json.last_update_id, 555);
+  });
+
+  it("verifies 0005_whoami_rpc.sql authorization matrix across anon, unauthorized, inactive, and active owner", async () => {
+    // 1. anon: EXECUTE revoked -> permission denied
+    await runAsRole(db, "anon", null, async (tx) => {
+      await expectTxError(
+        tx,
+        "SELECT public.is_current_user_authorized()",
+        /permission denied/i
+      );
+    });
+
+    // 2. authenticated user NOT in app_private.authorized_accounts -> false
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+      async (tx) => {
+        const res = await tx.query<{ authorized: boolean }>(
+          "SELECT public.is_current_user_authorized() AS authorized"
+        );
+        assert.equal(res.rows[0]?.authorized, false);
+      }
+    );
+
+    // 3. authenticated user in app_private.authorized_accounts with active = false -> false
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INACTIVE_UID, email: INACTIVE_EMAIL },
+      async (tx) => {
+        const res = await tx.query<{ authorized: boolean }>(
+          "SELECT public.is_current_user_authorized() AS authorized"
+        );
+        assert.equal(res.rows[0]?.authorized, false);
+      }
+    );
+
+    // 4. authenticated active owner (case-insensitive email) -> true
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL.toUpperCase() },
+      async (tx) => {
+        const res = await tx.query<{ authorized: boolean }>(
+          "SELECT public.is_current_user_authorized() AS authorized"
+        );
+        assert.equal(res.rows[0]?.authorized, true);
+      }
+    );
   });
 });

@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src/lib",
+    "outDir": "dist/lib",
+    "noEmit": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": [
+    "src/lib/redirect.ts",
+    "src/lib/status.ts",
+    "src/lib/pairing.ts"
+  ]
+}
