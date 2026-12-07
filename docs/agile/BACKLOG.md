@@ -38,9 +38,10 @@
 ## Sprint 6 - Forward ETA Engine & Alpha Stage Formalization
 
 - **US-019** `[Done]`: Deterministic Forward ETA engine (`computeForwardEta()`) in `@transmitracker/core`, interactive PWA arrival-time calculator with "Leave now" Bogota clock snap and non-scheduled baseline delta fix, and formal `0.5.0-alpha.1` SemVer Alpha stage declaration.
+- **US-020** `[Done]`: Interactive `/llegada` (aliases `/eta`, `/arrival`) Forward ETA Telegram bot command, multi-commute inline selector (`cm:eta:<id>:now` / `<HHMM>`), quick-nudge inline controls (`+15m`, `+30m`, `Ahora`), and `setMyCommands` / `/ayuda` integration.
 
 ## Future / Icebox (Out of Current Scope)
 
 - **US-017** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
 - **US-018** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
-- **US-020** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).
+- **US-021** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).

@@ -311,4 +311,50 @@ describe("Telegram Compact Callbacks & Progressive Inline Keyboards (US-008)", (
     assert.equal(decodeInteractiveCallbackData(`cm:nadj:${SAMPLE_PLAN_ID}:999`), null);
     assert.equal(decodeInteractiveCallbackData(`cm:nauto:not-a-uuid`), null);
   });
+
+  it("round-trips US-020 /llegada menu and Forward ETA callbacks within 64 UTF-8 bytes", () => {
+    const actions: InteractiveCallbackAction[] = [
+      { type: "menu_llegada" },
+      { type: "commute_eta", commuteId: SAMPLE_PLAN_ID_UPPER, departureSec: null },
+      { type: "commute_eta", commuteId: SAMPLE_PLAN_ID, departureSec: 17 * 3600 + 30 * 60 },
+      { type: "commute_eta", commuteId: SAMPLE_PLAN_ID, departureSec: 0 }
+    ];
+
+    const expectedWire = [
+      "menu:llegada",
+      "cm:eta:a1b2c3d4e5f64789abcd0123456789ef:now",
+      "cm:eta:a1b2c3d4e5f64789abcd0123456789ef:1730",
+      "cm:eta:a1b2c3d4e5f64789abcd0123456789ef:0000"
+    ];
+
+    for (let i = 0; i < actions.length; i += 1) {
+      const action = actions[i]!;
+      const encoded = encodeInteractiveCallbackData(action);
+      assert.equal(encoded, expectedWire[i]);
+      assert.ok(Buffer.byteLength(encoded, "utf8") <= MAX_CALLBACK_DATA_BYTES);
+
+      const decoded = decodeInteractiveCallbackData(encoded);
+      const expectedDecoded =
+        "commuteId" in action ? { ...action, commuteId: SAMPLE_PLAN_ID } : action;
+      assert.deepEqual(decoded, expectedDecoded);
+    }
+
+    // Accepts canonical UUID form as well
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:eta:${SAMPLE_PLAN_ID}:now`), {
+      type: "commute_eta",
+      commuteId: SAMPLE_PLAN_ID,
+      departureSec: null
+    });
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:eta:${SAMPLE_PLAN_ID}:0745`), {
+      type: "commute_eta",
+      commuteId: SAMPLE_PLAN_ID,
+      departureSec: 7 * 3600 + 45 * 60
+    });
+
+    // Rejects invalid time tokens
+    assert.equal(decodeInteractiveCallbackData(`cm:eta:${SAMPLE_PLAN_ID}:2500`), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:eta:${SAMPLE_PLAN_ID}:1760`), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:eta:${SAMPLE_PLAN_ID}:abc`), null);
+    assert.equal(decodeInteractiveCallbackData("cm:eta:not-a-uuid:now"), null);
+  });
 });

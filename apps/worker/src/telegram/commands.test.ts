@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { PGlite } from "@electric-sql/pglite";
-import { resolveServiceDay } from "@transmitracker/core";
+import { computeForwardEta, resolveServiceDay } from "@transmitracker/core";
 import {
   createTelegramPairingRequest,
   getCommuteById,
@@ -24,10 +24,14 @@ import {
   formatActiveDaysMaskEs,
   formatAlertRuleEs,
   formatCommutesListMessage,
+  formatEtaErrorMessage,
+  formatEtaSelectorMessage,
+  formatForwardEtaMessage,
   formatHelpMessage,
   formatNotifOverviewMessage,
   formatTodayPlansMessage,
   parseArrivalTimeArgs,
+  parseEtaArgs,
   parseNotifArgs,
   parseStrictHHMMToSeconds,
   parseTelegramCommand
@@ -370,7 +374,7 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
     assert.equal(EMOJI_REGEX.test(helpMsg.text), false);
     assert.deepEqual(
       helpMsg.replyMarkup?.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
-      [["menu:hoy", "menu:rutas"]]
+      [["menu:hoy", "menu:llegada"], ["menu:rutas"]]
     );
 
     // Scheduled weekday /hoy
@@ -1229,5 +1233,475 @@ describe("Telegram Poller End-to-End Interactive Commands, Security & Callbacks 
     assert.match(String(edits[0]!.body.text), /15 min antes de salir/);
     assert.match(String(edits[1]!.body.text), /20 min antes de salir/);
     assert.match(String(edits[2]!.body.text), /20 min antes de salir/);
+  });
+});
+
+describe("Telegram /llegada Forward ETA Command & Callbacks (US-020)", () => {
+  let db: PGlite;
+  let sql: DbSql;
+
+  before(async () => {
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  it("parses /llegada, /eta, /arrival and resolves single, multi-commute, time, and error cases", () => {
+    assert.deepEqual(parseTelegramCommand("/llegada"), { kind: "eta", args: "" });
+    assert.deepEqual(parseTelegramCommand("/eta@TransMiBot 17:30"), {
+      kind: "eta",
+      args: "17:30"
+    });
+    assert.deepEqual(parseTelegramCommand("/arrival Morning 17:30"), {
+      kind: "eta",
+      args: "Morning 17:30"
+    });
+
+    const morning = makeSampleCommute({
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Morning Office",
+      enabled: true
+    });
+    const evening = makeSampleCommute({
+      id: "22222222-2222-4222-8222-222222222222",
+      name: "Evening Home",
+      enabled: true
+    });
+    const paused = makeSampleCommute({
+      id: "33333333-3333-4333-8333-333333333333",
+      name: "Morning Gym",
+      enabled: false
+    });
+
+    const nowSec = 7 * 3600 + 30 * 60;
+
+    // Single commute -> compute immediately
+    const singleNow = parseEtaArgs("", [morning], nowSec);
+    assert.equal(singleNow.ok, true);
+    if (singleNow.ok) {
+      assert.equal(singleNow.kind, "compute");
+      if (singleNow.kind === "compute") {
+        assert.equal(singleNow.commute.id, morning.id);
+        assert.equal(singleNow.departureSec, nowSec);
+        assert.equal(singleNow.isNow, true);
+      }
+    }
+
+    // 1 enabled commute among 2 -> compute immediately
+    const singleEnabled = parseEtaArgs("17:30", [morning, paused], nowSec);
+    assert.equal(singleEnabled.ok, true);
+    if (singleEnabled.ok && singleEnabled.kind === "compute") {
+      assert.equal(singleEnabled.commute.id, morning.id);
+      assert.equal(singleEnabled.departureSec, 17 * 3600 + 30 * 60);
+      assert.equal(singleEnabled.isNow, false);
+    }
+
+    // Multiple enabled commutes -> inline selector
+    const multiNow = parseEtaArgs("", [morning, evening], nowSec);
+    assert.equal(multiNow.ok, true);
+    if (multiNow.ok) {
+      assert.equal(multiNow.kind, "select");
+      if (multiNow.kind === "select") {
+        assert.equal(multiNow.departureSec, null);
+        assert.equal(multiNow.commutes.length, 2);
+      }
+    }
+
+    const multiTime = parseEtaArgs("17:30", [morning, evening], nowSec);
+    assert.equal(multiTime.ok, true);
+    if (multiTime.ok && multiTime.kind === "select") {
+      assert.equal(multiTime.departureSec, 17 * 3600 + 30 * 60);
+    }
+
+    // Substring query with and without HH:MM
+    const byQueryTime = parseEtaArgs("evening 18:15", [morning, evening], nowSec);
+    assert.equal(byQueryTime.ok, true);
+    if (byQueryTime.ok && byQueryTime.kind === "compute") {
+      assert.equal(byQueryTime.commute.id, evening.id);
+      assert.equal(byQueryTime.departureSec, 18 * 3600 + 15 * 60);
+    }
+
+    const byQueryNow = parseEtaArgs("Morning Office", [morning, evening], nowSec);
+    assert.equal(byQueryNow.ok, true);
+    if (byQueryNow.ok && byQueryNow.kind === "compute") {
+      assert.equal(byQueryNow.commute.id, morning.id);
+      assert.equal(byQueryNow.departureSec, nowSec);
+    }
+
+    // Invalid time
+    const badTime = parseEtaArgs("25:99", [morning], nowSec);
+    assert.equal(badTime.ok, false);
+    if (!badTime.ok) {
+      assert.equal(badTime.reason, "invalid_time");
+      const errMsg = formatEtaErrorMessage(badTime, [morning]);
+      assert.match(errMsg.text, /Hora inválida/);
+      assert.equal(EMOJI_REGEX.test(errMsg.text), false);
+    }
+
+    // Ambiguous query
+    const ambiguous = parseEtaArgs("Morning", [morning, paused], nowSec);
+    assert.equal(ambiguous.ok, false);
+    if (!ambiguous.ok) {
+      assert.equal(ambiguous.reason, "ambiguous_match");
+      const errMsg = formatEtaErrorMessage(ambiguous, [morning, paused]);
+      assert.match(errMsg.text, /Varios viajes coinciden/);
+      assert.match(errMsg.text, /Morning Office/);
+      assert.match(errMsg.text, /Morning Gym/);
+      assert.equal(EMOJI_REGEX.test(errMsg.text), false);
+    }
+
+    // Command menu & help integration
+    assert.ok(TELEGRAM_BOT_COMMANDS.some((c) => c.command === "llegada"));
+    const help = formatHelpMessage();
+    assert.match(help.text, /\/llegada/);
+    const helpButtons = help.replyMarkup?.inline_keyboard.flat() ?? [];
+    assert.ok(helpButtons.some((b) => b.callback_data === "menu:llegada"));
+
+    // Selector buttons all <= 64 bytes
+    const selector = formatEtaSelectorMessage([morning, evening], null);
+    for (const btn of selector.replyMarkup?.inline_keyboard.flat() ?? []) {
+      assert.ok(Buffer.byteLength(btn.callback_data, "utf8") <= MAX_CALLBACK_DATA_BYTES);
+    }
+  });
+
+  it("formats calibrated, theoretical, post-midnight rollover, and inactive_service Forward ETA replies", () => {
+    const commute = makeSampleCommute({ name: "Oficina Norte", safety_margin_min: 5 });
+    const baseLegs = [
+      { id: "leg-w", seq: 1, legType: "walk" as const, defaultMinutes: 5 },
+      {
+        id: "leg-t",
+        seq: 2,
+        legType: "transit" as const,
+        routeId: "R-GG536",
+        routeShortName: "GG536",
+        system: "zonal_urbano" as const,
+        originStopId: "S1",
+        destStopId: "S2",
+        defaultMinutes: 15
+      }
+    ];
+    const profiles = new Map([
+      [
+        "R-GG536|S1|S2|weekday|7",
+        {
+          routeId: "R-GG536",
+          originStopId: "S1",
+          destStopId: "S2",
+          dayGroup: "weekday" as const,
+          hourBucket: 7,
+          operates: true,
+          schedHeadwayMin: 10,
+          schedRuntimeMin: 12,
+          firstDepSec: 5 * 3600,
+          lastDepSec: 22 * 3600
+        }
+      ],
+      [
+        "R-GG536|S1|S2|weekday|23",
+        {
+          routeId: "R-GG536",
+          originStopId: "S1",
+          destStopId: "S2",
+          dayGroup: "weekday" as const,
+          hourBucket: 23,
+          operates: true,
+          schedHeadwayMin: 12,
+          schedRuntimeMin: 20,
+          firstDepSec: 5 * 3600,
+          lastDepSec: 23 * 3600 + 55 * 60
+        }
+      ],
+      [
+        "R-GG536|S1|S2|weekday|2",
+        {
+          routeId: "R-GG536",
+          originStopId: "S1",
+          destStopId: "S2",
+          dayGroup: "weekday" as const,
+          hourBucket: 2,
+          operates: false,
+          schedHeadwayMin: null,
+          schedRuntimeMin: null,
+          firstDepSec: null,
+          lastDepSec: null
+        }
+      ]
+    ]);
+
+    // Theoretical mode
+    const theoreticalEta = computeForwardEta(
+      {
+        departureSec: 7 * 3600 + 30 * 60,
+        serviceDate: "2026-07-08",
+        legs: baseLegs,
+        safetyMarginMin: 5
+      },
+      profiles
+    );
+    const theoreticalMsg = formatForwardEtaMessage(commute, theoreticalEta);
+    assert.match(theoreticalMsg.text, /\[Teórico\]/);
+    assert.match(theoreticalMsg.text, /Llegada estimada:/);
+    assert.match(theoreticalMsg.text, /Con margen confiable:/);
+    assert.match(theoreticalMsg.text, /Con colchón completo:/);
+    assert.match(theoreticalMsg.text, /Caminata/);
+    assert.match(theoreticalMsg.text, /GG536/);
+    assert.equal(EMOJI_REGEX.test(theoreticalMsg.text), false);
+
+    // Calibrated mode
+    const calibrations = new Map([
+      [
+        "leg-t|weekday|7",
+        { nValid: 6, ewmaBiasMin: 2.5, robustSigmaMin: 2.0, rollingP85Min: 15 }
+      ]
+    ]);
+    const calibratedEta = computeForwardEta(
+      {
+        departureSec: 7 * 3600 + 30 * 60,
+        serviceDate: "2026-07-08",
+        legs: baseLegs,
+        safetyMarginMin: 5
+      },
+      profiles,
+      calibrations
+    );
+    const calibratedMsg = formatForwardEtaMessage(commute, calibratedEta);
+    assert.match(calibratedMsg.text, /\[Calibrado\]/);
+    assert.equal(EMOJI_REGEX.test(calibratedMsg.text), false);
+
+    // Post-midnight rollover (+1d)
+    const rolloverEta = computeForwardEta(
+      {
+        departureSec: 23 * 3600 + 45 * 60,
+        serviceDate: "2026-07-08",
+        legs: baseLegs,
+        safetyMarginMin: 5
+      },
+      profiles
+    );
+    const rolloverMsg = formatForwardEtaMessage(commute, rolloverEta);
+    assert.match(rolloverMsg.text, /\(\+1d\)/);
+    assert.equal(EMOJI_REGEX.test(rolloverMsg.text), false);
+
+    // Inactive service warning
+    const inactiveEta = computeForwardEta(
+      {
+        departureSec: 2 * 3600,
+        serviceDate: "2026-07-08",
+        legs: baseLegs,
+        safetyMarginMin: 5
+      },
+      profiles
+    );
+    const inactiveMsg = formatForwardEtaMessage(commute, inactiveEta);
+    assert.match(inactiveMsg.text, /\[Sin servicio\]/);
+    assert.match(inactiveMsg.text, /Sin servicio activo en este horario/);
+    assert.match(inactiveMsg.text, /GG536/);
+    assert.equal(EMOJI_REGEX.test(inactiveMsg.text), false);
+  });
+
+  it("rejects unverified chats and executes read-only /llegada + inline +15m/+30m/Ahora callbacks E2E", async () => {
+    const fixedNow = new Date("2026-07-08T12:30:00.000Z"); // 07:30 COT Wednesday
+    const verifiedChatId = "888888";
+    const intruderChatId = "777777";
+
+    // Seed verified Telegram channel, tracked route, commute, legs, and profile
+    await db.exec(`
+      INSERT INTO public.notification_channels (type, active, verified, destination_json)
+      VALUES ('telegram', true, true, '{"chat_id": "${verifiedChatId}"}'::jsonb);
+
+      INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+      VALUES ('R-US020', 'GG536', ARRAY['GG536'], 'zonal_urbano');
+
+      INSERT INTO public.tracked_stops (stop_id, name, lat, lon)
+      VALUES ('S-A', 'Parada A', 4.65, -74.06), ('S-B', 'Parada B', 4.68, -74.05);
+    `);
+
+    const commuteRes = await db.query<{ id: string }>(`
+      INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+      VALUES ('Morning Office', 28800, 62, 5, 1.40, true)
+      RETURNING id
+    `);
+    const commuteId = commuteRes.rows[0]!.id;
+
+    await db.query(
+      `
+      INSERT INTO public.commute_legs (commute_id, seq, leg_type, default_minutes)
+      VALUES ($1, 1, 'walk', 5)
+    `,
+      [commuteId]
+    );
+    await db.query(
+      `
+      INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+      VALUES ($1, 2, 'transit', 'R-US020', 'S-A', 'S-B', 15)
+    `,
+      [commuteId]
+    );
+
+    await db.exec(`
+      INSERT INTO public.route_leg_profiles (
+        route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket,
+        operates, sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec
+      ) VALUES
+        ('R-US020', 'S-A', 'S-B', 'weekday', 7, true, 10, 12, 18000, 79200),
+        ('R-US020', 'S-A', 'S-B', 'weekday', 8, true, 10, 12, 18000, 79200)
+    `);
+
+    // 1) Intruder rejected for /llegada and cm:eta callback
+    const intruderUpdates: TelegramUpdate[] = [
+      {
+        update_id: 601,
+        message: {
+          message_id: 1,
+          date: 1700000000,
+          chat: { id: Number(intruderChatId), type: "private" },
+          text: "/llegada"
+        }
+      },
+      {
+        update_id: 602,
+        callback_query: {
+          id: "cb-intruder-eta",
+          from: { id: 777777, is_bot: false, first_name: "Intruder" },
+          message: {
+            message_id: 2,
+            date: 1700000000,
+            chat: { id: Number(intruderChatId), type: "private" }
+          },
+          data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId,
+            departureSec: null
+          })
+        }
+      }
+    ];
+
+    const intruderServer = createMockTelegramServer([intruderUpdates]);
+    const intruderApi = new TelegramBotClient({
+      token: "test-token",
+      fetchFn: intruderServer.fetchFn
+    });
+    const intruderRes = await runTelegramPollOnce({
+      sql,
+      api: intruderApi,
+      workerName: "us020-intruder-poller",
+      pollTimeoutSec: 1,
+      now: () => fixedNow
+    });
+    assert.equal(intruderRes.unauthorizedIgnoredCount, 2);
+    assert.equal(intruderRes.commandsHandledCount, 0);
+    assert.equal(intruderRes.callbacksHandledCount, 0);
+    const intruderSend = intruderServer.calls.find((c) => c.method === "sendMessage");
+    assert.equal(intruderSend?.body.text, UNAUTHORIZED_CHAT_REPLY);
+
+    // 2) Verified owner runs /llegada, then taps +15m, +30m, and Ahora callbacks
+    let refreshCount = 0;
+    const ownerUpdates: TelegramUpdate[] = [
+      {
+        update_id: 701,
+        message: {
+          message_id: 10,
+          date: 1700000000,
+          chat: { id: Number(verifiedChatId), type: "private" },
+          text: "/llegada"
+        }
+      },
+      {
+        update_id: 702,
+        callback_query: {
+          id: "cb-eta-15",
+          from: { id: 888888, is_bot: false, first_name: "Owner" },
+          message: {
+            message_id: 10,
+            date: 1700000000,
+            chat: { id: Number(verifiedChatId), type: "private" }
+          },
+          data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId,
+            departureSec: 7 * 3600 + 45 * 60
+          })
+        }
+      },
+      {
+        update_id: 703,
+        callback_query: {
+          id: "cb-eta-30",
+          from: { id: 888888, is_bot: false, first_name: "Owner" },
+          message: {
+            message_id: 10,
+            date: 1700000000,
+            chat: { id: Number(verifiedChatId), type: "private" }
+          },
+          data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId,
+            departureSec: 8 * 3600
+          })
+        }
+      },
+      {
+        update_id: 704,
+        callback_query: {
+          id: "cb-eta-now",
+          from: { id: 888888, is_bot: false, first_name: "Owner" },
+          message: {
+            message_id: 10,
+            date: 1700000000,
+            chat: { id: Number(verifiedChatId), type: "private" }
+          },
+          data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId,
+            departureSec: null
+          })
+        }
+      }
+    ];
+
+    const ownerServer = createMockTelegramServer([ownerUpdates]);
+    const ownerApi = new TelegramBotClient({
+      token: "test-token",
+      fetchFn: ownerServer.fetchFn
+    });
+    const ownerRes = await runTelegramPollOnce({
+      sql,
+      api: ownerApi,
+      workerName: "us020-owner-poller",
+      pollTimeoutSec: 1,
+      now: () => fixedNow,
+      refreshEvaluator: async () => {
+        refreshCount += 1;
+      }
+    });
+
+    assert.equal(ownerRes.commandsHandledCount, 1);
+    assert.equal(ownerRes.callbacksHandledCount, 3);
+
+    // Strictly read-only: evaluator never triggered, no plans or outbox rows created
+    assert.equal(refreshCount, 0);
+    const plansCount = await db.query("SELECT id FROM public.commute_plans_today");
+    assert.equal(plansCount.rows.length, 0);
+    const outboxCount = await db.query("SELECT id FROM public.notification_outbox");
+    assert.equal(outboxCount.rows.length, 0);
+
+    const sent = ownerServer.calls.filter((c) => c.method === "sendMessage");
+    assert.equal(sent.length, 1);
+    assert.match(String(sent[0]!.body.text), /Salida: <code>07:30 COT<\/code>/);
+    assert.match(String(sent[0]!.body.text), /GG536/);
+
+    const edits = ownerServer.calls.filter((c) => c.method === "editMessageText");
+    assert.equal(edits.length, 3);
+    assert.match(String(edits[0]!.body.text), /Salida: <code>07:45 COT<\/code>/);
+    assert.match(String(edits[1]!.body.text), /Salida: <code>08:00 COT<\/code>/);
+    assert.match(String(edits[2]!.body.text), /Salida: <code>07:30 COT<\/code>/);
+
+    const answers = ownerServer.calls.filter((c) => c.method === "answerCallbackQuery");
+    assert.equal(answers.length, 3);
   });
 });
