@@ -121,6 +121,13 @@ html,
 body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (display-mode: standalone) {
+  body {
+    overscroll-behavior-y: none;
+  }
 }
 
 .tabular-nums {

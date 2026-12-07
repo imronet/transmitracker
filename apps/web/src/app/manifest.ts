@@ -5,12 +5,14 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "TransMiTracker",
     short_name: "TransMiTracker",
     description:
-      "Personal deterministic departure alerts for TransMilenio and SITP in Bogota, Colombia.",
+      "Planeador deterministico de transporte publico para Bogota (TransMilenio + SITP).",
     start_url: "/",
+    scope: "/",
     display: "standalone",
+    orientation: "portrait",
     background_color: "#000000",
     theme_color: "#000000",
-    orientation: "portrait",
+    lang: "es-CO",
     icons: [
       {
         src: "/icons/icon-192.png",
@@ -29,12 +31,6 @@ export default function manifest(): MetadataRoute.Manifest {
         sizes: "512x512",
         type: "image/png",
         purpose: "maskable"
-      },
-      {
-        src: "/icons/icon.svg",
-        sizes: "any",
-        type: "image/svg+xml",
-        purpose: "any"
       }
     ]
   };
