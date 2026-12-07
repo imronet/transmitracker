@@ -21,9 +21,12 @@ export type CallbackAction =
 export type InteractiveCallbackAction =
   | { type: "menu_hoy" }
   | { type: "menu_rutas" }
+  | { type: "menu_notif" }
   | { type: "commute_toggle"; commuteId: string }
   | { type: "commute_adjust_arrival"; commuteId: string; deltaMin: number }
-  | { type: "commute_plan"; commuteId: string };
+  | { type: "commute_plan"; commuteId: string }
+  | { type: "commute_adjust_alert_lead"; commuteId: string; deltaMin: number }
+  | { type: "commute_reset_alert_auto"; commuteId: string };
 
 export interface TransitLegButtonDescriptor {
   seq: number;
@@ -182,11 +185,14 @@ export function decodeCallbackData(raw: string): CallbackAction | null {
 /**
  * Encodes an interactive bot menu or commute-control callback action into a
  * compact Telegram wire payload (strictly validated <= 64 UTF-8 bytes):
- * - `menu:hoy`                       (8 bytes)
- * - `menu:rutas`                     (10 bytes)
- * - `cm:tgl:<commuteHex>`            (39 bytes)
- * - `cm:adj:<commuteHex>:<deltaMin>` (42-44 bytes)
- * - `cm:plan:<commuteHex>`           (40 bytes)
+ * - `menu:hoy`                        (8 bytes)
+ * - `menu:rutas`                      (10 bytes)
+ * - `menu:notif`                      (10 bytes)
+ * - `cm:tgl:<commuteHex>`             (39 bytes)
+ * - `cm:adj:<commuteHex>:<deltaMin>`  (42-44 bytes)
+ * - `cm:plan:<commuteHex>`            (40 bytes)
+ * - `cm:nadj:<commuteHex>:<deltaMin>` (42-45 bytes)
+ * - `cm:nauto:<commuteHex>`           (41 bytes)
  */
 export function encodeInteractiveCallbackData(action: InteractiveCallbackAction): string {
   let encoded: string;
@@ -197,6 +203,9 @@ export function encodeInteractiveCallbackData(action: InteractiveCallbackAction)
       break;
     case "menu_rutas":
       encoded = "menu:rutas";
+      break;
+    case "menu_notif":
+      encoded = "menu:notif";
       break;
     case "commute_toggle":
       encoded = `cm:tgl:${uuidToCompactHex(action.commuteId)}`;
@@ -209,6 +218,15 @@ export function encodeInteractiveCallbackData(action: InteractiveCallbackAction)
     }
     case "commute_plan":
       encoded = `cm:plan:${uuidToCompactHex(action.commuteId)}`;
+      break;
+    case "commute_adjust_alert_lead": {
+      const delta = validateDeltaMinutes(action.deltaMin);
+      const signed = delta > 0 ? `+${String(delta)}` : String(delta);
+      encoded = `cm:nadj:${uuidToCompactHex(action.commuteId)}:${signed}`;
+      break;
+    }
+    case "commute_reset_alert_auto":
+      encoded = `cm:nauto:${uuidToCompactHex(action.commuteId)}`;
       break;
   }
 
@@ -233,6 +251,9 @@ export function decodeInteractiveCallbackData(raw: string): InteractiveCallbackA
   if (raw === "menu:rutas") {
     return { type: "menu_rutas" };
   }
+  if (raw === "menu:notif") {
+    return { type: "menu_notif" };
+  }
 
   const parts = raw.split(":");
   if (parts[0] !== "cm") {
@@ -256,10 +277,13 @@ export function decodeInteractiveCallbackData(raw: string): InteractiveCallbackA
     if (subcommand === "plan") {
       return { type: "commute_plan", commuteId };
     }
+    if (subcommand === "nauto") {
+      return { type: "commute_reset_alert_auto", commuteId };
+    }
     return null;
   }
 
-  if (parts.length === 4 && subcommand === "adj") {
+  if (parts.length === 4 && (subcommand === "adj" || subcommand === "nadj")) {
     const deltaRaw = parts[3];
     if (!deltaRaw || !SIGNED_DELTA_MIN_PATTERN.test(deltaRaw)) {
       return null;
@@ -268,7 +292,10 @@ export function decodeInteractiveCallbackData(raw: string): InteractiveCallbackA
     if (!Number.isInteger(deltaMin) || deltaMin === 0 || deltaMin < -180 || deltaMin > 180) {
       return null;
     }
-    return { type: "commute_adjust_arrival", commuteId, deltaMin };
+    if (subcommand === "adj") {
+      return { type: "commute_adjust_arrival", commuteId, deltaMin };
+    }
+    return { type: "commute_adjust_alert_lead", commuteId, deltaMin };
   }
 
   return null;

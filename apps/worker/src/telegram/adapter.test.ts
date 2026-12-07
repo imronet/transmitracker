@@ -148,6 +148,28 @@ describe("Telegram ChannelAdapter & Message Formatting (US-008)", () => {
     assert.match(t0, /^\[LEAVE NOW\] Morning Office B11 \[Calibrated\]/);
     assert.equal(EMOJI_REGEX.test(t0), false);
 
+    const scheduledLead = formatDepartureAlertMessage(
+      createSamplePayload({
+        stage: "scheduled",
+        mode: "calibrated_schedule",
+        alertLeadMin: 20,
+        alertFixedSec: null
+      })
+    );
+    assert.match(scheduledLead, /^\[T-20\] Morning Office B11 \[Calibrated\]/);
+    assert.equal(EMOJI_REGEX.test(scheduledLead), false);
+
+    const scheduledFixed = formatDepartureAlertMessage(
+      createSamplePayload({
+        stage: "scheduled",
+        mode: "calibrated_schedule",
+        alertLeadMin: 20,
+        alertFixedSec: 7 * 3600 + 15 * 60
+      })
+    );
+    assert.match(scheduledFixed, /^\[07:15 COT\] Morning Office B11 \[Calibrated\]/);
+    assert.equal(EMOJI_REGEX.test(scheduledFixed), false);
+
     const inactive = formatDepartureAlertMessage(
       createSamplePayload({
         stage: "inactive_service",

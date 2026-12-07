@@ -269,4 +269,46 @@ describe("Telegram Compact Callbacks & Progressive Inline Keyboards (US-008)", (
       RangeError
     );
   });
+
+  it("round-trips US-016 /notif menu and inline alert-timing callbacks within 64 UTF-8 bytes", () => {
+    const actions: InteractiveCallbackAction[] = [
+      { type: "menu_notif" },
+      { type: "commute_adjust_alert_lead", commuteId: SAMPLE_PLAN_ID_UPPER, deltaMin: -5 },
+      { type: "commute_adjust_alert_lead", commuteId: SAMPLE_PLAN_ID, deltaMin: 5 },
+      { type: "commute_reset_alert_auto", commuteId: SAMPLE_PLAN_ID_UPPER }
+    ];
+
+    const expectedWire = [
+      "menu:notif",
+      "cm:nadj:a1b2c3d4e5f64789abcd0123456789ef:-5",
+      "cm:nadj:a1b2c3d4e5f64789abcd0123456789ef:+5",
+      "cm:nauto:a1b2c3d4e5f64789abcd0123456789ef"
+    ];
+
+    for (let i = 0; i < actions.length; i += 1) {
+      const action = actions[i]!;
+      const encoded = encodeInteractiveCallbackData(action);
+      assert.equal(encoded, expectedWire[i]);
+      assert.ok(Buffer.byteLength(encoded, "utf8") <= MAX_CALLBACK_DATA_BYTES);
+
+      const decoded = decodeInteractiveCallbackData(encoded);
+      const expectedDecoded =
+        "commuteId" in action ? { ...action, commuteId: SAMPLE_PLAN_ID } : action;
+      assert.deepEqual(decoded, expectedDecoded);
+    }
+
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:nadj:${SAMPLE_PLAN_ID}:5`), {
+      type: "commute_adjust_alert_lead",
+      commuteId: SAMPLE_PLAN_ID,
+      deltaMin: 5
+    });
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:nauto:${SAMPLE_PLAN_ID}`), {
+      type: "commute_reset_alert_auto",
+      commuteId: SAMPLE_PLAN_ID
+    });
+
+    assert.equal(decodeInteractiveCallbackData(`cm:nadj:${SAMPLE_PLAN_ID}:0`), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:nadj:${SAMPLE_PLAN_ID}:999`), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:nauto:not-a-uuid`), null);
+  });
 });

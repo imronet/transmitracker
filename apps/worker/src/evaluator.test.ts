@@ -5,6 +5,7 @@ import type { DbSql } from "@transmitracker/db";
 import {
   EVALUATOR_WORKER_NAME,
   bogotaServiceDateSecToUtcDate,
+  computeScheduledAlertAt,
   isCommuteActiveOnDay,
   runEvaluatorTick,
   type NotificationAlertPayload
@@ -291,5 +292,184 @@ describe("Schedule Evaluator (US-007)", () => {
       new Date("2026-07-13T13:00:00.000Z")
     );
     assert.equal(afterTarget.notificationsEnqueuedCount, 0);
+  });
+
+  it("computes dynamic lead time vs fixed clock and reschedules unsent pending outbox alerts without duplicates or altering sent rows (US-016)", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+
+    // 1. Pure computation checks: dynamic vs fixed (and previous-day wrap)
+    const sampleLeaveUtc = bogotaServiceDateSecToUtcDate("2026-07-14", 7 * 3600 + 15 * 60, 0);
+    const dynamic20 = computeScheduledAlertAt({
+      serviceDate: "2026-07-14",
+      computedLeaveAt: sampleLeaveUtc,
+      alertLeadMin: 20,
+      alertFixedSec: null
+    });
+    assert.equal(dynamic20.mode, "dynamic");
+    assert.equal(dynamic20.scheduledAlertClock, "06:55");
+    assert.equal(dynamic20.scheduledAlertDayOffset, 0);
+    assert.equal(
+      dynamic20.scheduledAlertAt.getTime(),
+      sampleLeaveUtc.getTime() - 20 * 60_000
+    );
+
+    const fixed0710 = computeScheduledAlertAt({
+      serviceDate: "2026-07-14",
+      computedLeaveAt: sampleLeaveUtc,
+      alertLeadMin: 20,
+      alertFixedSec: 7 * 3600 + 10 * 60
+    });
+    assert.equal(fixed0710.mode, "fixed");
+    assert.equal(fixed0710.scheduledAlertClock, "07:10");
+    assert.equal(
+      fixed0710.scheduledAlertAt.toISOString(),
+      "2026-07-14T12:10:00.000Z"
+    );
+
+    // Overnight wrap: leave at 00:10 Bogota with 30m lead -> 23:40 previous day
+    const earlyLeaveUtc = bogotaServiceDateSecToUtcDate("2026-07-14", 10 * 60, 0);
+    const wrapped = computeScheduledAlertAt({
+      serviceDate: "2026-07-14",
+      computedLeaveAt: earlyLeaveUtc,
+      alertLeadMin: 30,
+      alertFixedSec: null
+    });
+    assert.equal(wrapped.scheduledAlertClock, "23:40");
+    assert.equal(wrapped.scheduledAlertDayOffset, -1);
+
+    // 2. Integration on PGlite with Morning Office B11 on Tuesday 2026-07-14
+    const commuteRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.commutes WHERE name = 'Morning Office B11' LIMIT 1`
+    );
+    const commuteId = commuteRes.rows[0]!.id;
+
+    // Reset to default 30m dynamic lead and obtain computed leaveAt
+    await db.query(
+      `UPDATE public.commutes
+       SET alert_lead_min = 30, alert_fixed_sec = NULL, target_arrival_sec = 28800, enabled = true
+       WHERE id = $1::uuid`,
+      [commuteId]
+    );
+    await runEvaluatorTick({ sql }, new Date("2026-07-14T10:00:00.000Z"));
+    const planRes = await db.query<{ computed_leave_at: Date }>(
+      `SELECT computed_leave_at
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    const leaveAt = new Date(planRes.rows[0]!.computed_leave_at);
+
+    // Switch to dynamic 20m lead: at leaveAt - 25m -> 0 alerts enqueued
+    await db.query(
+      `UPDATE public.commutes SET alert_lead_min = 20, alert_fixed_sec = NULL WHERE id = $1::uuid`,
+      [commuteId]
+    );
+    const beforeLead20 = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 25 * 60_000)
+    );
+    assert.equal(beforeLead20.notificationsEnqueuedCount, 0);
+
+    // At leaveAt - 19m -> 1 primary 'scheduled' alert enqueued with scheduled_for = leaveAt - 20m
+    const atLead20 = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 19 * 60_000)
+    );
+    assert.equal(atLead20.notificationsEnqueuedCount, 1);
+
+    const rowsAfterLead20 = await db.query<{
+      id: string;
+      dedupe_key: string;
+      scheduled_for: Date;
+      status: string;
+      payload_json: NotificationAlertPayload;
+    }>(`SELECT id, dedupe_key, scheduled_for, status, payload_json FROM public.notification_outbox`);
+    assert.equal(rowsAfterLead20.rows.length, 1);
+    const initialOutboxId = rowsAfterLead20.rows[0]!.id;
+    assert.match(rowsAfterLead20.rows[0]!.dedupe_key, /:2026-07-14:scheduled:/);
+    assert.equal(
+      new Date(rowsAfterLead20.rows[0]!.scheduled_for).getTime(),
+      leaveAt.getTime() - 20 * 60_000
+    );
+    assert.equal(rowsAfterLead20.rows[0]!.payload_json.alertLeadMin, 20);
+    assert.equal(rowsAfterLead20.rows[0]!.payload_json.alertFixedSec, null);
+
+    // Before outbox sends it, user switches to fixed clock 07:10 COT (future relative to leaveAt - 19m)
+    const fixed0710Sec = 7 * 3600 + 10 * 60;
+    const expectedFixedUtc = bogotaServiceDateSecToUtcDate("2026-07-14", fixed0710Sec, 0);
+    await db.query(
+      `UPDATE public.commutes SET alert_fixed_sec = $2 WHERE id = $1::uuid`,
+      [commuteId, fixed0710Sec]
+    );
+    const rescheduleTick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 19 * 60_000)
+    );
+    assert.equal(rescheduleTick.notificationsEnqueuedCount, 0);
+    assert.equal(rescheduleTick.notificationsRescheduledCount, 1);
+
+    // Same single row updated in place -> 0 duplicates, updated scheduled_for and payload
+    const rowsAfterFixed = await db.query<{
+      id: string;
+      dedupe_key: string;
+      scheduled_for: Date;
+      payload_json: NotificationAlertPayload;
+    }>(`SELECT id, dedupe_key, scheduled_for, payload_json FROM public.notification_outbox`);
+    assert.equal(rowsAfterFixed.rows.length, 1);
+    assert.equal(rowsAfterFixed.rows[0]!.id, initialOutboxId);
+    assert.equal(
+      new Date(rowsAfterFixed.rows[0]!.scheduled_for).getTime(),
+      expectedFixedUtc.getTime()
+    );
+    assert.equal(rowsAfterFixed.rows[0]!.payload_json.alertFixedSec, fixed0710Sec);
+
+    // If user sets a past fixed clock (05:00 COT while now is ~07:00), obsolete pending row is removed
+    await db.query(
+      `UPDATE public.commutes SET alert_fixed_sec = $2 WHERE id = $1::uuid`,
+      [commuteId, 5 * 3600]
+    );
+    const pastFixedTick = await runEvaluatorTick(
+      { sql },
+      new Date(leaveAt.getTime() - 18 * 60_000)
+    );
+    assert.equal(pastFixedTick.notificationsEnqueuedCount, 0);
+    const rowsAfterPast = await db.query("SELECT id FROM public.notification_outbox");
+    assert.equal(rowsAfterPast.rows.length, 0);
+
+    // Already-sent notifications are NEVER altered or duplicated when alert timing changes
+    await db.query(
+      `UPDATE public.commutes SET alert_fixed_sec = $2 WHERE id = $1::uuid`,
+      [commuteId, fixed0710Sec]
+    );
+    const fixedDueTick = await runEvaluatorTick(
+      { sql },
+      new Date(expectedFixedUtc.getTime() + 60_000)
+    );
+    assert.equal(fixedDueTick.notificationsEnqueuedCount, 1);
+
+    await db.query(
+      `UPDATE public.notification_outbox SET status = 'sent', sent_at = now()`
+    );
+
+    // User changes fixed clock to 07:12 COT after 07:10 was already sent -> sent row stays untouched
+    await db.query(
+      `UPDATE public.commutes SET alert_fixed_sec = $2 WHERE id = $1::uuid`,
+      [commuteId, 7 * 3600 + 12 * 60]
+    );
+    const afterSentChangeTick = await runEvaluatorTick(
+      { sql },
+      new Date(bogotaServiceDateSecToUtcDate("2026-07-14", 7 * 3600 + 12 * 60, 0).getTime() + 30_000)
+    );
+    assert.equal(afterSentChangeTick.notificationsEnqueuedCount, 0);
+    const sentRows = await db.query<{
+      status: string;
+      scheduled_for: Date;
+    }>(`SELECT status, scheduled_for FROM public.notification_outbox`);
+    assert.equal(sentRows.rows.length, 1);
+    assert.equal(sentRows.rows[0]!.status, "sent");
+    assert.equal(
+      new Date(sentRows.rows[0]!.scheduled_for).getTime(),
+      expectedFixedUtc.getTime()
+    );
   });
 });

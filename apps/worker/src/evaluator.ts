@@ -4,6 +4,7 @@ import {
   buildCalibrationKey,
   buildProfileKey,
   computeBackwardSchedule,
+  formatSecondsToClock,
   resolveServiceDay,
   toBogotaDateParts,
   type CommuteLegInput,
@@ -16,24 +17,30 @@ import {
   type ServiceDayInfo
 } from "@transmitracker/core";
 import {
+  DEFAULT_ALERT_LEAD_MIN,
+  deletePendingOutboxRowsByIds,
   enqueueNotification,
   listHolidayOverrides,
+  listPendingOutboxForCommuteDate,
   loadEvaluationContext,
+  reschedulePendingOutboxRow,
   upsertCommutePlanToday,
   upsertWorkerHeartbeat,
   type CommuteWithLegs,
   type DbSql,
   type JsonObject,
+  type NotificationOutboxRow,
   type PlanMode,
   type TrackedRouteInfo
 } from "@transmitracker/db";
 import type { WorkerLogger } from "./logger.js";
 
+export { DEFAULT_ALERT_LEAD_MIN };
 export const EVALUATOR_WORKER_NAME = "evaluator";
 
 /**
  * Staggered departure alert stages relative to `recommendedLeaveAt`:
- * - `t30`: 30 minutes before recommended departure
+ * - `t30`: 30 minutes before recommended departure (default primary lead)
  * - `t10`: 10 minutes before recommended departure
  * - `t0`: at recommended departure time
  */
@@ -43,7 +50,9 @@ export const ALERT_STAGE_OFFSETS_MIN = [
   { stage: "t0", minutesBeforeLeave: 0 }
 ] as const;
 
-export type DepartureAlertStage = (typeof ALERT_STAGE_OFFSETS_MIN)[number]["stage"];
+export type DepartureAlertStage =
+  | (typeof ALERT_STAGE_OFFSETS_MIN)[number]["stage"]
+  | "scheduled";
 export type AlertStage = DepartureAlertStage | "inactive_service";
 
 /**
@@ -91,6 +100,8 @@ export interface NotificationAlertPayload {
   recommendedLeaveSec: number | null;
   recommendedLeaveClock: string | null;
   totalBudgetedMin: number;
+  alertLeadMin?: number | undefined;
+  alertFixedSec?: number | null | undefined;
   transitLegs: AlertTransitLegDescriptor[];
   breakdown: {
     totalMeanMin: number;
@@ -118,9 +129,205 @@ export interface EvaluatorTickSummary {
   notificationsEvaluatedCount: number;
   notificationsEnqueuedCount: number;
   notificationsDeduplicatedCount: number;
+  notificationsRescheduledCount: number;
   skippedCommutesCount: number;
   activeChannelsCount: number;
   durationMs: number;
+}
+
+export interface ComputedAlertSchedule {
+  mode: "fixed" | "dynamic";
+  scheduledAlertAt: Date;
+  scheduledAlertClock: string;
+  scheduledAlertDayOffset: number;
+  alertLeadMin: number;
+  alertFixedSec: number | null;
+}
+
+export interface PlannedAlertStage {
+  stage: AlertStage;
+  scheduledFor: Date;
+  isPrimary: boolean;
+  graceCutoffMs: number;
+  exclusiveCutoff?: boolean | undefined;
+}
+
+/**
+ * Computes the primary scheduled notification timestamp for an active commute on
+ * `serviceDate` ("YYYY-MM-DD" in America/Bogota):
+ * - Fixed mode (`alertFixedSec !== null`): today's Bogota service date at `alertFixedSec`.
+ * - Dynamic mode (`alertFixedSec === null`): `computedLeaveAt - alertLeadMin * 60s`.
+ */
+export function computeScheduledAlertAt(params: {
+  serviceDate: string;
+  computedLeaveAt: Date;
+  alertLeadMin: number;
+  alertFixedSec: number | null;
+}): ComputedAlertSchedule {
+  const leadMin = Number.isInteger(params.alertLeadMin)
+    ? params.alertLeadMin
+    : DEFAULT_ALERT_LEAD_MIN;
+
+  if (params.alertFixedSec !== null) {
+    const scheduledAlertAt = bogotaServiceDateSecToUtcDate(
+      params.serviceDate,
+      params.alertFixedSec,
+      0
+    );
+    return {
+      mode: "fixed",
+      scheduledAlertAt,
+      scheduledAlertClock: formatSecondsToClock(params.alertFixedSec).slice(0, 5),
+      scheduledAlertDayOffset: 0,
+      alertLeadMin: leadMin,
+      alertFixedSec: params.alertFixedSec
+    };
+  }
+
+  const scheduledAlertAt = new Date(params.computedLeaveAt.getTime() - leadMin * 60_000);
+  const bogotaParts = toBogotaDateParts(scheduledAlertAt);
+  const scheduledAlertDayOffset =
+    bogotaParts.isoDate < params.serviceDate
+      ? -1
+      : bogotaParts.isoDate > params.serviceDate
+        ? 1
+        : 0;
+
+  return {
+    mode: "dynamic",
+    scheduledAlertAt,
+    scheduledAlertClock: formatSecondsToClock(bogotaParts.secondsOfDay).slice(0, 5),
+    scheduledAlertDayOffset,
+    alertLeadMin: leadMin,
+    alertFixedSec: null
+  };
+}
+
+/**
+ * Computes the ordered alert stages for a commute on `serviceDate` based on its
+ * configured `alert_lead_min` / `alert_fixed_sec` and evaluated `ScheduleResult`.
+ */
+export function computePlannedAlertStages(params: {
+  serviceDate: string;
+  targetArrivalUtc: Date;
+  computedLeaveAt: Date;
+  schedule: ScheduleResult;
+  alertLeadMin: number;
+  alertFixedSec: number | null;
+}): PlannedAlertStage[] {
+  if (
+    params.schedule.mode === "inactive_service" ||
+    params.schedule.recommendedLeaveSec === null
+  ) {
+    const windowStartMs =
+      params.targetArrivalUtc.getTime() - INACTIVE_SERVICE_WARNING_LEAD_MIN * 60 * 1000;
+    return [
+      {
+        stage: "inactive_service",
+        scheduledFor: new Date(windowStartMs),
+        isPrimary: true,
+        graceCutoffMs: params.targetArrivalUtc.getTime(),
+        exclusiveCutoff: true
+      }
+    ];
+  }
+
+  const primary = computeScheduledAlertAt({
+    serviceDate: params.serviceDate,
+    computedLeaveAt: params.computedLeaveAt,
+    alertLeadMin: params.alertLeadMin,
+    alertFixedSec: params.alertFixedSec
+  });
+
+  if (primary.mode === "fixed") {
+    return [
+      {
+        stage: "scheduled",
+        scheduledFor: primary.scheduledAlertAt,
+        isPrimary: true,
+        graceCutoffMs: primary.scheduledAlertAt.getTime() + DEPARTURE_ALERT_GRACE_MIN * 60 * 1000
+      }
+    ];
+  }
+
+  const leaveAtMs = params.computedLeaveAt.getTime();
+  const graceCutoffMs = leaveAtMs + DEPARTURE_ALERT_GRACE_MIN * 60 * 1000;
+  const leadMin = primary.alertLeadMin;
+
+  if (leadMin === 30) {
+    return [
+      {
+        stage: "t30",
+        scheduledFor: new Date(leaveAtMs - 30 * 60 * 1000),
+        isPrimary: true,
+        graceCutoffMs
+      },
+      {
+        stage: "t10",
+        scheduledFor: new Date(leaveAtMs - 10 * 60 * 1000),
+        isPrimary: false,
+        graceCutoffMs
+      },
+      {
+        stage: "t0",
+        scheduledFor: new Date(leaveAtMs),
+        isPrimary: false,
+        graceCutoffMs
+      }
+    ];
+  }
+
+  if (leadMin === 10) {
+    return [
+      {
+        stage: "t10",
+        scheduledFor: new Date(leaveAtMs - 10 * 60 * 1000),
+        isPrimary: true,
+        graceCutoffMs
+      },
+      {
+        stage: "t0",
+        scheduledFor: new Date(leaveAtMs),
+        isPrimary: false,
+        graceCutoffMs
+      }
+    ];
+  }
+
+  if (leadMin === 0) {
+    return [
+      {
+        stage: "t0",
+        scheduledFor: new Date(leaveAtMs),
+        isPrimary: true,
+        graceCutoffMs
+      }
+    ];
+  }
+
+  const stages: PlannedAlertStage[] = [
+    {
+      stage: "scheduled",
+      scheduledFor: primary.scheduledAlertAt,
+      isPrimary: true,
+      graceCutoffMs
+    }
+  ];
+  if (leadMin > 10) {
+    stages.push({
+      stage: "t10",
+      scheduledFor: new Date(leaveAtMs - 10 * 60 * 1000),
+      isPrimary: false,
+      graceCutoffMs
+    });
+  }
+  stages.push({
+    stage: "t0",
+    scheduledFor: new Date(leaveAtMs),
+    isPrimary: false,
+    graceCutoffMs
+  });
+  return stages;
 }
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -278,6 +485,8 @@ function buildAlertPayload(
     recommendedLeaveSec: schedule.recommendedLeaveSec,
     recommendedLeaveClock: schedule.recommendedLeaveClock,
     totalBudgetedMin: schedule.totalBudgetedMin,
+    alertLeadMin: entry.commute.alert_lead_min,
+    alertFixedSec: entry.commute.alert_fixed_sec,
     transitLegs,
     breakdown: {
       totalMeanMin: schedule.totalMeanMin,
@@ -383,6 +592,7 @@ export async function runEvaluatorTick(
   let notificationsEvaluatedCount = 0;
   let notificationsEnqueuedCount = 0;
   let notificationsDeduplicatedCount = 0;
+  let notificationsRescheduledCount = 0;
   let skippedCommutesCount = 0;
 
   const nowMs = now.getTime();
@@ -451,64 +661,168 @@ export async function runEvaluatorTick(
       continue;
     }
 
+    const pendingRows = await listPendingOutboxForCommuteDate(
+      deps.sql,
+      commute.id,
+      serviceDate
+    );
+
     if (ctx.activeChannels.length === 0) {
+      if (pendingRows.length > 0) {
+        await deletePendingOutboxRowsByIds(
+          deps.sql,
+          pendingRows.map((row) => row.id)
+        );
+      }
       continue;
     }
 
-    const stagesToTrigger: AlertStage[] = [];
-    if (schedule.mode === "inactive_service" || schedule.recommendedLeaveSec === null) {
-      const windowStartMs =
-        targetArrivalUtc.getTime() - INACTIVE_SERVICE_WARNING_LEAD_MIN * 60 * 1000;
-      const windowEndMs = targetArrivalUtc.getTime();
-      if (nowMs >= windowStartMs && nowMs < windowEndMs) {
-        stagesToTrigger.push("inactive_service");
+    const plannedStages = computePlannedAlertStages({
+      serviceDate,
+      targetArrivalUtc,
+      computedLeaveAt,
+      schedule,
+      alertLeadMin: commute.alert_lead_min,
+      alertFixedSec: commute.alert_fixed_sec
+    });
+
+    const pendingByChannel = new Map<string, NotificationOutboxRow[]>();
+    for (const row of pendingRows) {
+      const list = pendingByChannel.get(row.channel_id) ?? [];
+      list.push(row);
+      pendingByChannel.set(row.channel_id, list);
+    }
+
+    const retainedPendingIds = new Set<string>();
+
+    for (const channel of ctx.activeChannels) {
+      const channelPending = pendingByChannel.get(channel.id) ?? [];
+      const pendingByDedupeKey = new Map<string, NotificationOutboxRow>();
+      for (const row of channelPending) {
+        pendingByDedupeKey.set(row.dedupe_key, row);
       }
-    } else {
-      const leaveAtMs = computedLeaveAt.getTime();
-      const graceCutoffMs = leaveAtMs + DEPARTURE_ALERT_GRACE_MIN * 60 * 1000;
-      if (nowMs <= graceCutoffMs) {
-        for (const stageDef of ALERT_STAGE_OFFSETS_MIN) {
-          const stageTimeMs = leaveAtMs - stageDef.minutesBeforeLeave * 60 * 1000;
-          if (nowMs >= stageTimeMs) {
-            stagesToTrigger.push(stageDef.stage);
+
+      const activeChannelDedupeKeys = new Set<string>();
+      for (const planned of plannedStages) {
+        const isPast = planned.exclusiveCutoff
+          ? nowMs >= planned.graceCutoffMs
+          : nowMs > planned.graceCutoffMs;
+        if (!isPast) {
+          activeChannelDedupeKeys.add(
+            buildNotificationDedupeKey(commute.id, serviceDate, planned.stage, channel.id)
+          );
+        }
+      }
+
+      const consumedChannelPendingIds = new Set<string>();
+
+      for (const planned of plannedStages) {
+        const isPast = planned.exclusiveCutoff
+          ? nowMs >= planned.graceCutoffMs
+          : nowMs > planned.graceCutoffMs;
+        if (isPast) {
+          continue;
+        }
+
+        const dueNow = nowMs >= planned.scheduledFor.getTime();
+        const dedupeKey = buildNotificationDedupeKey(
+          commute.id,
+          serviceDate,
+          planned.stage,
+          channel.id
+        );
+        const payload = buildAlertPayload(
+          upsertedPlan.id,
+          commute.id,
+          commute.name,
+          serviceDate,
+          planned.stage,
+          schedule,
+          entry,
+          ctx.routesById
+        );
+
+        const exactPending = pendingByDedupeKey.get(dedupeKey);
+        if (exactPending) {
+          consumedChannelPendingIds.add(exactPending.id);
+          retainedPendingIds.add(exactPending.id);
+
+          const prevScheduledMs = new Date(exactPending.scheduled_for).getTime();
+          const nextScheduledMs = planned.scheduledFor.getTime();
+          const rescheduled = await reschedulePendingOutboxRow(deps.sql, {
+            id: exactPending.id,
+            dedupeKey,
+            payloadJson: payload as unknown as JsonObject,
+            scheduledFor: planned.scheduledFor
+          });
+          if (rescheduled !== null && prevScheduledMs !== nextScheduledMs) {
+            notificationsRescheduledCount += 1;
+          }
+
+          if (dueNow) {
+            notificationsEvaluatedCount += 1;
+            notificationsDeduplicatedCount += 1;
+          }
+          continue;
+        }
+
+        if (planned.isPrimary) {
+          const reusablePending = channelPending.find(
+            (row) =>
+              !consumedChannelPendingIds.has(row.id) &&
+              !activeChannelDedupeKeys.has(row.dedupe_key)
+          );
+          if (reusablePending) {
+            const rescheduled = await reschedulePendingOutboxRow(deps.sql, {
+              id: reusablePending.id,
+              dedupeKey,
+              payloadJson: payload as unknown as JsonObject,
+              scheduledFor: planned.scheduledFor
+            });
+            if (rescheduled !== null) {
+              consumedChannelPendingIds.add(reusablePending.id);
+              retainedPendingIds.add(reusablePending.id);
+              notificationsRescheduledCount += 1;
+              if (dueNow) {
+                notificationsEvaluatedCount += 1;
+                notificationsDeduplicatedCount += 1;
+              }
+              continue;
+            }
+
+            // Target dedupeKey already exists (e.g. already sent); do not duplicate
+            // and allow the obsolete pending row to be cleaned up below.
+            if (dueNow) {
+              notificationsEvaluatedCount += 1;
+              notificationsDeduplicatedCount += 1;
+            }
+            continue;
+          }
+        }
+
+        if (dueNow) {
+          notificationsEvaluatedCount += 1;
+          const inserted = await enqueueNotification(deps.sql, {
+            dedupeKey,
+            channelId: channel.id,
+            payloadJson: payload as unknown as JsonObject,
+            scheduledFor: planned.scheduledFor
+          });
+
+          if (inserted !== null) {
+            notificationsEnqueuedCount += 1;
+          } else {
+            notificationsDeduplicatedCount += 1;
           }
         }
       }
     }
 
-    for (const stage of stagesToTrigger) {
-      const payload = buildAlertPayload(
-        upsertedPlan.id,
-        commute.id,
-        commute.name,
-        serviceDate,
-        stage,
-        schedule,
-        entry,
-        ctx.routesById
-      );
-
-      for (const channel of ctx.activeChannels) {
-        notificationsEvaluatedCount += 1;
-        const dedupeKey = buildNotificationDedupeKey(
-          commute.id,
-          serviceDate,
-          stage,
-          channel.id
-        );
-        const inserted = await enqueueNotification(deps.sql, {
-          dedupeKey,
-          channelId: channel.id,
-          payloadJson: payload as unknown as JsonObject,
-          scheduledFor: now
-        });
-
-        if (inserted !== null) {
-          notificationsEnqueuedCount += 1;
-        } else {
-          notificationsDeduplicatedCount += 1;
-        }
-      }
+    const obsoletePendingIds = pendingRows
+      .filter((row) => !retainedPendingIds.has(row.id))
+      .map((row) => row.id);
+    if (obsoletePendingIds.length > 0) {
+      await deletePendingOutboxRowsByIds(deps.sql, obsoletePendingIds);
     }
   }
 
@@ -526,6 +840,7 @@ export async function runEvaluatorTick(
       plans_upserted: plansUpsertedCount,
       notifications_enqueued: notificationsEnqueuedCount,
       notifications_deduplicated: notificationsDeduplicatedCount,
+      notifications_rescheduled: notificationsRescheduledCount,
       skipped_commutes: skippedCommutesCount,
       active_channels: ctx.activeChannels.length,
       duration_ms: durationMs
@@ -542,6 +857,7 @@ export async function runEvaluatorTick(
     notificationsEvaluatedCount,
     notificationsEnqueuedCount,
     notificationsDeduplicatedCount,
+    notificationsRescheduledCount,
     skippedCommutesCount,
     activeChannelsCount: ctx.activeChannels.length,
     durationMs

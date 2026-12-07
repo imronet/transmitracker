@@ -8,6 +8,8 @@ import {
   claimOutboxBatch,
   completeTelegramPairing,
   createTelegramPairingRequest,
+  deletePendingOutboxForCommuteDate,
+  deletePendingOutboxRowsByIds,
   enqueueNotification,
   findVerifiedTelegramChannelByChatId,
   getActiveGtfsSnapshot,
@@ -18,6 +20,7 @@ import {
   getWorkerHeartbeat,
   hashPairingCode,
   listHolidayOverrides,
+  listPendingOutboxForCommuteDate,
   listSkippedCommuteIdsForDate,
   listTripCheckins,
   loadEvaluationContext,
@@ -29,6 +32,8 @@ import {
   recordTripCheckin,
   requeueStaleOutbox,
   rescheduleOutboxRetry,
+  reschedulePendingOutboxRow,
+  updateCommuteAlertTiming,
   upsertCommutePlanToday,
   upsertGtfsCatalogSync,
   upsertWorkerHeartbeat,
@@ -112,6 +117,10 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0006_commute_builder_and_grants.sql"),
     "utf8"
   );
+  const migration0007 = await readFile(
+    path.join(MIGRATIONS_DIR, "0007_commute_alert_timing.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
@@ -119,6 +128,7 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0004);
   await db.exec(migration0005);
   await db.exec(migration0006);
+  await db.exec(migration0007);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -2119,5 +2129,195 @@ describe("US-002 SQL migrations on PGlite", () => {
         );
       }
     );
+  });
+
+  it("verifies 0007_commute_alert_timing.sql idempotency, check constraints, alert timing helpers, and safe pending outbox rescheduling", async () => {
+    // 1. Re-running 0007_commute_alert_timing.sql must be completely idempotent
+    const migration0007 = await readFile(
+      path.join(MIGRATIONS_DIR, "0007_commute_alert_timing.sql"),
+      "utf8"
+    );
+    await db.exec(migration0007);
+
+    // 2. Default values on new commute rows
+    const inserted = await db.query<{
+      id: string;
+      alert_lead_min: number;
+      alert_fixed_sec: number | null;
+    }>(
+      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
+       VALUES ('Alert Timing Default', 28800, 62)
+       RETURNING id, alert_lead_min, alert_fixed_sec`
+    );
+    const commuteId = inserted.rows[0]!.id;
+    assert.equal(inserted.rows[0]!.alert_lead_min, 30);
+    assert.equal(inserted.rows[0]!.alert_fixed_sec, null);
+
+    // 3. Check constraints on alert_lead_min (0..180) and alert_fixed_sec (0..86399 | NULL)
+    await assert.rejects(
+      db.query(
+        `UPDATE public.commutes SET alert_lead_min = -1 WHERE id = $1::uuid`,
+        [commuteId]
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `UPDATE public.commutes SET alert_lead_min = 181 WHERE id = $1::uuid`,
+        [commuteId]
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `UPDATE public.commutes SET alert_fixed_sec = -1 WHERE id = $1::uuid`,
+        [commuteId]
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `UPDATE public.commutes SET alert_fixed_sec = 86400 WHERE id = $1::uuid`,
+        [commuteId]
+      ),
+      /check constraint/i
+    );
+
+    // Boundary values 0, 180, and 86399 must succeed
+    await db.query(
+      `UPDATE public.commutes SET alert_lead_min = 0, alert_fixed_sec = 0 WHERE id = $1::uuid`,
+      [commuteId]
+    );
+    await db.query(
+      `UPDATE public.commutes SET alert_lead_min = 180, alert_fixed_sec = 86399 WHERE id = $1::uuid`,
+      [commuteId]
+    );
+
+    // 4. Verify typed updateCommuteAlertTiming and pending outbox rescheduling helpers
+    const pgliteSql = (async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ): Promise<unknown[]> => {
+      let text = strings[0] ?? "";
+      for (let i = 0; i < values.length; i += 1) {
+        text += `$${i + 1}${strings[i + 1] ?? ""}`;
+      }
+      const res = await db.query(text, values);
+      return res.rows;
+    }) as unknown as DbSql;
+
+    const updatedLead = await updateCommuteAlertTiming(pgliteSql, commuteId, {
+      alertLeadMin: 20,
+      alertFixedSec: null
+    });
+    assert.equal(updatedLead?.alert_lead_min, 20);
+    assert.equal(updatedLead?.alert_fixed_sec, null);
+
+    // Setting fixed clock preserves alert_lead_min
+    const updatedFixed = await updateCommuteAlertTiming(pgliteSql, commuteId, {
+      alertFixedSec: 7 * 3600 + 15 * 60
+    });
+    assert.equal(updatedFixed?.alert_lead_min, 20);
+    assert.equal(updatedFixed?.alert_fixed_sec, 26100);
+
+    // Resetting auto clears alert_fixed_sec while preserving alert_lead_min
+    const updatedAuto = await updateCommuteAlertTiming(pgliteSql, commuteId, {
+      alertFixedSec: null
+    });
+    assert.equal(updatedAuto?.alert_lead_min, 20);
+    assert.equal(updatedAuto?.alert_fixed_sec, null);
+
+    await assert.rejects(
+      () => updateCommuteAlertTiming(pgliteSql, commuteId, { alertLeadMin: 181 }),
+      RangeError
+    );
+    await assert.rejects(
+      () => updateCommuteAlertTiming(pgliteSql, commuteId, { alertFixedSec: 86400 }),
+      RangeError
+    );
+
+    // Pending outbox rescheduling never alters sent rows and prevents duplicates
+    await db.query("DELETE FROM public.notification_outbox");
+    const chRes = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+       VALUES ('telegram', '{"chat_id":"777123"}'::jsonb, true, true)
+       RETURNING id`
+    );
+    const channelId = chRes.rows[0]!.id;
+    const serviceDate = "2026-07-14";
+
+    const pending1 = await enqueueNotification(pgliteSql, {
+      dedupeKey: `${commuteId}:${serviceDate}:t30:${channelId}`,
+      channelId,
+      payloadJson: { stage: "t30" },
+      scheduledFor: new Date("2026-07-14T11:45:00.000Z")
+    });
+    const sentRow = await enqueueNotification(pgliteSql, {
+      dedupeKey: `${commuteId}:${serviceDate}:t10:${channelId}`,
+      channelId,
+      payloadJson: { stage: "t10" },
+      scheduledFor: new Date("2026-07-14T12:05:00.000Z")
+    });
+    assert.ok(pending1);
+    assert.ok(sentRow);
+
+    await db.query(
+      `UPDATE public.notification_outbox SET status = 'sent', sent_at = now() WHERE id = $1::uuid`,
+      [sentRow.id]
+    );
+
+    // Only pending row is listed
+    const pendingList = await listPendingOutboxForCommuteDate(pgliteSql, commuteId, serviceDate);
+    assert.equal(pendingList.length, 1);
+    assert.equal(pendingList[0]!.id, pending1.id);
+
+    // Reschedule pending row in place to new dedupe_key & scheduled_for
+    const newTime = new Date("2026-07-14T12:15:00.000Z");
+    const rescheduled = await reschedulePendingOutboxRow(pgliteSql, {
+      id: pending1.id,
+      dedupeKey: `${commuteId}:${serviceDate}:scheduled:${channelId}`,
+      payloadJson: { stage: "scheduled", alertFixedSec: 26100 },
+      scheduledFor: newTime
+    });
+    assert.ok(rescheduled);
+    assert.equal(rescheduled.id, pending1.id);
+    assert.equal(rescheduled.dedupe_key, `${commuteId}:${serviceDate}:scheduled:${channelId}`);
+    assert.equal(new Date(rescheduled.scheduled_for).getTime(), newTime.getTime());
+
+    // Attempting to reschedule onto an already-existing dedupe_key (sentRow's key) safely returns null
+    const collision = await reschedulePendingOutboxRow(pgliteSql, {
+      id: pending1.id,
+      dedupeKey: sentRow.dedupe_key,
+      payloadJson: { stage: "t10" },
+      scheduledFor: newTime
+    });
+    assert.equal(collision, null);
+
+    // Attempting to reschedule or delete the sent row is a no-op
+    const sentUpdate = await reschedulePendingOutboxRow(pgliteSql, {
+      id: sentRow.id,
+      dedupeKey: `${commuteId}:${serviceDate}:t0:${channelId}`,
+      payloadJson: { stage: "t0" },
+      scheduledFor: newTime
+    });
+    assert.equal(sentUpdate, null);
+
+    const deletedSentAttempt = await deletePendingOutboxRowsByIds(pgliteSql, [sentRow.id]);
+    assert.equal(deletedSentAttempt, 0);
+
+    // Deleting pending rows for commute+date removes pending1 but preserves sentRow
+    const deletedPending = await deletePendingOutboxForCommuteDate(
+      pgliteSql,
+      commuteId,
+      serviceDate
+    );
+    assert.equal(deletedPending, 1);
+
+    const remaining = await db.query<{ id: string; status: string }>(
+      `SELECT id, status FROM public.notification_outbox`
+    );
+    assert.equal(remaining.rows.length, 1);
+    assert.equal(remaining.rows[0]!.id, sentRow.id);
+    assert.equal(remaining.rows[0]!.status, "sent");
   });
 });

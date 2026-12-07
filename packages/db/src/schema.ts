@@ -85,6 +85,8 @@ export interface CommuteRow {
   safety_margin_min: number;
   z_skew: string;
   enabled: boolean;
+  alert_lead_min: number;
+  alert_fixed_sec: number | null;
   created_at: Date;
   updated_at: Date;
 }

@@ -33,9 +33,10 @@
 ## Sprint 5 - Interactive Bot Controls & Conversational UX
 
 - **US-015** `[Done]`: Interactive Telegram bot commands (`/hoy`, `/rutas`, `/hora`, `/ayuda`), bot command menu registration (`setMyCommands`), and compact inline commute controls (pause/resume, `+/-15m` arrival nudges, plan inspection).
+- **US-016** `[Done]`: Interactive `/notif` Telegram command and inline controls (`-5m`, `+5m`, `Auto`) to configure per-commute alert lead time (`alert_lead_min`) or fixed alert clock (`alert_fixed_sec`), backed by idempotent migration `0007_commute_alert_timing.sql` and safe pending outbox rescheduling.
 
 ## Future / Icebox (Out of Current Scope)
 
-- **US-016** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
-- **US-017** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
-- **US-018** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).
+- **US-017** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
+- **US-018** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
+- **US-019** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).

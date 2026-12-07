@@ -22,10 +22,13 @@ import {
   TELEGRAM_BOT_COMMANDS,
   UNAUTHORIZED_CHAT_REPLY,
   formatActiveDaysMaskEs,
+  formatAlertRuleEs,
   formatCommutesListMessage,
   formatHelpMessage,
+  formatNotifOverviewMessage,
   formatTodayPlansMessage,
   parseArrivalTimeArgs,
+  parseNotifArgs,
   parseStrictHHMMToSeconds,
   parseTelegramCommand
 } from "./commands.js";
@@ -89,6 +92,8 @@ function makeSampleCommute(overrides: Partial<CommuteRow> = {}): CommuteRow {
     safety_margin_min: 5,
     z_skew: "1.40",
     enabled: true,
+    alert_lead_min: 30,
+    alert_fixed_sec: null,
     created_at: new Date("2026-07-01T10:00:00.000Z"),
     updated_at: new Date("2026-07-01T10:00:00.000Z"),
     ...overrides
@@ -112,6 +117,19 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
     assert.deepEqual(parseTelegramCommand("/time@TransMiBot 08:15"), {
       kind: "arrival_time",
       args: "08:15"
+    });
+    assert.deepEqual(parseTelegramCommand("/notif"), { kind: "notif", args: "" });
+    assert.deepEqual(parseTelegramCommand("/notif@TransMiBot 20"), {
+      kind: "notif",
+      args: "20"
+    });
+    assert.deepEqual(parseTelegramCommand("/alerta Morning 07:15"), {
+      kind: "notif",
+      args: "Morning 07:15"
+    });
+    assert.deepEqual(parseTelegramCommand("/alertas auto"), {
+      kind: "notif",
+      args: "auto"
     });
     assert.deepEqual(parseTelegramCommand("/start ABCDEF23"), {
       kind: "start",
@@ -210,11 +228,144 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
     }
   });
 
+  it("parses /notif across no-args, 1-arg shortcuts, 2-arg query forms, auto, and strict error validation (US-016)", () => {
+    const single = [makeSampleCommute({ name: "Mañana Oficina" })];
+    const multi = [
+      makeSampleCommute({
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "Morning Office"
+      }),
+      makeSampleCommute({
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Evening Office"
+      })
+    ];
+
+    // No-args -> list
+    assert.deepEqual(parseNotifArgs("", multi), { ok: true, kind: "list" });
+    assert.deepEqual(parseNotifArgs("   ", single), { ok: true, kind: "list" });
+
+    // 1-arg shortcuts (only when 1 commute exists)
+    const lead0 = parseNotifArgs("0", single);
+    assert.equal(lead0.ok, true);
+    if (lead0.ok && lead0.kind === "update") {
+      assert.deepEqual(lead0.action, { mode: "lead", alertLeadMin: 0 });
+    }
+
+    const lead20 = parseNotifArgs("20", single);
+    assert.equal(lead20.ok, true);
+    if (lead20.ok && lead20.kind === "update") {
+      assert.equal(lead20.commute.id, single[0]!.id);
+      assert.deepEqual(lead20.action, { mode: "lead", alertLeadMin: 20 });
+    }
+
+    const lead180 = parseNotifArgs("180", single);
+    assert.equal(lead180.ok, true);
+    if (lead180.ok && lead180.kind === "update") {
+      assert.deepEqual(lead180.action, { mode: "lead", alertLeadMin: 180 });
+    }
+
+    const fixed1Arg = parseNotifArgs("07:15", single);
+    assert.equal(fixed1Arg.ok, true);
+    if (fixed1Arg.ok && fixed1Arg.kind === "update") {
+      assert.deepEqual(fixed1Arg.action, {
+        mode: "fixed",
+        alertFixedSec: 7 * 3600 + 15 * 60,
+        timeClock: "07:15"
+      });
+    }
+
+    const auto1Arg = parseNotifArgs("AUTO", single);
+    assert.equal(auto1Arg.ok, true);
+    if (auto1Arg.ok && auto1Arg.kind === "update") {
+      assert.deepEqual(auto1Arg.action, { mode: "auto" });
+    }
+
+    // 1-arg rejected when multiple commutes exist
+    const missingQueryMin = parseNotifArgs("20", multi);
+    assert.equal(missingQueryMin.ok, false);
+    if (!missingQueryMin.ok) {
+      assert.equal(missingQueryMin.reason, "missing_query");
+    }
+
+    const missingQueryAuto = parseNotifArgs("auto", multi);
+    assert.equal(missingQueryAuto.ok, false);
+    if (!missingQueryAuto.ok) {
+      assert.equal(missingQueryAuto.reason, "missing_query");
+    }
+
+    // 2-arg query + minutes / HH:MM / auto (accent & case insensitive, multi-word)
+    const twoArgMin = parseNotifArgs("morning 25", multi);
+    assert.equal(twoArgMin.ok, true);
+    if (twoArgMin.ok && twoArgMin.kind === "update") {
+      assert.equal(twoArgMin.commute.name, "Morning Office");
+      assert.deepEqual(twoArgMin.action, { mode: "lead", alertLeadMin: 25 });
+    }
+
+    const twoArgFixed = parseNotifArgs("evening office 17:45", multi);
+    assert.equal(twoArgFixed.ok, true);
+    if (twoArgFixed.ok && twoArgFixed.kind === "update") {
+      assert.equal(twoArgFixed.commute.name, "Evening Office");
+      assert.deepEqual(twoArgFixed.action, {
+        mode: "fixed",
+        alertFixedSec: 17 * 3600 + 45 * 60,
+        timeClock: "17:45"
+      });
+    }
+
+    const twoArgAuto = parseNotifArgs("manana auto", single);
+    assert.equal(twoArgAuto.ok, true);
+    if (twoArgAuto.ok && twoArgAuto.kind === "update") {
+      assert.equal(twoArgAuto.commute.name, "Mañana Oficina");
+      assert.deepEqual(twoArgAuto.action, { mode: "auto" });
+    }
+
+    // Out-of-range / non-integer minutes
+    for (const bad of ["-5", "181", "999", "15.5", "+10"]) {
+      const res = parseNotifArgs(bad, single);
+      assert.equal(res.ok, false, `Expected invalid_minutes for "${bad}"`);
+      if (!res.ok) {
+        assert.equal(res.reason, "invalid_minutes", `Unexpected reason for "${bad}"`);
+      }
+    }
+
+    // Invalid HH:MM clocks
+    for (const badClock of ["24:00", "25:10", "7:15", "07:60"]) {
+      const res = parseNotifArgs(`morning ${badClock}`, multi);
+      assert.equal(res.ok, false, `Expected invalid_time for "${badClock}"`);
+      if (!res.ok) {
+        assert.equal(res.reason, "invalid_time", `Unexpected reason for "${badClock}"`);
+      }
+    }
+
+    // Ambiguous match
+    const ambiguous = parseNotifArgs("office 15", multi);
+    assert.equal(ambiguous.ok, false);
+    if (!ambiguous.ok) {
+      assert.equal(ambiguous.reason, "ambiguous_match");
+      assert.equal(ambiguous.matches?.length, 2);
+    }
+
+    // Not found & invalid format
+    const notFound = parseNotifArgs("universidad 15", multi);
+    assert.equal(notFound.ok, false);
+    if (!notFound.ok) {
+      assert.equal(notFound.reason, "not_found");
+    }
+
+    const badFormat = parseNotifArgs("morning xyz", multi);
+    assert.equal(badFormat.ok, false);
+    if (!badFormat.ok) {
+      assert.equal(badFormat.reason, "invalid_format");
+    }
+  });
+
   it("formats /ayuda, /hoy (scheduled weekday and non-scheduled holiday/Sunday), and /rutas in clean Colombian Spanish with zero emojis", () => {
     const helpMsg = formatHelpMessage();
     assert.match(helpMsg.text, /\/hoy/);
     assert.match(helpMsg.text, /\/rutas/);
     assert.match(helpMsg.text, /\/hora/);
+    assert.match(helpMsg.text, /\/notif/);
     assert.match(helpMsg.text, /\/ayuda/);
     assert.equal(EMOJI_REGEX.test(helpMsg.text), false);
     assert.deepEqual(
@@ -278,6 +429,7 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
     assert.match(hoyWeekday.text, /Oficina Mañana.*\[Calibrado\]/);
     assert.match(hoyWeekday.text, /Hora de salida recomendada: <code>07:15<\/code>/);
     assert.match(hoyWeekday.text, /Llegada objetivo: <code>08:00<\/code>/);
+    assert.match(hoyWeekday.text, /Alerta: <code>06:45 COT<\/code> \(30 min antes de salir\)/);
     assert.match(hoyWeekday.text, /45 min/);
     assert.match(hoyWeekday.text, /Caminata 5m -> B11 \(4m esp \+ 24m viaje\)/);
     assert.equal(EMOJI_REGEX.test(hoyWeekday.text), false);
@@ -302,13 +454,42 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
     assert.equal(formatActiveDaysMaskEs(62), "L M X J V");
     assert.equal(formatActiveDaysMaskEs(127), "L M X J V S D");
 
-    const rutasMsg = formatCommutesListMessage([commuteA, commuteB]);
+    const rutasMsg = formatCommutesListMessage([
+      commuteA,
+      { ...commuteB, alert_fixed_sec: 17 * 3600 + 30 * 60 }
+    ]);
     assert.match(rutasMsg.text, /Oficina Mañana.*\[ACTIVO\]/);
     assert.match(rutasMsg.text, /Regreso Casa.*\[PAUSADO\]/);
     assert.match(rutasMsg.text, /08:00/);
     assert.match(rutasMsg.text, /18:30/);
     assert.match(rutasMsg.text, /L M X J V/);
+    assert.match(rutasMsg.text, /30 min antes de salir/);
+    assert.match(rutasMsg.text, /Hora fija 17:30 COT/);
     assert.equal(EMOJI_REGEX.test(rutasMsg.text), false);
+
+    // /notif overview formatting and compact button lengths
+    assert.equal(formatAlertRuleEs(commuteA), "30 min antes de salir");
+    assert.equal(
+      formatAlertRuleEs({ alert_lead_min: 15, alert_fixed_sec: 7 * 3600 + 15 * 60 }),
+      "Hora fija 07:15 COT"
+    );
+    const notifMsg = formatNotifOverviewMessage({
+      serviceDate: "2026-07-14",
+      serviceDay: weekdayService,
+      commutes: [commuteA, { ...commuteB, alert_fixed_sec: 17 * 3600 + 30 * 60 }],
+      plansByCommuteId: new Map([[commuteA.id, planA]]),
+      now: new Date("2026-07-14T11:00:00.000Z")
+    });
+    assert.match(notifMsg.text, /Alertas programadas/);
+    assert.match(notifMsg.text, /30 min antes de salir/);
+    assert.match(notifMsg.text, /06:45 COT/);
+    assert.match(notifMsg.text, /Hora fija 17:30 COT/);
+    assert.equal(EMOJI_REGEX.test(notifMsg.text), false);
+    for (const row of notifMsg.replyMarkup?.inline_keyboard ?? []) {
+      for (const btn of row) {
+        assert.ok(Buffer.byteLength(btn.callback_data, "utf8") <= MAX_CALLBACK_DATA_BYTES);
+      }
+    }
 
     const rows = rutasMsg.replyMarkup?.inline_keyboard ?? [];
     assert.equal(rows.length, 3); // 2 commutes + bottom menu:hoy row
@@ -841,5 +1022,212 @@ describe("Telegram Poller End-to-End Interactive Commands, Security & Callbacks 
     const checkinAnswers = server3.calls.filter((c) => c.method === "answerCallbackQuery");
     assert.match(String(checkinAnswers[0]!.body.text), /Boarded H15 recorded/);
     assert.match(String(checkinAnswers[1]!.body.text), /Off H15 \(27\.0m\): accepted/);
+  });
+
+  it("enforces verified chat gate and handles /notif commands, inline -5m/+5m/Auto callbacks, past-time edge case, and outbox rescheduling (US-016)", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+
+    // Re-enable Morning Office at 08:00 (28800s) with default 30m lead
+    const morningRow = await db.query<{ id: string }>(
+      `UPDATE public.commutes
+       SET enabled = true, target_arrival_sec = 28800, alert_lead_min = 30, alert_fixed_sec = NULL
+       WHERE name = 'Morning Office'
+       RETURNING id`
+    );
+    const morningId = morningRow.rows[0]!.id;
+
+    // Seed a pending outbox alert for Morning Office on 2026-07-14
+    const channelRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.notification_channels WHERE verified = true AND active = true LIMIT 1`
+    );
+    const channelId = channelRes.rows[0]!.id;
+    await db.query(
+      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
+       VALUES ($1, $2::uuid, '{"stage":"t30"}'::jsonb, '2026-07-14T11:30:00.000Z'::timestamptz)`,
+      [`${morningId}:2026-07-14:t30:${channelId}`, channelId]
+    );
+
+    const fixedNow = new Date("2026-07-14T11:00:00.000Z"); // Tue 06:00 COT
+    const ownerChat = { id: 555777, type: "private" };
+
+    // 1. Unverified chat attempting /notif and its inline callbacks must be rejected with zero DB writes
+    const unauthNotifUpdates: TelegramUpdate[] = [
+      {
+        update_id: 2001,
+        message: {
+          message_id: 50,
+          chat: { id: 999888, type: "private" },
+          date: 1700000100,
+          text: "/notif Morning 15"
+        }
+      },
+      {
+        update_id: 2002,
+        callback_query: {
+          id: "cb-unauth-nadj",
+          from: { id: 999888 },
+          message: { message_id: 51, chat: { id: 999888, type: "private" }, date: 1700000101 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_adjust_alert_lead",
+            commuteId: morningId,
+            deltaMin: -5
+          })
+        }
+      },
+      {
+        update_id: 2003,
+        callback_query: {
+          id: "cb-unauth-nauto",
+          from: { id: 999888 },
+          message: { message_id: 51, chat: { id: 999888, type: "private" }, date: 1700000102 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_reset_alert_auto",
+            commuteId: morningId
+          })
+        }
+      }
+    ];
+
+    const unauthServer = createMockTelegramServer([unauthNotifUpdates]);
+    const unauthApi = new TelegramBotClient({
+      token: "TOKEN_US016_UNAUTH",
+      fetchFn: unauthServer.fetchFn
+    });
+    const unauthRes = await runTelegramPollOnce({
+      sql,
+      api: unauthApi,
+      workerName: "us016-e2e-poller",
+      pollTimeoutSec: 1,
+      now: () => fixedNow
+    });
+    assert.equal(unauthRes.unauthorizedIgnoredCount, 3);
+    assert.equal(unauthRes.commandsHandledCount, 0);
+    assert.equal(unauthRes.callbacksHandledCount, 0);
+
+    const untouched = await getCommuteById(sql, morningId);
+    assert.equal(untouched?.alert_lead_min, 30);
+    assert.equal(untouched?.alert_fixed_sec, null);
+
+    // 2. Verified owner executes /notif overview, /notif Morning 20, /notif Morning 07:15,
+    //    /notif Morning 05:00 (past-time edge case), /notif Morning auto, and inline -5m/+5m/Auto
+    const { runEvaluatorTick } = await import("../evaluator.js");
+    const ownerNotifBatch: TelegramUpdate[] = [
+      {
+        update_id: 2004,
+        message: { message_id: 60, chat: ownerChat, date: 1700000110, text: "/notif" }
+      },
+      {
+        update_id: 2005,
+        message: { message_id: 61, chat: ownerChat, date: 1700000111, text: "/notif Morning 20" }
+      },
+      {
+        update_id: 2006,
+        message: { message_id: 62, chat: ownerChat, date: 1700000112, text: "/notif Morning 07:15" }
+      },
+      {
+        update_id: 2007,
+        message: { message_id: 63, chat: ownerChat, date: 1700000113, text: "/notif Morning 05:00" }
+      },
+      {
+        update_id: 2008,
+        message: { message_id: 64, chat: ownerChat, date: 1700000114, text: "/notif Morning auto" }
+      },
+      {
+        update_id: 2009,
+        callback_query: {
+          id: "cb-nadj-minus5",
+          from: { id: 555777 },
+          message: { message_id: 2001, chat: ownerChat, date: 1700000115 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_adjust_alert_lead",
+            commuteId: morningId,
+            deltaMin: -5
+          })
+        }
+      },
+      {
+        update_id: 2010,
+        callback_query: {
+          id: "cb-nadj-plus5",
+          from: { id: 555777 },
+          message: { message_id: 2001, chat: ownerChat, date: 1700000116 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_adjust_alert_lead",
+            commuteId: morningId,
+            deltaMin: 5
+          })
+        }
+      },
+      {
+        update_id: 2011,
+        callback_query: {
+          id: "cb-nauto",
+          from: { id: 555777 },
+          message: { message_id: 2001, chat: ownerChat, date: 1700000117 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_reset_alert_auto",
+            commuteId: morningId
+          })
+        }
+      }
+    ];
+
+    let refreshCount = 0;
+    const ownerServer = createMockTelegramServer([ownerNotifBatch]);
+    const ownerApi = new TelegramBotClient({
+      token: "TOKEN_US016_OWNER",
+      fetchFn: ownerServer.fetchFn
+    });
+    const ownerRes = await runTelegramPollOnce({
+      sql,
+      api: ownerApi,
+      workerName: "us016-e2e-poller",
+      pollTimeoutSec: 1,
+      now: () => fixedNow,
+      refreshEvaluator: async (now) => {
+        refreshCount += 1;
+        return runEvaluatorTick({ sql }, now);
+      }
+    });
+
+    assert.equal(ownerRes.commandsHandledCount, 5);
+    assert.equal(ownerRes.callbacksHandledCount, 3);
+    // Refresh called on all 8 actions (/notif list + 4 /notif updates + 3 inline callbacks)
+    assert.equal(refreshCount, 8);
+
+    // Final DB state: alert_lead_min = 20 (20 -> -5 = 15 -> +5 = 20), alert_fixed_sec = null
+    const finalMorning = await getCommuteById(sql, morningId);
+    assert.equal(finalMorning?.alert_lead_min, 20);
+    assert.equal(finalMorning?.alert_fixed_sec, null);
+
+    // Obsolete pending row was cleaned up on past-time 05:00 COT and zero duplicates were created
+    const outboxAfter = await db.query("SELECT id FROM public.notification_outbox");
+    assert.equal(outboxAfter.rows.length, 0);
+
+    // Verify Spanish replies and zero emojis
+    const notifReplies = ownerServer.calls
+      .filter((c) => c.method === "sendMessage")
+      .map((c) => String(c.body.text));
+    assert.equal(notifReplies.length, 5);
+    assert.match(notifReplies[0]!, /Alertas programadas/);
+    assert.match(notifReplies[0]!, /30 min antes de salir/);
+    assert.match(notifReplies[1]!, /Alerta actualizada/);
+    assert.match(notifReplies[1]!, /20 min antes de salir/);
+    assert.match(notifReplies[1]!, /Próxima alerta hoy:.*COT/);
+    assert.match(notifReplies[2]!, /Hora fija 07:15 COT/);
+    assert.match(notifReplies[2]!, /Próxima alerta hoy: <code>07:15 COT<\/code>/);
+    assert.match(notifReplies[3]!, /Hora fija 05:00 COT/);
+    assert.match(notifReplies[3]!, /ya pasó hoy; aplicará desde el próximo día activo/);
+    assert.match(notifReplies[4]!, /20 min antes de salir/);
+
+    for (const reply of notifReplies) {
+      assert.equal(EMOJI_REGEX.test(reply), false, `Unexpected emoji in /notif reply: ${reply}`);
+    }
+
+    const edits = ownerServer.calls.filter((c) => c.method === "editMessageText");
+    assert.equal(edits.length, 3);
+    assert.match(String(edits[0]!.body.text), /15 min antes de salir/);
+    assert.match(String(edits[1]!.body.text), /20 min antes de salir/);
+    assert.match(String(edits[2]!.body.text), /20 min antes de salir/);
   });
 });

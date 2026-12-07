@@ -18,6 +18,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 4. `supabase/migrations/0004_trip_checkins.sql`
 5. `supabase/migrations/0005_whoami_rpc.sql`
 6. `supabase/migrations/0006_commute_builder_and_grants.sql`
+7. `supabase/migrations/0007_commute_alert_timing.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -36,6 +37,7 @@ supabase db push
 5. Paste and execute the full contents of `supabase/migrations/0004_trip_checkins.sql`.
 6. Paste and execute the full contents of `supabase/migrations/0005_whoami_rpc.sql`.
 7. Paste and execute the full contents of `supabase/migrations/0006_commute_builder_and_grants.sql`.
+8. Paste and execute the full contents of `supabase/migrations/0007_commute_alert_timing.sql`.
 
 ## 3. Authorize the Single Owner Account
 
@@ -89,4 +91,12 @@ FROM information_schema.routines
 WHERE routine_schema = 'public'
   AND routine_name IN ('is_current_user_authorized', 'save_commute_with_legs')
 ORDER BY routine_name;
+
+-- Confirm per-commute alert timing columns exist on public.commutes (0007)
+SELECT column_name, data_type, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'commutes'
+  AND column_name IN ('alert_lead_min', 'alert_fixed_sec')
+ORDER BY column_name;
 ```

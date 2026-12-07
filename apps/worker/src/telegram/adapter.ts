@@ -25,6 +25,7 @@ const STAGE_HEADERS: Readonly<Record<AlertStage, string>> = {
   t30: "[T-30]",
   t10: "[T-10]",
   t0: "[LEAVE NOW]",
+  scheduled: "[ALERT]",
   inactive_service: "[SERVICE INACTIVE]"
 };
 
@@ -58,7 +59,14 @@ function formatMinutes(value: number): string {
  * from an evaluated `NotificationAlertPayload`.
  */
 export function formatDepartureAlertMessage(payload: NotificationAlertPayload): string {
-  const stageTag = STAGE_HEADERS[payload.stage];
+  let stageTag = STAGE_HEADERS[payload.stage];
+  if (payload.stage === "scheduled") {
+    if (typeof payload.alertFixedSec === "number") {
+      stageTag = `[${formatClockHHMM(payload.alertFixedSec)} COT]`;
+    } else if (typeof payload.alertLeadMin === "number") {
+      stageTag = `[T-${String(payload.alertLeadMin)}]`;
+    }
+  }
   const modeTag = MODE_TAGS[payload.mode];
   const targetClock = formatClockHHMM(payload.targetArrivalSec);
 
@@ -137,7 +145,11 @@ function isAlertPayload(value: unknown): value is NotificationAlertPayload {
   const stage = obj.stage;
   const mode = obj.mode;
   const validStage =
-    stage === "t30" || stage === "t10" || stage === "t0" || stage === "inactive_service";
+    stage === "t30" ||
+    stage === "t10" ||
+    stage === "t0" ||
+    stage === "scheduled" ||
+    stage === "inactive_service";
   const validMode =
     mode === "calibrated_schedule" ||
     mode === "theoretical_schedule" ||
