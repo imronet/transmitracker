@@ -108,12 +108,17 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0005_whoami_rpc.sql"),
     "utf8"
   );
+  const migration0006 = await readFile(
+    path.join(MIGRATIONS_DIR, "0006_commute_builder_and_grants.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
   await db.exec(migration0003);
   await db.exec(migration0004);
   await db.exec(migration0005);
+  await db.exec(migration0006);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -182,19 +187,25 @@ describe("US-002 SQL migrations on PGlite", () => {
        VALUES ('primary-worker', '2026-12-06')`
     );
 
-    // 1. anon: 0 rows on SELECT, rejected on INSERT, blocked from app_private and operational functions
+    // 1. anon: no table privileges after 0006 least-privilege grants, blocked from app_private and functions
     await runAsRole(db, "anon", null, async (tx) => {
-      const readCommutes = await tx.query("SELECT * FROM public.commutes");
-      assert.equal(readCommutes.rows.length, 0);
+      await expectTxError(
+        tx,
+        "SELECT * FROM public.commutes",
+        /permission denied/i
+      );
 
-      const readHeartbeats = await tx.query("SELECT * FROM public.worker_heartbeats");
-      assert.equal(readHeartbeats.rows.length, 0);
+      await expectTxError(
+        tx,
+        "SELECT * FROM public.worker_heartbeats",
+        /permission denied/i
+      );
 
       await expectTxError(
         tx,
         `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
          VALUES ('Anon Write', 30000, 31)`,
-        /row-level security/i
+        /permission denied/i
       );
 
       await expectTxError(
@@ -690,15 +701,18 @@ describe("US-002 SQL migrations on PGlite", () => {
       /check constraint/i
     );
 
-    // Verify RLS matrix on tracked_route_patterns: anon, intruder, inactive owner, active owner
+    // Verify grants + RLS matrix on tracked_route_patterns: anon, intruder, inactive owner, active owner
     await runAsRole(db, "anon", null, async (tx) => {
-      const read = await tx.query("SELECT * FROM public.tracked_route_patterns");
-      assert.equal(read.rows.length, 0);
+      await expectTxError(
+        tx,
+        "SELECT * FROM public.tracked_route_patterns",
+        /permission denied/i
+      );
       await expectTxError(
         tx,
         `INSERT INTO public.tracked_route_patterns (route_id, direction_id, stop_ids)
          VALUES ('R-PAT-1', 1, ARRAY['S3', 'S2'])`,
-        /row-level security/i
+        /permission denied/i
       );
     });
 
@@ -713,7 +727,7 @@ describe("US-002 SQL migrations on PGlite", () => {
           tx,
           `INSERT INTO public.tracked_route_patterns (route_id, direction_id, stop_ids)
            VALUES ('R-PAT-1', 1, ARRAY['S3', 'S2'])`,
-          /row-level security/i
+          /permission denied/i
         );
       }
     );
@@ -739,12 +753,12 @@ describe("US-002 SQL migrations on PGlite", () => {
         assert.equal(read.rows.length, 1);
         assert.deepEqual(read.rows[0]?.stop_ids, ["S1", "S2", "S3"]);
 
-        await tx.query(
+        // Read-only catalog table cannot be mutated by authenticated role
+        await expectTxError(
+          tx,
           `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
-           VALUES ('R-PAT-1', 1, 'Portal Sur', ARRAY['S3', 'S2', 'S1'])`
-        );
-        await tx.query(
-          "DELETE FROM public.tracked_route_patterns WHERE route_id = 'R-PAT-1' AND direction_id = 1"
+           VALUES ('R-PAT-1', 1, 'Portal Sur', ARRAY['S3', 'S2', 'S1'])`,
+          /permission denied/i
         );
       }
     );
@@ -1329,14 +1343,17 @@ describe("US-002 SQL migrations on PGlite", () => {
     assert.equal(dupDep.row.id, firstDep.row.id);
     assert.equal(dupDep.row.telegram_callback_id, "cb-1");
 
-    // RLS matrix on public.trip_checkins: anon, intruder, inactive owner, active owner
+    // Grants + RLS matrix on public.trip_checkins: anon, intruder, inactive owner, active owner
     await runAsRole(db, "anon", null, async (tx) => {
-      const read = await tx.query("SELECT * FROM public.trip_checkins");
-      assert.equal(read.rows.length, 0);
+      await expectTxError(
+        tx,
+        "SELECT * FROM public.trip_checkins",
+        /permission denied/i
+      );
       await expectTxError(
         tx,
         `INSERT INTO public.trip_checkins (plan_id, event_key) VALUES ('${plan.id}', 'anon_ev')`,
-        /row-level security/i
+        /permission denied/i
       );
     });
 
@@ -1350,7 +1367,7 @@ describe("US-002 SQL migrations on PGlite", () => {
         await expectTxError(
           tx,
           `INSERT INTO public.trip_checkins (plan_id, event_key) VALUES ('${plan.id}', 'intruder_ev')`,
-          /row-level security/i
+          /permission denied/i
         );
       }
     );
@@ -1758,6 +1775,348 @@ describe("US-002 SQL migrations on PGlite", () => {
           "SELECT public.is_current_user_authorized() AS authorized"
         );
         assert.equal(res.rows[0]?.authorized, true);
+      }
+    );
+  });
+
+  it("verifies 0006_commute_builder_and_grants.sql least-privilege grants and idempotency", async () => {
+    // Re-applying 0006 must be strictly idempotent
+    const migration0006 = await readFile(
+      path.join(MIGRATIONS_DIR, "0006_commute_builder_and_grants.sql"),
+      "utf8"
+    );
+    await db.exec(migration0006);
+
+    const readOnlyTables = [
+      "gtfs_snapshots",
+      "tracked_routes",
+      "tracked_stops",
+      "tracked_route_patterns",
+      "route_leg_profiles",
+      "commute_plans_today",
+      "leg_observations",
+      "leg_calibration_state",
+      "notification_outbox",
+      "worker_heartbeats",
+      "trip_checkins"
+    ];
+    const readWriteTables = [
+      "commutes",
+      "commute_legs",
+      "holiday_overrides",
+      "notification_channels"
+    ];
+
+    // 1. anon has zero table privileges across all 15 public tables and cannot execute RPC
+    await runAsRole(db, "anon", null, async (tx) => {
+      for (const tbl of [...readOnlyTables, ...readWriteTables]) {
+        await expectTxError(tx, `SELECT 1 FROM public.${tbl} LIMIT 1`, /permission denied/i);
+      }
+      await expectTxError(
+        tx,
+        "SELECT public.save_commute_with_legs(NULL, '{}'::jsonb, '[]'::jsonb)",
+        /permission denied/i
+      );
+    });
+
+    // 2. Authorized owner can SELECT all 11 read-only tables, cannot mutate them, and cannot read app_private
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        for (const tbl of readOnlyTables) {
+          await tx.query(`SELECT count(*)::integer AS cnt FROM public.${tbl}`);
+        }
+        await expectTxError(
+          tx,
+          "DELETE FROM public.worker_heartbeats",
+          /permission denied/i
+        );
+        await expectTxError(
+          tx,
+          "DELETE FROM public.tracked_routes",
+          /permission denied/i
+        );
+        await expectTxError(
+          tx,
+          "SELECT * FROM app_private.authorized_accounts",
+          /permission denied/i
+        );
+      }
+    );
+
+    // 3. Unauthorized authenticated sees 0 rows on SELECT and is rejected by RLS on writes/RPC
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+      async (tx) => {
+        const readRoutes = await tx.query("SELECT * FROM public.tracked_routes");
+        assert.equal(readRoutes.rows.length, 0);
+
+        const readCommutes = await tx.query("SELECT * FROM public.commutes");
+        assert.equal(readCommutes.rows.length, 0);
+
+        await expectTxError(
+          tx,
+          `SELECT public.save_commute_with_legs(
+             NULL,
+             '{"name":"Intruder","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+             '[{"leg_type":"walk","default_minutes":5}]'::jsonb
+           )`,
+          /row-level security/i
+        );
+      }
+    );
+  });
+
+  it("verifies save_commute_with_legs atomic create, reorder with calibration preservation, leg removal, and append", async () => {
+    // Seed GTFS route and stops for transit leg testing
+    await db.query(
+      `INSERT INTO public.tracked_routes (route_id, short_name, long_name, rider_codes, system)
+       VALUES ('RPC-R-B11', 'B11', 'Portal Norte - Portal Sur', ARRAY['B11'], 'troncal')
+       ON CONFLICT (route_id) DO NOTHING`
+    );
+    await db.query(
+      `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+       VALUES
+         ('RPC-S1', '101', 'Portal Norte', 4.7545, -74.0460),
+         ('RPC-S2', '102', 'Alcala', 4.7210, -74.0510),
+         ('RPC-S3', '103', 'Calle 72', 4.6584, -74.0628)
+       ON CONFLICT (stop_id) DO NOTHING`
+    );
+
+    // 1. Create a 3-leg commute as authorized owner via save_commute_with_legs
+    const commuteId = await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        const res = await tx.query<{ id: string }>(
+          `SELECT public.save_commute_with_legs(
+             NULL,
+             $1::jsonb,
+             $2::jsonb
+           ) AS id`,
+          [
+            JSON.stringify({
+              name: "Office Morning",
+              target_arrival_sec: 32400,
+              active_days_mask: 62,
+              safety_margin_min: 6,
+              z_skew: 1.5,
+              enabled: true
+            }),
+            JSON.stringify([
+              {
+                leg_type: "walk",
+                default_minutes: 6
+              },
+              {
+                leg_type: "transit",
+                route_id: "RPC-R-B11",
+                origin_stop_id: "RPC-S1",
+                dest_stop_id: "RPC-S3",
+                default_minutes: 28.5,
+                cv_h_prior: 0.35,
+                initial_bias_min: 2.5,
+                ciclovia_surcharge_min: 4.0
+              },
+              {
+                leg_type: "walk",
+                default_minutes: 7
+              }
+            ])
+          ]
+        );
+        return res.rows[0]!.id;
+      }
+    );
+
+    assert.ok(commuteId);
+
+    const initialLegs = await db.query<{
+      id: string;
+      seq: number;
+      leg_type: string;
+      route_id: string | null;
+      cv_h_prior: string | null;
+      initial_bias_min: string | null;
+      ciclovia_surcharge_min: string | null;
+    }>(
+      `SELECT id, seq, leg_type, route_id, cv_h_prior, initial_bias_min, ciclovia_surcharge_min
+       FROM public.commute_legs
+       WHERE commute_id = $1::uuid
+       ORDER BY seq ASC`,
+      [commuteId]
+    );
+    assert.equal(initialLegs.rows.length, 3);
+    const walk1Id = initialLegs.rows[0]!.id;
+    const transitLegId = initialLegs.rows[1]!.id;
+    const walk2Id = initialLegs.rows[2]!.id;
+
+    assert.equal(Number(initialLegs.rows[1]!.cv_h_prior), 0.35);
+    assert.equal(Number(initialLegs.rows[1]!.initial_bias_min), 2.5);
+    assert.equal(Number(initialLegs.rows[1]!.ciclovia_surcharge_min), 4);
+
+    // 2. Attach EWMA calibration state to the transit leg (must survive reorder & edit!)
+    await db.query(
+      `INSERT INTO public.leg_calibration_state (
+         leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min
+       )
+       VALUES ($1::uuid, 'weekday', 8, 12, 3.25, 1.85, 33.50)`,
+      [transitLegId]
+    );
+
+    // 3. Edit commute: swap seq 1 <-> seq 2 (transit first, walk1 second), remove walk2, append new transfer leg
+    const updatedId = await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        const res = await tx.query<{ id: string }>(
+          `SELECT public.save_commute_with_legs(
+             $1::uuid,
+             $2::jsonb,
+             $3::jsonb
+           ) AS id`,
+          [
+            commuteId,
+            JSON.stringify({
+              name: "Office Morning Updated",
+              target_arrival_sec: 30600,
+              active_days_mask: 126,
+              safety_margin_min: 8,
+              z_skew: 1.65,
+              enabled: false
+            }),
+            JSON.stringify([
+              {
+                id: transitLegId,
+                leg_type: "transit",
+                route_id: "RPC-R-B11",
+                origin_stop_id: "RPC-S1",
+                dest_stop_id: "RPC-S2",
+                default_minutes: 18,
+                cv_h_prior: 0.4,
+                initial_bias_min: -1.5,
+                ciclovia_surcharge_min: 0
+              },
+              {
+                id: walk1Id,
+                leg_type: "walk",
+                default_minutes: 5.5
+              },
+              {
+                leg_type: "transfer",
+                default_minutes: 4
+              }
+            ])
+          ]
+        );
+        return res.rows[0]!.id;
+      }
+    );
+
+    assert.equal(updatedId, commuteId);
+
+    const updatedCommute = await db.query<{
+      name: string;
+      target_arrival_sec: number;
+      active_days_mask: number;
+      safety_margin_min: number;
+      z_skew: string;
+      enabled: boolean;
+    }>(
+      `SELECT name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled
+       FROM public.commutes
+       WHERE id = $1::uuid`,
+      [commuteId]
+    );
+    assert.equal(updatedCommute.rows[0]?.name, "Office Morning Updated");
+    assert.equal(updatedCommute.rows[0]?.target_arrival_sec, 30600);
+    assert.equal(updatedCommute.rows[0]?.active_days_mask, 126);
+    assert.equal(updatedCommute.rows[0]?.safety_margin_min, 8);
+    assert.equal(Number(updatedCommute.rows[0]?.z_skew), 1.65);
+    assert.equal(updatedCommute.rows[0]?.enabled, false);
+
+    const updatedLegs = await db.query<{
+      id: string;
+      seq: number;
+      leg_type: string;
+      dest_stop_id: string | null;
+      default_minutes: string;
+      cv_h_prior: string | null;
+      initial_bias_min: string | null;
+    }>(
+      `SELECT id, seq, leg_type, dest_stop_id, default_minutes, cv_h_prior, initial_bias_min
+       FROM public.commute_legs
+       WHERE commute_id = $1::uuid
+       ORDER BY seq ASC`,
+      [commuteId]
+    );
+    assert.equal(updatedLegs.rows.length, 3);
+    // Surviving transit leg moved to seq 1 with exact same UUID
+    assert.equal(updatedLegs.rows[0]?.id, transitLegId);
+    assert.equal(updatedLegs.rows[0]?.seq, 1);
+    assert.equal(updatedLegs.rows[0]?.dest_stop_id, "RPC-S2");
+    assert.equal(Number(updatedLegs.rows[0]?.initial_bias_min), -1.5);
+    // Surviving walk1 leg moved to seq 2 with exact same UUID
+    assert.equal(updatedLegs.rows[1]?.id, walk1Id);
+    assert.equal(updatedLegs.rows[1]?.seq, 2);
+    assert.equal(Number(updatedLegs.rows[1]?.default_minutes), 5.5);
+    // Newly appended transfer leg at seq 3 has a new UUID (walk2Id was deleted)
+    assert.equal(updatedLegs.rows[2]?.seq, 3);
+    assert.equal(updatedLegs.rows[2]?.leg_type, "transfer");
+    assert.notEqual(updatedLegs.rows[2]?.id, walk2Id);
+
+    // Calibration state attached to transitLegId MUST still exist intact
+    const preservedCal = await db.query<{ n_valid: number; ewma_bias_min: string }>(
+      `SELECT n_valid, ewma_bias_min
+       FROM public.leg_calibration_state
+       WHERE leg_id = $1::uuid AND day_group = 'weekday' AND hour_bucket = 8`,
+      [transitLegId]
+    );
+    assert.equal(preservedCal.rows.length, 1);
+    assert.equal(preservedCal.rows[0]?.n_valid, 12);
+    assert.equal(Number(preservedCal.rows[0]?.ewma_bias_min), 3.25);
+
+    // 4. Reject empty legs array, missing commute ID, and duplicate leg IDs
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        await expectTxError(
+          tx,
+          `SELECT public.save_commute_with_legs(
+             NULL,
+             '{"name":"Empty","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+             '[]'::jsonb
+           )`,
+          /non-empty JSON array/i
+        );
+
+        await expectTxError(
+          tx,
+          `SELECT public.save_commute_with_legs(
+             '00000000-0000-4000-8000-000000000000'::uuid,
+             '{"name":"Missing","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+             '[{"leg_type":"walk","default_minutes":5}]'::jsonb
+           )`,
+          /not found/i
+        );
+
+        await expectTxError(
+          tx,
+          `SELECT public.save_commute_with_legs(
+             '${commuteId}'::uuid,
+             '{"name":"DupLegs","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+             '[{"id":"${walk1Id}","leg_type":"walk","default_minutes":5},{"id":"${walk1Id}","leg_type":"walk","default_minutes":6}]'::jsonb
+           )`,
+          /Duplicate leg IDs/i
+        );
       }
     );
   });

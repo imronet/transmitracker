@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { formatLocalClock, resolveServiceDay, toBogotaDateParts, type HolidayOverride } from "@transmitracker/core";
 import { TelegramPairingPanel } from "@/components/telegram-pairing-panel";
 import { requireAuthorizedOwner } from "@/lib/auth";
@@ -342,8 +343,11 @@ export default async function OverviewPage() {
 
             {commutes.length === 0 ? (
               <p className="mt-4 rounded-lg border border-[#262626] bg-[#0A0A0A] px-3.5 py-3 text-xs leading-relaxed text-[#A1A1AA]">
-                No commutes configured yet. Commute rules, leg builders, and schedules will be added
-                in US-010.
+                No commutes configured yet.{" "}
+                <Link href="/commutes/new" className="text-[#EDE9DD] underline underline-offset-4 hover:text-[#F5F5F5]">
+                  Create your first commute
+                </Link>{" "}
+                to start deterministic departure alerts.
               </p>
             ) : (
               <div className="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">

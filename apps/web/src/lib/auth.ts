@@ -53,3 +53,26 @@ export async function requireAuthorizedOwner(): Promise<{ user: User }> {
   }
   return { user: state.user };
 }
+
+export type OwnerApiAuthResult =
+  | { ok: true; user: User }
+  | { ok: false; status: 401 | 403; error: string };
+
+/**
+ * Single-owner authorization helper for JSON Route Handlers and Server Actions
+ * that must return 401/403 status codes or structured errors instead of HTML redirects.
+ */
+export async function requireAuthorizedOwnerApi(): Promise<OwnerApiAuthResult> {
+  const state = await getOwnerAuthState();
+  if (state.status === "unauthenticated") {
+    return { ok: false, status: 401, error: "Authentication required." };
+  }
+  if (state.status === "unauthorized") {
+    return {
+      ok: false,
+      status: 403,
+      error: "Forbidden: only the active authorized owner can access this resource."
+    };
+  }
+  return { ok: true, user: state.user };
+}

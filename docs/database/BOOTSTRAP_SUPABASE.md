@@ -17,6 +17,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 3. `supabase/migrations/0003_route_patterns.sql`
 4. `supabase/migrations/0004_trip_checkins.sql`
 5. `supabase/migrations/0005_whoami_rpc.sql`
+6. `supabase/migrations/0006_commute_builder_and_grants.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -34,6 +35,7 @@ supabase db push
 4. Paste and execute the full contents of `supabase/migrations/0003_route_patterns.sql`.
 5. Paste and execute the full contents of `supabase/migrations/0004_trip_checkins.sql`.
 6. Paste and execute the full contents of `supabase/migrations/0005_whoami_rpc.sql`.
+7. Paste and execute the full contents of `supabase/migrations/0006_commute_builder_and_grants.sql`.
 
 ## 3. Authorize the Single Owner Account
 
@@ -81,9 +83,10 @@ FROM pg_indexes
 WHERE schemaname = 'public'
   AND tablename = 'notification_outbox';
 
--- Confirm whoami RPC exists with restricted EXECUTE privileges
+-- Confirm whoami and atomic commute save RPCs exist with expected security types
 SELECT routine_schema, routine_name, security_type
 FROM information_schema.routines
 WHERE routine_schema = 'public'
-  AND routine_name = 'is_current_user_authorized';
+  AND routine_name IN ('is_current_user_authorized', 'save_commute_with_legs')
+ORDER BY routine_name;
 ```

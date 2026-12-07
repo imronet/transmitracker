@@ -11,6 +11,7 @@
   "include": [
     "src/lib/redirect.ts",
     "src/lib/status.ts",
-    "src/lib/pairing.ts"
+    "src/lib/pairing.ts",
+    "src/lib/commutes.ts"
   ]
 }
