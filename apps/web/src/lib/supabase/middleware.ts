@@ -57,6 +57,18 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   } = await supabase.auth.getUser();
 
   if (!user && !isPublicPath(pathname)) {
+    if (pathname.startsWith("/api/")) {
+      const unauthorizedResponse = NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      );
+      for (const cookie of supabaseResponse.cookies.getAll()) {
+        unauthorizedResponse.cookies.set(cookie);
+      }
+      unauthorizedResponse.headers.set("Cache-Control", "private, no-store");
+      return unauthorizedResponse;
+    }
+
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.search = "";

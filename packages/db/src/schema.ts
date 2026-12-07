@@ -99,6 +99,8 @@ export interface CommuteLegRow {
   dest_stop_id: string | null;
   default_minutes: string;
   cv_h_prior: string | null;
+  initial_bias_min?: string | null;
+  ciclovia_surcharge_min?: string | null;
 }
 
 export interface HolidayOverrideRow {

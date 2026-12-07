@@ -20,7 +20,7 @@
 ## Sprint 3 - Web PWA & Owner Dashboard (`apps/web`)
 
 - **US-009** `[Done]`: Single-owner Supabase authentication, installable Next.js App Router PWA shell, system status dashboard, and Telegram pairing code generator.
-- **US-010** `[Todo]`: Commute rules, favorite stops/routes, and schedule configuration UI.
+- **US-010** `[Done]`: Multi-leg commute builder with normalized Bogota GTFS route and stop pattern search, atomic calibration-preserving save RPC, and least-privilege database grants.
 - **US-011** `[Todo]`: Live departure countdown, calibration feedback actions, and alert history view.
 
 ## Sprint 4 - Hardening & Secondary Delivery
