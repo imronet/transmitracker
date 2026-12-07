@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { formatLocalClock, toBogotaDateParts } from "@transmitracker/core";
+import { formatLocalClock, resolveServiceDay, toBogotaDateParts } from "@transmitracker/core";
 import { z } from "zod";
-import { PlanSimulator } from "@/components/plan-simulator";
+import { PlanSimulator, type SimulatorCommuteOption } from "@/components/plan-simulator";
 import { requireAuthorizedOwner } from "@/lib/auth";
 import { secondsToClock, zSkewToPreset } from "@/lib/commutes";
 import {
@@ -20,6 +20,7 @@ import {
   buildCalibrationLookupRecord,
   buildProfileLookupRecord,
   buildSchedulerLegsFromRecords,
+  parseSimulatorQueryParams,
   resolveSimulatorBaselineContext,
   type CommutePlanCommuteRecord,
   type CommutePlanLegRecord,
@@ -39,9 +40,14 @@ export const dynamic = "force-dynamic";
 const UuidParamSchema = z.string().uuid();
 
 export default async function CommuteSimulatorPage({
-  params
+  params,
+  searchParams
 }: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<{
+    mode?: string | string[];
+    now?: string | string[];
+  }>;
 }) {
   await requireAuthorizedOwner();
   const locale = await getServerLocale();
@@ -53,11 +59,14 @@ export default async function CommuteSimulatorPage({
     notFound();
   }
 
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const simQuery = parseSimulatorQueryParams(resolvedSearchParams);
+
   const now = new Date();
   const bogotaNow = toBogotaDateParts(now);
   const supabase = await createSupabaseServerClient();
 
-  const [commuteRes, legsRes, overridesRes] = await Promise.all([
+  const [commuteRes, allCommutesRes, legsRes, overridesRes] = await Promise.all([
     supabase
       .from("commutes")
       .select(
@@ -65,6 +74,12 @@ export default async function CommuteSimulatorPage({
       )
       .eq("id", parsedId.data)
       .maybeSingle<CommutePlanCommuteRecord>(),
+    supabase
+      .from("commutes")
+      .select("id, name, enabled")
+      .order("enabled", { ascending: false })
+      .order("target_arrival_sec", { ascending: true })
+      .order("name", { ascending: true }),
     supabase
       .from("commute_legs")
       .select(
@@ -83,9 +98,11 @@ export default async function CommuteSimulatorPage({
   }
 
   const commute = commuteRes.data;
+  const commuteOptions = (allCommutesRes.data ?? []) as SimulatorCommuteOption[];
   const legRows = (legsRes.data ?? []) as CommutePlanLegRecord[];
   const overrideRecords = (overridesRes.data ?? []) as HolidayOverrideRecord[];
   const coreOverrides = mapOverrideRecordsToCore(overrideRecords);
+  const todayServiceDay = resolveServiceDay(bogotaNow.isoDate, coreOverrides);
   const baselineContext = resolveSimulatorBaselineContext({
     todayIsoDate: bogotaNow.isoDate,
     activeDaysMask: commute.active_days_mask,
@@ -202,7 +219,14 @@ export default async function CommuteSimulatorPage({
 
       {schedulerLegsResult.ok ? (
         <PlanSimulator
+          commuteId={commute.id}
           commuteName={commute.name}
+          commuteOptions={commuteOptions}
+          initialMode={simQuery.mode}
+          initialLeaveNow={simQuery.leaveNow}
+          todayIsoDate={bogotaNow.isoDate}
+          todayDayGroup={todayServiceDay.dayGroup}
+          todayCicloviaActive={todayServiceDay.defaultCicloviaActive}
           legs={schedulerLegsResult.legs}
           profileLookup={profileLookup}
           calibrationLookup={calibrationLookup}

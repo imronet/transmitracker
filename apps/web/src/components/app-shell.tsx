@@ -108,21 +108,21 @@ export function AppShell({ userEmail, children }: AppShellProps) {
     <div className="min-h-screen bg-canvas text-ink">
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-subtle md:flex">
-        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-4">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="space-y-3 border-b border-line px-4 py-4">
+          <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-strong">
               <BrandMark size={18} />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold tracking-tight text-ink-strong">
+              <p className="text-sm font-semibold leading-tight tracking-tight text-ink-strong">
                 {APP_NAME}
               </p>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
+              <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
                 {t("shell.timezone")}
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <LocaleToggle compact />
             <ThemeToggle compact />
           </div>

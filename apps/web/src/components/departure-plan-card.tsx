@@ -207,6 +207,13 @@ export function DeparturePlanCard({
           </Link>
 
           <Link
+            href={`/commutes/${commuteId}/simulator?mode=forward&now=1`}
+            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] font-medium text-ink transition hover:border-line-strong hover:bg-elevated"
+          >
+            {t("common.estimateArrival")}
+          </Link>
+
+          <Link
             href={`/commutes/${commuteId}/edit`}
             className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
           >

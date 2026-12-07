@@ -18,6 +18,7 @@ import {
   formatSignedMinutes,
   isCommuteActiveOnDay,
   parsePersistedScheduleResult,
+  parseSimulatorQueryParams,
   resolveSimulationServiceDate,
   resolveSimulatorBaselineContext,
   simulateCommuteSchedule,
@@ -799,5 +800,44 @@ describe("@transmitracker/web US-011 holiday overrides, dry-run simulator, and c
     assert.equal(delta.direction, "earlier");
     assert.equal(delta.deltaMin, -5);
     assert.equal(delta.label, "-5.0m earlier");
+  });
+
+  it("parses simulator URL query parameters cleanly (mode=forward, now=1, and invalid fallback to backward)", () => {
+    assert.deepEqual(parseSimulatorQueryParams(undefined), {
+      mode: "backward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams(null), {
+      mode: "backward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams({}), {
+      mode: "backward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: "forward" }), {
+      mode: "forward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: "FORWARD", now: "1" }), {
+      mode: "forward",
+      leaveNow: true
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: ["forward", "backward"], now: ["1", "0"] }), {
+      mode: "forward",
+      leaveNow: true
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: "backward", now: "1" }), {
+      mode: "backward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: "invalid", now: "1" }), {
+      mode: "backward",
+      leaveNow: false
+    });
+    assert.deepEqual(parseSimulatorQueryParams({ mode: "forward", now: "0" }), {
+      mode: "forward",
+      leaveNow: false
+    });
   });
 });

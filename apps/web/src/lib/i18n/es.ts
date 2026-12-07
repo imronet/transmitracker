@@ -109,6 +109,7 @@ export const es = {
   "common.deleting": "Eliminando...",
   "common.saving": "Guardando...",
   "common.simulateWhatIf": "Simular escenarios",
+  "common.estimateArrival": "¿A qué hora llego?",
   "common.newCommute": "+ Nuevo trayecto",
   "common.backToCommutes": "<- Volver a Trayectos",
   "common.backToOverview": "<- Resumen",
@@ -319,6 +320,7 @@ export const es = {
 
   // Simulator Page & Component
   "sim.title": "Simulador de escenarios: {name}",
+  "sim.switchCommute": "Cambiar trayecto",
   "sim.baselineMeta": "Base llegar {time} COT / {days} / Margen {margin}m / {reliability}",
   "sim.editRule": "Editar regla del trayecto",
   "sim.cannotRun": "No se puede ejecutar la simulación",
