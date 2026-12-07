@@ -656,7 +656,12 @@ describe("Telegram Long Poller, Pairing, 1-Tap Calibration & Skip Flow (US-008)"
       resolveSecondAttempt = resolve;
     });
 
-    const failingFetch: typeof fetch = async (_input, init) => {
+    const failingFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (!url.endsWith("/getUpdates")) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+
       attempts += 1;
       timestamps.push(Date.now());
       if (attempts >= 2) {

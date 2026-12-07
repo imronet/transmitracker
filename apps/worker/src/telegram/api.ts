@@ -53,9 +53,26 @@ export interface TelegramGetUpdatesParams {
   signal?: AbortSignal | undefined;
 }
 
+export type TelegramParseMode = "HTML" | "MarkdownV2";
+
+export interface TelegramBotCommand {
+  command: string;
+  description: string;
+}
+
 export interface TelegramSendMessageParams {
   chatId: string | number;
   text: string;
+  parseMode?: TelegramParseMode | undefined;
+  replyMarkup?: TelegramInlineKeyboardMarkup | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface TelegramEditMessageTextParams {
+  chatId: string | number;
+  messageId: number;
+  text: string;
+  parseMode?: TelegramParseMode | undefined;
   replyMarkup?: TelegramInlineKeyboardMarkup | undefined;
   signal?: AbortSignal | undefined;
 }
@@ -71,6 +88,11 @@ export interface TelegramAnswerCallbackQueryParams {
   callbackQueryId: string;
   text?: string | undefined;
   showAlert?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface TelegramSetMyCommandsParams {
+  commands: readonly TelegramBotCommand[];
   signal?: AbortSignal | undefined;
 }
 
@@ -206,12 +228,38 @@ export class TelegramBotClient {
       chat_id: params.chatId,
       text: params.text
     };
+    if (params.parseMode !== undefined) {
+      body.parse_mode = params.parseMode;
+    }
     if (params.replyMarkup !== undefined) {
       body.reply_markup = params.replyMarkup;
     }
 
     return this.callMethod<TelegramMessage>(
       "sendMessage",
+      body,
+      this.requestTimeoutMs,
+      params.signal
+    );
+  }
+
+  public async editMessageText(
+    params: TelegramEditMessageTextParams
+  ): Promise<TelegramMessage | boolean> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      message_id: params.messageId,
+      text: params.text
+    };
+    if (params.parseMode !== undefined) {
+      body.parse_mode = params.parseMode;
+    }
+    if (params.replyMarkup !== undefined) {
+      body.reply_markup = params.replyMarkup;
+    }
+
+    return this.callMethod<TelegramMessage | boolean>(
+      "editMessageText",
       body,
       this.requestTimeoutMs,
       params.signal
@@ -250,6 +298,22 @@ export class TelegramBotClient {
 
     return this.callMethod<boolean>(
       "answerCallbackQuery",
+      body,
+      this.requestTimeoutMs,
+      params.signal
+    );
+  }
+
+  public async setMyCommands(params: TelegramSetMyCommandsParams): Promise<boolean> {
+    const body: Record<string, unknown> = {
+      commands: params.commands.map((cmd) => ({
+        command: cmd.command,
+        description: cmd.description
+      }))
+    };
+
+    return this.callMethod<boolean>(
+      "setMyCommands",
       body,
       this.requestTimeoutMs,
       params.signal

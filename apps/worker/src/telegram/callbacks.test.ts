@@ -6,8 +6,11 @@ import {
   buildNextInlineKeyboard,
   callbackActionToEventKey,
   decodeCallbackData,
+  decodeInteractiveCallbackData,
   encodeCallbackData,
-  type CallbackAction
+  encodeInteractiveCallbackData,
+  type CallbackAction,
+  type InteractiveCallbackAction
 } from "./callbacks.js";
 
 const SAMPLE_PLAN_ID = "a1b2c3d4-e5f6-4789-abcd-0123456789ef";
@@ -198,5 +201,72 @@ describe("Telegram Compact Callbacks & Progressive Inline Keyboards (US-008)", (
         }
       }
     }
+  });
+
+  it("round-trips US-015 interactive menu and commute callbacks within 64 UTF-8 bytes", () => {
+    const actions: InteractiveCallbackAction[] = [
+      { type: "menu_hoy" },
+      { type: "menu_rutas" },
+      { type: "commute_toggle", commuteId: SAMPLE_PLAN_ID_UPPER },
+      { type: "commute_adjust_arrival", commuteId: SAMPLE_PLAN_ID, deltaMin: -15 },
+      { type: "commute_adjust_arrival", commuteId: SAMPLE_PLAN_ID, deltaMin: 15 },
+      { type: "commute_plan", commuteId: SAMPLE_PLAN_ID }
+    ];
+
+    const expectedWire = [
+      "menu:hoy",
+      "menu:rutas",
+      "cm:tgl:a1b2c3d4e5f64789abcd0123456789ef",
+      "cm:adj:a1b2c3d4e5f64789abcd0123456789ef:-15",
+      "cm:adj:a1b2c3d4e5f64789abcd0123456789ef:+15",
+      "cm:plan:a1b2c3d4e5f64789abcd0123456789ef"
+    ];
+
+    for (let i = 0; i < actions.length; i += 1) {
+      const action = actions[i]!;
+      const encoded = encodeInteractiveCallbackData(action);
+      assert.equal(encoded, expectedWire[i]);
+      assert.ok(Buffer.byteLength(encoded, "utf8") <= MAX_CALLBACK_DATA_BYTES);
+
+      const decoded = decodeInteractiveCallbackData(encoded);
+      const expectedDecoded =
+        "commuteId" in action ? { ...action, commuteId: SAMPLE_PLAN_ID } : action;
+      assert.deepEqual(decoded, expectedDecoded);
+    }
+
+    // Also accepts canonical hyphenated UUID and unsigned positive delta
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:tgl:${SAMPLE_PLAN_ID}`), {
+      type: "commute_toggle",
+      commuteId: SAMPLE_PLAN_ID
+    });
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:adj:${SAMPLE_PLAN_ID}:15`), {
+      type: "commute_adjust_arrival",
+      commuteId: SAMPLE_PLAN_ID,
+      deltaMin: 15
+    });
+    assert.deepEqual(decodeInteractiveCallbackData(`cm:plan:${SAMPLE_PLAN_ID}`), {
+      type: "commute_plan",
+      commuteId: SAMPLE_PLAN_ID
+    });
+
+    // Rejects invalid interactive callback inputs without conflicting with check-in callbacks
+    assert.equal(decodeInteractiveCallbackData(""), null);
+    assert.equal(decodeInteractiveCallbackData("menu:unknown"), null);
+    assert.equal(decodeInteractiveCallbackData("cm:tgl:not-a-uuid"), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:adj:${SAMPLE_PLAN_ID}:0`), null);
+    assert.equal(decodeInteractiveCallbackData(`cm:adj:${SAMPLE_PLAN_ID}:999`), null);
+    assert.equal(
+      decodeInteractiveCallbackData(encodeCallbackData({ type: "departed", planId: SAMPLE_PLAN_ID })),
+      null
+    );
+    assert.throws(
+      () =>
+        encodeInteractiveCallbackData({
+          type: "commute_adjust_arrival",
+          commuteId: SAMPLE_PLAN_ID,
+          deltaMin: 0
+        }),
+      RangeError
+    );
   });
 });

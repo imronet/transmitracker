@@ -25,9 +25,14 @@ export {
 } from "./outbox.js";
 
 export {
+  getCommuteById,
+  listAllCommutes,
+  listCommutePlansForDate,
   listHolidayOverrides,
   listSkippedCommuteIdsForDate,
   loadEvaluationContext,
+  toggleCommuteEnabled,
+  updateCommuteTargetArrivalSec,
   upsertCommutePlanToday,
   type CommuteWithLegs,
   type EvaluationContext,
