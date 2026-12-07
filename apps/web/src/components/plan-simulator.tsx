@@ -14,6 +14,7 @@ import { clockToSeconds, secondsToClock } from "@/lib/commutes";
 import {
   computeLeaveTimeDelta,
   formatMinutesDecimal,
+  resolveSimulationServiceDate,
   simulateCommuteSchedule
 } from "@/lib/plans";
 
@@ -95,6 +96,16 @@ export function PlanSimulator({
     }
   }, [targetClock, baselineTargetArrivalSec]);
 
+  const resolvedSimDate = useMemo(
+    () =>
+      resolveSimulationServiceDate({
+        selectedServiceDate: serviceDate,
+        dayGroup,
+        holidayOverrides: savedHolidayOverrides
+      }),
+    [serviceDate, dayGroup, savedHolidayOverrides]
+  );
+
   const baselineResult = useMemo(
     () =>
       simulateCommuteSchedule({
@@ -106,7 +117,9 @@ export function PlanSimulator({
         cicloviaActive: baselineCicloviaActive,
         safetyMarginMin: baselineSafetyMarginMin,
         zSkew: baselineZSkew,
-        useCalibration: true
+        useCalibration: true,
+        serviceDate: defaultServiceDate,
+        holidayOverrides: savedHolidayOverrides
       }),
     [
       legs,
@@ -116,7 +129,9 @@ export function PlanSimulator({
       baselineDayGroup,
       baselineCicloviaActive,
       baselineSafetyMarginMin,
-      baselineZSkew
+      baselineZSkew,
+      defaultServiceDate,
+      savedHolidayOverrides
     ]
   );
 
@@ -131,7 +146,9 @@ export function PlanSimulator({
         cicloviaActive,
         safetyMarginMin,
         zSkew,
-        useCalibration
+        useCalibration,
+        serviceDate,
+        holidayOverrides: savedHolidayOverrides
       }),
     [
       legs,
@@ -142,7 +159,9 @@ export function PlanSimulator({
       cicloviaActive,
       safetyMarginMin,
       zSkew,
-      useCalibration
+      useCalibration,
+      serviceDate,
+      savedHolidayOverrides
     ]
   );
 
@@ -327,6 +346,16 @@ export function PlanSimulator({
             {dateHint ? (
               <p className="mt-1.5 font-mono text-[11px] text-[#A1A1AA]">{dateHint}</p>
             ) : null}
+            {resolvedSimDate.isSyntheticRepresentativeDate ? (
+              <p className="mt-1.5 rounded border border-amber-900/70 bg-amber-950/30 px-2 py-1 font-mono text-[11px] text-amber-200">
+                Synthetic representative date active ({resolvedSimDate.effectiveServiceDate}):{" "}
+                {resolvedSimDate.reason === "day_group_override"
+                  ? `Service Day Group override (${dayGroup.replace("_", " ")}) differs from selected date ${serviceDate}.`
+                  : resolvedSimDate.reason === "empty_date"
+                    ? "calendar date cleared."
+                    : "invalid calendar date input."}
+              </p>
+            ) : null}
           </div>
 
           {/* Day Group Selector */}
@@ -484,7 +513,11 @@ export function PlanSimulator({
             </p>
           </div>
           <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
-            {dayGroup.replace("_", " ").toUpperCase()} / Ciclovia {cicloviaActive ? "ON" : "OFF"}
+            {resolvedSimDate.isSyntheticRepresentativeDate
+              ? `SYNTHETIC ${resolvedSimDate.effectiveServiceDate}`
+              : resolvedSimDate.effectiveServiceDate}{" "}
+            / {dayGroup.replace("_", " ").toUpperCase()} / Ciclovia{" "}
+            {cicloviaActive ? "ON" : "OFF"}
           </span>
         </div>
 

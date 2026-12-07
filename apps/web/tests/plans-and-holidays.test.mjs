@@ -9,6 +9,7 @@ import {
   MAX_HOLIDAY_REASON_LENGTH
 } from "../dist/lib/holidays.js";
 import {
+  SIMULATION_ANCHOR_DATES,
   buildCalibrationLookupRecord,
   buildProfileLookupRecord,
   buildSchedulerLegsFromRecords,
@@ -16,6 +17,7 @@ import {
   formatSignedMinutes,
   isCommuteActiveOnDay,
   parsePersistedScheduleResult,
+  resolveSimulationServiceDate,
   simulateCommuteSchedule,
   summarizeCalibrationDashboard
 } from "../dist/lib/plans.js";
@@ -362,6 +364,140 @@ describe("@transmitracker/web US-011 holiday overrides, dry-run simulator, and c
       accepted: 3,
       clamped: 1,
       rejected_outlier: 1
+    });
+  });
+
+  it("US-012: propagates selected calendar date into computeBackwardSchedule outputs and inactive-service diagnostics", () => {
+    const legRecords = [
+      {
+        id: "33333333-3333-4333-8333-333333333333",
+        commute_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        seq: 1,
+        leg_type: "transit",
+        route_id: "R-GG536",
+        origin_stop_id: "S-ORIG",
+        dest_stop_id: "S-DEST",
+        default_minutes: "30.00",
+        cv_h_prior: null,
+        initial_bias_min: null,
+        ciclovia_surcharge_min: "5.00"
+      }
+    ];
+    const routesById = {
+      "R-GG536": {
+        route_id: "R-GG536",
+        short_name: "GG536",
+        system: "zonal_urbano"
+      }
+    };
+    const stopsById = {
+      "S-ORIG": { stop_id: "S-ORIG", code: "100A", name: "Bosa" },
+      "S-DEST": { stop_id: "S-DEST", code: "200B", name: "Portal Sur" }
+    };
+
+    const builtLegs = buildSchedulerLegsFromRecords(legRecords, routesById, stopsById);
+    assert.equal(builtLegs.ok, true);
+    if (!builtLegs.ok) {
+      return;
+    }
+
+    // 1. Selected date 2026-12-07 (Monday -> weekday) matches active dayGroup:
+    //    diagnostics MUST report "on 2026-12-07", NOT hardcoded "2026-03-11".
+    const dateMatch = resolveSimulationServiceDate({
+      selectedServiceDate: "2026-12-07",
+      dayGroup: "weekday"
+    });
+    assert.deepEqual(dateMatch, {
+      effectiveServiceDate: "2026-12-07",
+      isSyntheticRepresentativeDate: false,
+      reason: "selected_date"
+    });
+
+    const missingProfileOnSelectedDate = simulateCommuteSchedule({
+      legs: builtLegs.legs,
+      profileLookup: {},
+      calibrationLookup: {},
+      targetArrivalSec: 9 * 3600,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: true,
+      serviceDate: "2026-12-07"
+    });
+
+    assert.equal(missingProfileOnSelectedDate.mode, "inactive_service");
+    assert.equal(missingProfileOnSelectedDate.serviceDay.serviceDate, "2026-12-07");
+    assert.equal(missingProfileOnSelectedDate.serviceDay.dayGroup, "weekday");
+    assert.equal(missingProfileOnSelectedDate.inactiveReasons.length, 1);
+    assert.ok(
+      missingProfileOnSelectedDate.inactiveReasons[0]?.message.includes("on 2026-12-07"),
+      `Expected diagnostic to mention selected date 2026-12-07, got: ${missingProfileOnSelectedDate.inactiveReasons[0]?.message}`
+    );
+    assert.equal(
+      missingProfileOnSelectedDate.inactiveReasons[0]?.message.includes(
+        SIMULATION_ANCHOR_DATES.weekday
+      ),
+      false
+    );
+
+    // 2. Selected statutory holiday 2026-12-08 (Immaculate Conception -> sunday_holiday)
+    //    retains exact date even when Ciclovia is manually toggled OFF.
+    const holidayWithCicloviaOff = simulateCommuteSchedule({
+      legs: builtLegs.legs,
+      profileLookup: {},
+      calibrationLookup: {},
+      targetArrivalSec: 9 * 3600,
+      dayGroup: "sunday_holiday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-08"
+    });
+    assert.equal(holidayWithCicloviaOff.serviceDay.serviceDate, "2026-12-08");
+    assert.equal(holidayWithCicloviaOff.serviceDay.dayGroup, "sunday_holiday");
+    assert.equal(holidayWithCicloviaOff.serviceDay.defaultCicloviaActive, false);
+    assert.ok(
+      holidayWithCicloviaOff.inactiveReasons[0]?.message.includes("on 2026-12-08")
+    );
+
+    // 3. Explicit dayGroup override differing from selected calendar date falls back
+    //    to synthetic representative date and flags isSyntheticRepresentativeDate = true.
+    const overrideResolution = resolveSimulationServiceDate({
+      selectedServiceDate: "2026-12-07",
+      dayGroup: "saturday"
+    });
+    assert.deepEqual(overrideResolution, {
+      effectiveServiceDate: SIMULATION_ANCHOR_DATES.saturday,
+      isSyntheticRepresentativeDate: true,
+      reason: "day_group_override"
+    });
+
+    const overrideSimulation = simulateCommuteSchedule({
+      legs: builtLegs.legs,
+      profileLookup: {},
+      calibrationLookup: {},
+      targetArrivalSec: 9 * 3600,
+      dayGroup: "saturday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-07"
+    });
+    assert.equal(overrideSimulation.serviceDay.serviceDate, SIMULATION_ANCHOR_DATES.saturday);
+    assert.equal(overrideSimulation.serviceDay.dayGroup, "saturday");
+
+    // 4. Cleared calendar date falls back to synthetic representative date
+    const clearedResolution = resolveSimulationServiceDate({
+      selectedServiceDate: "",
+      dayGroup: "weekday"
+    });
+    assert.deepEqual(clearedResolution, {
+      effectiveServiceDate: SIMULATION_ANCHOR_DATES.weekday,
+      isSyntheticRepresentativeDate: true,
+      reason: "empty_date"
     });
   });
 });

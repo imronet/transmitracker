@@ -4,6 +4,7 @@ import {
   buildCalibrationKey,
   buildProfileKey,
   computeBackwardSchedule,
+  resolveServiceDay,
   type CommuteLegInput,
   type DayGroup,
   type HolidayOverride,
@@ -302,6 +303,67 @@ export interface DryRunSimulationParams {
   safetyMarginMin: number;
   zSkew: number;
   useCalibration: boolean;
+  serviceDate?: string | null | undefined;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}
+
+export type SimulationDateResolutionReason =
+  | "selected_date"
+  | "empty_date"
+  | "invalid_date"
+  | "day_group_override";
+
+export interface ResolvedSimulationDate {
+  effectiveServiceDate: string;
+  isSyntheticRepresentativeDate: boolean;
+  reason: SimulationDateResolutionReason;
+}
+
+/**
+ * Resolves the exact ISO service date passed into `computeBackwardSchedule()`
+ * during dry-run simulation:
+ * - Uses the user's exact selected `serviceDate` whenever it is a valid ISO
+ *   date whose resolved Colombia service day group matches `dayGroup`.
+ * - Falls back to `SIMULATION_ANCHOR_DATES[dayGroup]` only when the user
+ *   clears/leaves the date empty, enters an invalid date, or explicitly toggles
+ *   a `dayGroup` override that differs from the selected calendar date.
+ */
+export function resolveSimulationServiceDate(params: {
+  selectedServiceDate?: string | null | undefined;
+  dayGroup: DayGroup;
+  holidayOverrides?: readonly HolidayOverride[] | undefined;
+}): ResolvedSimulationDate {
+  const trimmed = params.selectedServiceDate?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return {
+      effectiveServiceDate: SIMULATION_ANCHOR_DATES[params.dayGroup],
+      isSyntheticRepresentativeDate: true,
+      reason: "empty_date"
+    };
+  }
+
+  try {
+    const resolved = resolveServiceDay(trimmed, params.holidayOverrides);
+    if (resolved.dayGroup === params.dayGroup) {
+      return {
+        effectiveServiceDate: trimmed,
+        isSyntheticRepresentativeDate: false,
+        reason: "selected_date"
+      };
+    }
+
+    return {
+      effectiveServiceDate: SIMULATION_ANCHOR_DATES[params.dayGroup],
+      isSyntheticRepresentativeDate: true,
+      reason: "day_group_override"
+    };
+  } catch {
+    return {
+      effectiveServiceDate: SIMULATION_ANCHOR_DATES[params.dayGroup],
+      isSyntheticRepresentativeDate: true,
+      reason: "invalid_date"
+    };
+  }
 }
 
 /**
@@ -309,15 +371,42 @@ export interface DryRunSimulationParams {
  * `@transmitracker/core` (`computeBackwardSchedule()`). Zero database writes.
  */
 export function simulateCommuteSchedule(params: DryRunSimulationParams): ScheduleResult {
-  const anchorDate = SIMULATION_ANCHOR_DATES[params.dayGroup];
-  const syntheticOverrides: HolidayOverride[] = [
-    {
-      holidayDate: anchorDate,
-      isHoliday: params.dayGroup === "sunday_holiday",
-      reason: `Dry-run simulation (${params.dayGroup})`,
-      cicloviaOverride: params.cicloviaActive
+  const resolvedDate = resolveSimulationServiceDate({
+    selectedServiceDate: params.serviceDate,
+    dayGroup: params.dayGroup,
+    holidayOverrides: params.holidayOverrides
+  });
+
+  let effectiveOverrides: HolidayOverride[] | undefined;
+  if (!resolvedDate.isSyntheticRepresentativeDate) {
+    const naturalServiceDay = resolveServiceDay(
+      resolvedDate.effectiveServiceDate,
+      params.holidayOverrides
+    );
+    if (naturalServiceDay.defaultCicloviaActive === params.cicloviaActive) {
+      effectiveOverrides = params.holidayOverrides ? [...params.holidayOverrides] : undefined;
+    } else {
+      effectiveOverrides = [
+        {
+          holidayDate: resolvedDate.effectiveServiceDate,
+          isHoliday: naturalServiceDay.isHoliday,
+          reason:
+            naturalServiceDay.holidayName ??
+            `Dry-run simulation Ciclovia override (${params.dayGroup})`,
+          cicloviaOverride: params.cicloviaActive
+        }
+      ];
     }
-  ];
+  } else {
+    effectiveOverrides = [
+      {
+        holidayDate: resolvedDate.effectiveServiceDate,
+        isHoliday: params.dayGroup === "sunday_holiday",
+        reason: `Dry-run simulation (${params.dayGroup})`,
+        cicloviaOverride: params.cicloviaActive
+      }
+    ];
+  }
 
   const sanitizedLegs: CommuteLegInput[] = params.useCalibration
     ? [...params.legs]
@@ -334,8 +423,8 @@ export function simulateCommuteSchedule(params: DryRunSimulationParams): Schedul
   return computeBackwardSchedule(
     {
       targetArrivalSec: params.targetArrivalSec,
-      serviceDate: anchorDate,
-      holidayOverrides: syntheticOverrides,
+      serviceDate: resolvedDate.effectiveServiceDate,
+      ...(effectiveOverrides !== undefined ? { holidayOverrides: effectiveOverrides } : {}),
       legs: sanitizedLegs,
       safetyMarginMin: params.safetyMarginMin,
       zSkew: params.zSkew

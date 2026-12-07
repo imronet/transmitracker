@@ -67,6 +67,25 @@ export interface ParsedGtfsCatalog {
   stats: ParseGtfsStats;
 }
 
+export interface ExtractLegProfilesOptions {
+  zipPath: string;
+  targets: readonly TransitLegTarget[];
+}
+
+export interface ExtractLegProfilesStats {
+  tripsScanned: number;
+  targetTripsIndexed: number;
+  stopTimesScanned: number;
+  stopTimesRetained: number;
+  legProfilesBuilt: number;
+}
+
+export interface ExtractedGtfsLegProfiles {
+  legProfiles: RouteLegProfileUpsertInput[];
+  matchedTargetsCount: number;
+  stats: ExtractLegProfilesStats;
+}
+
 interface RepresentativeTripMeta {
   routeId: string;
   directionId: 0 | 1;
@@ -430,18 +449,17 @@ function addServiceDayGroup(
   set.add(dayGroup);
 }
 
-/**
- * Streams a GTFS ZIP archive directly from disk in two memory-bounded passes:
- * - Pass 1: routes.txt, stops.txt, calendar.txt, calendar_dates.txt, trips.txt, frequencies.txt.
- * - Pass 2: line-by-line stop_times.txt scan discarding >95% of rows immediately.
- */
-export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<ParsedGtfsCatalog> {
+function deduplicateTargets(targets: readonly TransitLegTarget[]): {
+  deduplicatedTargets: TransitLegTarget[];
+  targetRouteIds: Set<string>;
+  targetStopsByRoute: Map<string, Set<string>>;
+} {
   const deduplicatedTargets: TransitLegTarget[] = [];
   const seenTargets = new Set<string>();
   const targetRouteIds = new Set<string>();
   const targetStopsByRoute = new Map<string, Set<string>>();
 
-  for (const target of options.targets ?? []) {
+  for (const target of targets) {
     const key = `${target.routeId}|${target.originStopId}|${target.destStopId}`;
     if (seenTargets.has(key)) {
       continue;
@@ -458,6 +476,583 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     stopSet.add(target.originStopId);
     stopSet.add(target.destStopId);
   }
+
+  return { deduplicatedTargets, targetRouteIds, targetStopsByRoute };
+}
+
+async function loadServiceDayGroups(
+  zipfile: ZipFile,
+  entries: ReadonlyMap<string, Entry>
+): Promise<Map<string, Set<DayGroup>>> {
+  const serviceDayGroups = new Map<string, Set<DayGroup>>();
+  const calendarEntry = entries.get("calendar.txt");
+  if (calendarEntry) {
+    await streamCsvEntry(zipfile, calendarEntry, (fields, h) => {
+      const serviceId = getField(fields, h.get("service_id"));
+      if (!serviceId) {
+        return;
+      }
+      const weekdayActive =
+        getField(fields, h.get("monday")) === "1" ||
+        getField(fields, h.get("tuesday")) === "1" ||
+        getField(fields, h.get("wednesday")) === "1" ||
+        getField(fields, h.get("thursday")) === "1" ||
+        getField(fields, h.get("friday")) === "1";
+
+      if (weekdayActive) {
+        addServiceDayGroup(serviceDayGroups, serviceId, "weekday");
+      }
+      if (getField(fields, h.get("saturday")) === "1") {
+        addServiceDayGroup(serviceDayGroups, serviceId, "saturday");
+      }
+      if (getField(fields, h.get("sunday")) === "1") {
+        addServiceDayGroup(serviceDayGroups, serviceId, "sunday_holiday");
+      }
+    });
+  }
+
+  const calendarDatesEntry = entries.get("calendar_dates.txt");
+  if (calendarDatesEntry) {
+    const calendarDefinedServiceIds = new Set(serviceDayGroups.keys());
+    await streamCsvEntry(zipfile, calendarDatesEntry, (fields, h) => {
+      const serviceId = getField(fields, h.get("service_id"));
+      if (!serviceId || calendarDefinedServiceIds.has(serviceId)) {
+        return;
+      }
+      const exceptionType = getField(fields, h.get("exception_type"));
+      if (exceptionType !== "1") {
+        return;
+      }
+      const rawDate = getField(fields, h.get("date"));
+      const match = COMPACT_YYYYMMDD_RE.exec(rawDate);
+      if (!match) {
+        return;
+      }
+      const isoDate = `${match[1]}-${match[2]}-${match[3]}`;
+      const dayInfo = resolveServiceDay(isoDate);
+      addServiceDayGroup(serviceDayGroups, serviceId, dayInfo.dayGroup);
+    });
+  }
+
+  return serviceDayGroups;
+}
+
+async function loadTripFrequencies(
+  zipfile: ZipFile,
+  entries: ReadonlyMap<string, Entry>,
+  targetTripsMap: ReadonlyMap<string, TargetTripMeta>
+): Promise<Map<string, FrequencyInterval[]>> {
+  const tripFrequencies = new Map<string, FrequencyInterval[]>();
+  const frequenciesEntry = entries.get("frequencies.txt");
+  if (frequenciesEntry && targetTripsMap.size > 0) {
+    await streamCsvEntry(zipfile, frequenciesEntry, (fields, h) => {
+      const tripId = getField(fields, h.get("trip_id"));
+      if (!tripId || !targetTripsMap.has(tripId)) {
+        return;
+      }
+      const startSec = tryParseGtfsSeconds(getField(fields, h.get("start_time")));
+      const endSec = tryParseGtfsSeconds(getField(fields, h.get("end_time")));
+      const headwaySecs = Number(getField(fields, h.get("headway_secs")));
+      if (
+        startSec === null ||
+        endSec === null ||
+        !Number.isFinite(headwaySecs) ||
+        headwaySecs <= 0 ||
+        endSec < startSec
+      ) {
+        return;
+      }
+      let list = tripFrequencies.get(tripId);
+      if (!list) {
+        list = [];
+        tripFrequencies.set(tripId, list);
+      }
+      list.push({ startSec, endSec, headwaySecs });
+    });
+  }
+  return tripFrequencies;
+}
+
+function aggregateLegProfiles(params: {
+  deduplicatedTargets: readonly TransitLegTarget[];
+  targetTripsMap: ReadonlyMap<string, TargetTripMeta>;
+  targetTripStops: ReadonlyMap<string, TripStopObservation[]>;
+  tripFrequencies: ReadonlyMap<string, FrequencyInterval[]>;
+  freqTripFirstStop: ReadonlyMap<string, { minSeq: number; depSec: number }>;
+}): { legProfiles: RouteLegProfileUpsertInput[]; matchedTargetsCount: number } {
+  const {
+    deduplicatedTargets,
+    targetTripsMap,
+    targetTripStops,
+    tripFrequencies,
+    freqTripFirstStop
+  } = params;
+
+  const targetsByRoute = new Map<string, TransitLegTarget[]>();
+  for (const target of deduplicatedTargets) {
+    let list = targetsByRoute.get(target.routeId);
+    if (!list) {
+      list = [];
+      targetsByRoute.set(target.routeId, list);
+    }
+    list.push(target);
+  }
+
+  // Map key: `${routeId}|${originStopId}|${destStopId}|${dayGroup}`
+  const samplesByTargetDayGroup = new Map<string, DepartureSample[]>();
+  const addSample = (
+    target: TransitLegTarget,
+    dayGroup: DayGroup,
+    sample: DepartureSample
+  ): void => {
+    const key = `${target.routeId}|${target.originStopId}|${target.destStopId}|${dayGroup}`;
+    let list = samplesByTargetDayGroup.get(key);
+    if (!list) {
+      list = [];
+      samplesByTargetDayGroup.set(key, list);
+    }
+    list.push(sample);
+  };
+
+  for (const [tripId, tripMeta] of targetTripsMap) {
+    const obsList = targetTripStops.get(tripId);
+    if (!obsList || obsList.length < 2) {
+      continue;
+    }
+    const routeTargets = targetsByRoute.get(tripMeta.routeId);
+    if (!routeTargets) {
+      continue;
+    }
+
+    const freqIntervals = tripFrequencies.get(tripId);
+    const tripFirstDepSec = freqTripFirstStop.get(tripId)?.depSec ?? null;
+
+    for (const target of routeTargets) {
+      let bestOrigin: TripStopObservation | null = null;
+      let bestDest: TripStopObservation | null = null;
+
+      for (const origin of obsList) {
+        if (origin.stopId !== target.originStopId) {
+          continue;
+        }
+        for (const dest of obsList) {
+          if (dest.stopId !== target.destStopId) {
+            continue;
+          }
+          if (origin.seq < dest.seq && dest.arrSec >= origin.depSec) {
+            if (
+              bestOrigin === null ||
+              bestDest === null ||
+              dest.seq - origin.seq < bestDest.seq - bestOrigin.seq
+            ) {
+              bestOrigin = origin;
+              bestDest = dest;
+            }
+          }
+        }
+      }
+
+      if (!bestOrigin || !bestDest) {
+        continue;
+      }
+
+      const runtimeMin = (bestDest.arrSec - bestOrigin.depSec) / 60;
+
+      if (freqIntervals && freqIntervals.length > 0) {
+        const offsetSec =
+          tripFirstDepSec !== null && bestOrigin.depSec >= tripFirstDepSec
+            ? bestOrigin.depSec - tripFirstDepSec
+            : 0;
+
+        for (const interval of freqIntervals) {
+          const effectiveStart = interval.startSec + offsetSec;
+          const effectiveEnd = interval.endSec + offsetSec;
+          const headwayMin = interval.headwaySecs / 60;
+
+          if (effectiveStart === effectiveEnd) {
+            for (const dayGroup of tripMeta.dayGroups) {
+              addSample(target, dayGroup, {
+                depSec: effectiveStart,
+                runtimeMin,
+                frequencyHeadwayMin: headwayMin
+              });
+            }
+            continue;
+          }
+
+          for (let depSec = effectiveStart; depSec < effectiveEnd; depSec += interval.headwaySecs) {
+            for (const dayGroup of tripMeta.dayGroups) {
+              addSample(target, dayGroup, {
+                depSec,
+                runtimeMin,
+                frequencyHeadwayMin: headwayMin
+              });
+            }
+          }
+        }
+      } else {
+        for (const dayGroup of tripMeta.dayGroups) {
+          addSample(target, dayGroup, {
+            depSec: bestOrigin.depSec,
+            runtimeMin,
+            frequencyHeadwayMin: null
+          });
+        }
+      }
+    }
+  }
+
+  const legProfiles: RouteLegProfileUpsertInput[] = [];
+  let matchedTargetsCount = 0;
+
+  for (const target of deduplicatedTargets) {
+    const hasAnyTripSample = ALL_DAY_GROUPS.some((dayGroup) => {
+      const key = `${target.routeId}|${target.originStopId}|${target.destStopId}|${dayGroup}`;
+      return (samplesByTargetDayGroup.get(key)?.length ?? 0) > 0;
+    });
+
+    if (!hasAnyTripSample) {
+      // Target has zero matching trips across all day groups in this snapshot;
+      // avoid fabricating synthetic inactive rows.
+      continue;
+    }
+
+    matchedTargetsCount += 1;
+
+    for (const dayGroup of ALL_DAY_GROUPS) {
+      const key = `${target.routeId}|${target.originStopId}|${target.destStopId}|${dayGroup}`;
+      const samples = samplesByTargetDayGroup.get(key) ?? [];
+
+      if (samples.length === 0) {
+        // Emit explicit inactive marker rows across all 24 buckets so
+        // computeBackwardSchedule() deterministically returns inactive_service.
+        for (let hourBucket = 0; hourBucket < 24; hourBucket += 1) {
+          legProfiles.push({
+            routeId: target.routeId,
+            originStopId: target.originStopId,
+            destStopId: target.destStopId,
+            dayGroup,
+            hourBucket,
+            schedHeadwayMin: null,
+            schedRuntimeMin: null,
+            firstDepSec: null,
+            lastDepSec: null,
+            operates: false
+          });
+        }
+        continue;
+      }
+
+      let firstDepSec = Number.POSITIVE_INFINITY;
+      let lastDepSec = Number.NEGATIVE_INFINITY;
+      const byBucket = new Map<number, DepartureSample[]>();
+
+      for (const sample of samples) {
+        if (sample.depSec < firstDepSec) firstDepSec = sample.depSec;
+        if (sample.depSec > lastDepSec) lastDepSec = sample.depSec;
+
+        const bucket = secondsToHourBucket(sample.depSec);
+        let bucketList = byBucket.get(bucket);
+        if (!bucketList) {
+          bucketList = [];
+          byBucket.set(bucket, bucketList);
+        }
+        bucketList.push(sample);
+      }
+
+      const sortedBuckets = Array.from(byBucket.keys()).sort((a, b) => a - b);
+
+      for (const hourBucket of sortedBuckets) {
+        const bucketSamples = byBucket.get(hourBucket) ?? [];
+        if (bucketSamples.length === 0) {
+          continue;
+        }
+
+        bucketSamples.sort((a, b) => a.depSec - b.depSec);
+
+        const positiveRuntimes = bucketSamples
+          .map((s) => s.runtimeMin)
+          .filter((r) => Number.isFinite(r) && r > 0);
+        const schedRuntimeMin =
+          positiveRuntimes.length > 0 ? round2(computeMedian(positiveRuntimes)) : null;
+
+        const explicitFreqHeadways = bucketSamples
+          .map((s) => s.frequencyHeadwayMin)
+          .filter((h): h is number => h !== null && Number.isFinite(h) && h > 0);
+
+        let schedHeadwayMin: number | null = null;
+        if (explicitFreqHeadways.length > 0) {
+          schedHeadwayMin = round2(computeMedian(explicitFreqHeadways));
+        } else if (bucketSamples.length >= 2) {
+          const deltasMin: number[] = [];
+          for (let i = 1; i < bucketSamples.length; i += 1) {
+            const prev = bucketSamples[i - 1];
+            const curr = bucketSamples[i];
+            if (prev && curr && curr.depSec > prev.depSec) {
+              deltasMin.push((curr.depSec - prev.depSec) / 60);
+            }
+          }
+          if (deltasMin.length > 0) {
+            schedHeadwayMin = round2(computeMedian(deltasMin));
+          }
+        }
+
+        legProfiles.push({
+          routeId: target.routeId,
+          originStopId: target.originStopId,
+          destStopId: target.destStopId,
+          dayGroup,
+          hourBucket,
+          schedHeadwayMin,
+          schedRuntimeMin,
+          firstDepSec: Math.trunc(firstDepSec),
+          lastDepSec: Math.trunc(lastDepSec),
+          operates: true
+        });
+      }
+    }
+  }
+
+  return { legProfiles, matchedTargetsCount };
+}
+
+/**
+ * Lightweight streaming extraction of `route_leg_profiles` strictly for the
+ * requested `targets` from a local GTFS ZIP archive.
+ *
+ * Unlike `parseGtfsZip()`, this skips `routes.txt`, `stops.txt`, and
+ * representative stop-pattern tracking, minimizing CPU and heap overhead on
+ * low-power worker hardware (Pentium N3530).
+ */
+export async function extractLegProfilesFromGtfsZip(
+  options: ExtractLegProfilesOptions
+): Promise<ExtractedGtfsLegProfiles> {
+  const { deduplicatedTargets, targetRouteIds, targetStopsByRoute } = deduplicateTargets(
+    options.targets
+  );
+
+  if (deduplicatedTargets.length === 0) {
+    return {
+      legProfiles: [],
+      matchedTargetsCount: 0,
+      stats: {
+        tripsScanned: 0,
+        targetTripsIndexed: 0,
+        stopTimesScanned: 0,
+        stopTimesRetained: 0,
+        legProfilesBuilt: 0
+      }
+    };
+  }
+
+  const zipfile = await openZipFile(options.zipPath);
+
+  try {
+    const entries = await indexZipEntries(zipfile);
+    const tripsEntry = entries.get("trips.txt");
+    const stopTimesEntry = entries.get("stop_times.txt");
+
+    if (!tripsEntry || !stopTimesEntry) {
+      const missing = [
+        !tripsEntry ? "trips.txt" : null,
+        !stopTimesEntry ? "stop_times.txt" : null
+      ].filter((item): item is string => item !== null);
+      throw new Error(`GTFS ZIP is missing required entries: ${missing.join(", ")}`);
+    }
+
+    const serviceDayGroups = await loadServiceDayGroups(zipfile, entries);
+
+    const targetTripsMap = new Map<string, TargetTripMeta>();
+    let tripsScanned = 0;
+
+    await streamCsvEntry(zipfile, tripsEntry, (fields, h) => {
+      tripsScanned += 1;
+      const routeId = getField(fields, h.get("route_id"));
+      if (!routeId || !targetRouteIds.has(routeId)) {
+        return;
+      }
+      const tripId = getField(fields, h.get("trip_id"));
+      const serviceId = getField(fields, h.get("service_id"));
+      if (!tripId) {
+        return;
+      }
+      const dayGroupSet = serviceDayGroups.get(serviceId);
+      if (dayGroupSet && dayGroupSet.size > 0) {
+        targetTripsMap.set(tripId, {
+          routeId,
+          dayGroups: Array.from(dayGroupSet)
+        });
+      }
+    });
+
+    if (targetTripsMap.size === 0) {
+      return {
+        legProfiles: [],
+        matchedTargetsCount: 0,
+        stats: {
+          tripsScanned,
+          targetTripsIndexed: 0,
+          stopTimesScanned: 0,
+          stopTimesRetained: 0,
+          legProfilesBuilt: 0
+        }
+      };
+    }
+
+    const tripFrequencies = await loadTripFrequencies(zipfile, entries, targetTripsMap);
+
+    const targetTripStops = new Map<string, TripStopObservation[]>();
+    const freqTripFirstStop = new Map<string, { minSeq: number; depSec: number }>();
+
+    let stopTimesScanned = 0;
+    let stopTimesRetained = 0;
+
+    {
+      const stream = await openEntryStream(zipfile, stopTimesEntry);
+      const rl = readline.createInterface({
+        input: stream,
+        crlfDelay: Infinity
+      });
+
+      let tripIdIdx = -1;
+      let arrivalIdx = -1;
+      let departureIdx = -1;
+      let stopIdIdx = -1;
+      let stopSeqIdx = -1;
+      let headerParsed = false;
+
+      try {
+        for await (const rawLine of rl) {
+          if (!headerParsed) {
+            const cleaned = stripBom(rawLine);
+            if (cleaned.trim().length === 0) {
+              continue;
+            }
+            const headers = parseCsvLine(cleaned);
+            for (let i = 0; i < headers.length; i += 1) {
+              const name = (headers[i] ?? "").trim().toLowerCase();
+              if (name === "trip_id") tripIdIdx = i;
+              else if (name === "arrival_time") arrivalIdx = i;
+              else if (name === "departure_time") departureIdx = i;
+              else if (name === "stop_id") stopIdIdx = i;
+              else if (name === "stop_sequence") stopSeqIdx = i;
+            }
+            if (tripIdIdx < 0 || stopIdIdx < 0 || stopSeqIdx < 0) {
+              throw new Error(
+                "GTFS stop_times.txt is missing required columns (trip_id, stop_id, stop_sequence)."
+              );
+            }
+            headerParsed = true;
+            continue;
+          }
+
+          if (rawLine.length === 0 || (rawLine.length === 1 && rawLine === "\r")) {
+            continue;
+          }
+          stopTimesScanned += 1;
+
+          let fields: string[] | null = null;
+          let tripId: string;
+          if (tripIdIdx === 0 && !rawLine.includes('"')) {
+            const firstComma = rawLine.indexOf(",");
+            if (firstComma <= 0) {
+              continue;
+            }
+            tripId = rawLine.slice(0, firstComma).trim();
+          } else {
+            fields = parseCsvLine(rawLine);
+            tripId = getField(fields, tripIdIdx);
+          }
+
+          const targetMeta = targetTripsMap.get(tripId);
+          if (!targetMeta) {
+            continue;
+          }
+
+          if (fields === null) {
+            const cleanedLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+            fields = cleanedLine.split(",");
+          }
+
+          const stopId = getField(fields, stopIdIdx);
+          const seq = Number(getField(fields, stopSeqIdx));
+          if (!stopId || !Number.isFinite(seq)) {
+            continue;
+          }
+
+          const isFreqTrip = tripFrequencies.has(tripId);
+          const relevantStops = targetStopsByRoute.get(targetMeta.routeId);
+          const isRelevantStop = relevantStops?.has(stopId) ?? false;
+
+          if (!isRelevantStop && !isFreqTrip) {
+            continue;
+          }
+
+          const rawDep = getField(fields, departureIdx);
+          const rawArr = getField(fields, arrivalIdx);
+          const depSec = tryParseGtfsSeconds(rawDep) ?? tryParseGtfsSeconds(rawArr);
+          const arrSec = tryParseGtfsSeconds(rawArr) ?? depSec;
+
+          if (depSec === null || arrSec === null) {
+            continue;
+          }
+
+          stopTimesRetained += 1;
+
+          if (isFreqTrip) {
+            const currentMin = freqTripFirstStop.get(tripId);
+            if (!currentMin || seq < currentMin.minSeq) {
+              freqTripFirstStop.set(tripId, { minSeq: seq, depSec });
+            }
+          }
+
+          if (isRelevantStop) {
+            let obsList = targetTripStops.get(tripId);
+            if (!obsList) {
+              obsList = [];
+              targetTripStops.set(tripId, obsList);
+            }
+            obsList.push({ stopId, seq, arrSec, depSec });
+          }
+        }
+      } finally {
+        rl.close();
+      }
+    }
+
+    const { legProfiles, matchedTargetsCount } = aggregateLegProfiles({
+      deduplicatedTargets,
+      targetTripsMap,
+      targetTripStops,
+      tripFrequencies,
+      freqTripFirstStop
+    });
+
+    return {
+      legProfiles,
+      matchedTargetsCount,
+      stats: {
+        tripsScanned,
+        targetTripsIndexed: targetTripsMap.size,
+        stopTimesScanned,
+        stopTimesRetained,
+        legProfilesBuilt: legProfiles.length
+      }
+    };
+  } finally {
+    zipfile.close();
+  }
+}
+
+/**
+ * Streams a GTFS ZIP archive directly from disk in two memory-bounded passes:
+ * - Pass 1: routes.txt, stops.txt, calendar.txt, calendar_dates.txt, trips.txt, frequencies.txt.
+ * - Pass 2: line-by-line stop_times.txt scan discarding >95% of rows immediately.
+ */
+export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<ParsedGtfsCatalog> {
+  const { deduplicatedTargets, targetRouteIds, targetStopsByRoute } = deduplicateTargets(
+    options.targets ?? []
+  );
 
   const zipfile = await openZipFile(options.zipPath);
 
@@ -547,55 +1142,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     // =========================================================================
     // Pass 1c: calendar.txt and calendar_dates.txt fallback
     // =========================================================================
-    const serviceDayGroups = new Map<string, Set<DayGroup>>();
-    const calendarEntry = entries.get("calendar.txt");
-    if (calendarEntry) {
-      await streamCsvEntry(zipfile, calendarEntry, (fields, h) => {
-        const serviceId = getField(fields, h.get("service_id"));
-        if (!serviceId) {
-          return;
-        }
-        const weekdayActive =
-          getField(fields, h.get("monday")) === "1" ||
-          getField(fields, h.get("tuesday")) === "1" ||
-          getField(fields, h.get("wednesday")) === "1" ||
-          getField(fields, h.get("thursday")) === "1" ||
-          getField(fields, h.get("friday")) === "1";
-
-        if (weekdayActive) {
-          addServiceDayGroup(serviceDayGroups, serviceId, "weekday");
-        }
-        if (getField(fields, h.get("saturday")) === "1") {
-          addServiceDayGroup(serviceDayGroups, serviceId, "saturday");
-        }
-        if (getField(fields, h.get("sunday")) === "1") {
-          addServiceDayGroup(serviceDayGroups, serviceId, "sunday_holiday");
-        }
-      });
-    }
-
-    const calendarDatesEntry = entries.get("calendar_dates.txt");
-    if (calendarDatesEntry) {
-      const calendarDefinedServiceIds = new Set(serviceDayGroups.keys());
-      await streamCsvEntry(zipfile, calendarDatesEntry, (fields, h) => {
-        const serviceId = getField(fields, h.get("service_id"));
-        if (!serviceId || calendarDefinedServiceIds.has(serviceId)) {
-          return;
-        }
-        const exceptionType = getField(fields, h.get("exception_type"));
-        if (exceptionType !== "1") {
-          return;
-        }
-        const rawDate = getField(fields, h.get("date"));
-        const match = COMPACT_YYYYMMDD_RE.exec(rawDate);
-        if (!match) {
-          return;
-        }
-        const isoDate = `${match[1]}-${match[2]}-${match[3]}`;
-        const dayInfo = resolveServiceDay(isoDate);
-        addServiceDayGroup(serviceDayGroups, serviceId, dayInfo.dayGroup);
-      });
-    }
+    const serviceDayGroups = await loadServiceDayGroups(zipfile, entries);
 
     // =========================================================================
     // Pass 1d: trips.txt (select representative trips + index target trips only)
@@ -657,34 +1204,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     // =========================================================================
     // Pass 1e: optional frequencies.txt (filtered strictly to targetTripsMap)
     // =========================================================================
-    const tripFrequencies = new Map<string, FrequencyInterval[]>();
-    const frequenciesEntry = entries.get("frequencies.txt");
-    if (frequenciesEntry && targetTripsMap.size > 0) {
-      await streamCsvEntry(zipfile, frequenciesEntry, (fields, h) => {
-        const tripId = getField(fields, h.get("trip_id"));
-        if (!tripId || !targetTripsMap.has(tripId)) {
-          return;
-        }
-        const startSec = tryParseGtfsSeconds(getField(fields, h.get("start_time")));
-        const endSec = tryParseGtfsSeconds(getField(fields, h.get("end_time")));
-        const headwaySecs = Number(getField(fields, h.get("headway_secs")));
-        if (
-          startSec === null ||
-          endSec === null ||
-          !Number.isFinite(headwaySecs) ||
-          headwaySecs <= 0 ||
-          endSec < startSec
-        ) {
-          return;
-        }
-        let list = tripFrequencies.get(tripId);
-        if (!list) {
-          list = [];
-          tripFrequencies.set(tripId, list);
-        }
-        list.push({ startSec, endSec, headwaySecs });
-      });
-    }
+    const tripFrequencies = await loadTripFrequencies(zipfile, entries, targetTripsMap);
 
     // =========================================================================
     // Pass 2: streaming stop_times.txt line-by-line (bounded memory)
@@ -840,216 +1360,13 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     // =========================================================================
     // Aggregate route_leg_profiles for requested targets
     // =========================================================================
-    const targetsByRoute = new Map<string, TransitLegTarget[]>();
-    for (const target of deduplicatedTargets) {
-      let list = targetsByRoute.get(target.routeId);
-      if (!list) {
-        list = [];
-        targetsByRoute.set(target.routeId, list);
-      }
-      list.push(target);
-    }
-
-    // Map key: `${routeId}|${originStopId}|${destStopId}|${dayGroup}`
-    const samplesByTargetDayGroup = new Map<string, DepartureSample[]>();
-    const addSample = (
-      target: TransitLegTarget,
-      dayGroup: DayGroup,
-      sample: DepartureSample
-    ): void => {
-      const key = `${target.routeId}|${target.originStopId}|${target.destStopId}|${dayGroup}`;
-      let list = samplesByTargetDayGroup.get(key);
-      if (!list) {
-        list = [];
-        samplesByTargetDayGroup.set(key, list);
-      }
-      list.push(sample);
-    };
-
-    for (const [tripId, tripMeta] of targetTripsMap) {
-      const obsList = targetTripStops.get(tripId);
-      if (!obsList || obsList.length < 2) {
-        continue;
-      }
-      const routeTargets = targetsByRoute.get(tripMeta.routeId);
-      if (!routeTargets) {
-        continue;
-      }
-
-      const freqIntervals = tripFrequencies.get(tripId);
-      const tripFirstDepSec = freqTripFirstStop.get(tripId)?.depSec ?? null;
-
-      for (const target of routeTargets) {
-        let bestOrigin: TripStopObservation | null = null;
-        let bestDest: TripStopObservation | null = null;
-
-        for (const origin of obsList) {
-          if (origin.stopId !== target.originStopId) {
-            continue;
-          }
-          for (const dest of obsList) {
-            if (dest.stopId !== target.destStopId) {
-              continue;
-            }
-            if (origin.seq < dest.seq && dest.arrSec >= origin.depSec) {
-              if (
-                bestOrigin === null ||
-                bestDest === null ||
-                dest.seq - origin.seq < bestDest.seq - bestOrigin.seq
-              ) {
-                bestOrigin = origin;
-                bestDest = dest;
-              }
-            }
-          }
-        }
-
-        if (!bestOrigin || !bestDest) {
-          continue;
-        }
-
-        const runtimeMin = (bestDest.arrSec - bestOrigin.depSec) / 60;
-
-        if (freqIntervals && freqIntervals.length > 0) {
-          const offsetSec =
-            tripFirstDepSec !== null && bestOrigin.depSec >= tripFirstDepSec
-              ? bestOrigin.depSec - tripFirstDepSec
-              : 0;
-
-          for (const interval of freqIntervals) {
-            const effectiveStart = interval.startSec + offsetSec;
-            const effectiveEnd = interval.endSec + offsetSec;
-            const headwayMin = interval.headwaySecs / 60;
-
-            if (effectiveStart === effectiveEnd) {
-              for (const dayGroup of tripMeta.dayGroups) {
-                addSample(target, dayGroup, {
-                  depSec: effectiveStart,
-                  runtimeMin,
-                  frequencyHeadwayMin: headwayMin
-                });
-              }
-              continue;
-            }
-
-            for (let depSec = effectiveStart; depSec < effectiveEnd; depSec += interval.headwaySecs) {
-              for (const dayGroup of tripMeta.dayGroups) {
-                addSample(target, dayGroup, {
-                  depSec,
-                  runtimeMin,
-                  frequencyHeadwayMin: headwayMin
-                });
-              }
-            }
-          }
-        } else {
-          for (const dayGroup of tripMeta.dayGroups) {
-            addSample(target, dayGroup, {
-              depSec: bestOrigin.depSec,
-              runtimeMin,
-              frequencyHeadwayMin: null
-            });
-          }
-        }
-      }
-    }
-
-    const legProfiles: RouteLegProfileUpsertInput[] = [];
-
-    for (const target of deduplicatedTargets) {
-      for (const dayGroup of ALL_DAY_GROUPS) {
-        const key = `${target.routeId}|${target.originStopId}|${target.destStopId}|${dayGroup}`;
-        const samples = samplesByTargetDayGroup.get(key) ?? [];
-
-        if (samples.length === 0) {
-          // Emit explicit inactive marker rows across all 24 buckets so
-          // computeBackwardSchedule() deterministically returns inactive_service.
-          for (let hourBucket = 0; hourBucket < 24; hourBucket += 1) {
-            legProfiles.push({
-              routeId: target.routeId,
-              originStopId: target.originStopId,
-              destStopId: target.destStopId,
-              dayGroup,
-              hourBucket,
-              schedHeadwayMin: null,
-              schedRuntimeMin: null,
-              firstDepSec: null,
-              lastDepSec: null,
-              operates: false
-            });
-          }
-          continue;
-        }
-
-        let firstDepSec = Number.POSITIVE_INFINITY;
-        let lastDepSec = Number.NEGATIVE_INFINITY;
-        const byBucket = new Map<number, DepartureSample[]>();
-
-        for (const sample of samples) {
-          if (sample.depSec < firstDepSec) firstDepSec = sample.depSec;
-          if (sample.depSec > lastDepSec) lastDepSec = sample.depSec;
-
-          const bucket = secondsToHourBucket(sample.depSec);
-          let bucketList = byBucket.get(bucket);
-          if (!bucketList) {
-            bucketList = [];
-            byBucket.set(bucket, bucketList);
-          }
-          bucketList.push(sample);
-        }
-
-        const sortedBuckets = Array.from(byBucket.keys()).sort((a, b) => a - b);
-
-        for (const hourBucket of sortedBuckets) {
-          const bucketSamples = byBucket.get(hourBucket) ?? [];
-          if (bucketSamples.length === 0) {
-            continue;
-          }
-
-          bucketSamples.sort((a, b) => a.depSec - b.depSec);
-
-          const positiveRuntimes = bucketSamples
-            .map((s) => s.runtimeMin)
-            .filter((r) => Number.isFinite(r) && r > 0);
-          const schedRuntimeMin =
-            positiveRuntimes.length > 0 ? round2(computeMedian(positiveRuntimes)) : null;
-
-          const explicitFreqHeadways = bucketSamples
-            .map((s) => s.frequencyHeadwayMin)
-            .filter((h): h is number => h !== null && Number.isFinite(h) && h > 0);
-
-          let schedHeadwayMin: number | null = null;
-          if (explicitFreqHeadways.length > 0) {
-            schedHeadwayMin = round2(computeMedian(explicitFreqHeadways));
-          } else if (bucketSamples.length >= 2) {
-            const deltasMin: number[] = [];
-            for (let i = 1; i < bucketSamples.length; i += 1) {
-              const prev = bucketSamples[i - 1];
-              const curr = bucketSamples[i];
-              if (prev && curr && curr.depSec > prev.depSec) {
-                deltasMin.push((curr.depSec - prev.depSec) / 60);
-              }
-            }
-            if (deltasMin.length > 0) {
-              schedHeadwayMin = round2(computeMedian(deltasMin));
-            }
-          }
-
-          legProfiles.push({
-            routeId: target.routeId,
-            originStopId: target.originStopId,
-            destStopId: target.destStopId,
-            dayGroup,
-            hourBucket,
-            schedHeadwayMin,
-            schedRuntimeMin,
-            firstDepSec: Math.trunc(firstDepSec),
-            lastDepSec: Math.trunc(lastDepSec),
-            operates: true
-          });
-        }
-      }
-    }
+    const { legProfiles } = aggregateLegProfiles({
+      deduplicatedTargets,
+      targetTripsMap,
+      targetTripStops,
+      tripFrequencies,
+      freqTripFirstStop
+    });
 
     const routes = Array.from(routesById.values()).sort((a, b) =>
       a.routeId.localeCompare(b.routeId)

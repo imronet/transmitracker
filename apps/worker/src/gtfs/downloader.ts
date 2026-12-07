@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import yauzl from "yauzl";
@@ -18,6 +18,8 @@ export const DEFAULT_STALL_TIMEOUT_MS = 45_000; // 45s chunk inactivity ceiling
 export const DEFAULT_MAX_RETRIES = 2;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_GCS_LOOKBACK_DAYS = 3;
+export const GTFS_CACHE_DIR_MODE = 0o755;
+export const GTFS_CACHE_FILE_MODE = 0o644;
 
 const MIN_ZIP_FILE_BYTES = 22;
 const ZIP_LOCAL_HEADER_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -450,6 +452,16 @@ export async function validateZipFile(filePath: string): Promise<ZipValidationRe
 }
 
 /**
+ * Ensures the GTFS cache directory exists with readable/traversable permissions
+ * (`0o755`) so both the container worker daemon and manual CLI invocations
+ * running as the same or sibling users avoid `EACCES` errors.
+ */
+export async function ensureGtfsCacheDir(dirPath: string): Promise<void> {
+  await mkdir(dirPath, { recursive: true, mode: GTFS_CACHE_DIR_MODE });
+  await chmod(dirPath, GTFS_CACHE_DIR_MODE).catch(() => undefined);
+}
+
+/**
  * Computes the SHA-256 hex digest of a local file by streaming from disk.
  */
 export async function computeFileSha256(filePath: string): Promise<string> {
@@ -636,8 +648,8 @@ async function streamUrlToPartFile(
       throw new RetryableDownloadError(`Empty response body from ${url}`);
     }
 
-    await mkdir(path.dirname(partPath), { recursive: true });
-    fileStream = createWriteStream(partPath);
+    await ensureGtfsCacheDir(path.dirname(partPath));
+    fileStream = createWriteStream(partPath, { mode: GTFS_CACHE_FILE_MODE });
     const hash = createHash("sha256");
 
     reader = response.body.getReader();
@@ -873,8 +885,10 @@ export async function downloadGtfsZip(
           options.logger
         );
 
-        await mkdir(path.dirname(options.destPath), { recursive: true });
+        await ensureGtfsCacheDir(path.dirname(options.destPath));
+        await chmod(partPath, GTFS_CACHE_FILE_MODE).catch(() => undefined);
         await rename(partPath, options.destPath);
+        await chmod(options.destPath, GTFS_CACHE_FILE_MODE).catch(() => undefined);
 
         return {
           filePath: options.destPath,
