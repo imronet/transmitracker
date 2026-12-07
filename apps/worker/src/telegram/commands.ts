@@ -8,19 +8,28 @@ import {
   type ServiceDayInfo
 } from "@transmitracker/core";
 import {
+  MAX_ALERT_LEAD_MIN,
+  MIN_ALERT_LEAD_MIN,
+  deletePendingOutboxForCommuteDate,
   getCommuteById,
   listAllCommutes,
   listCommutePlansForDate,
   listHolidayOverrides,
   listSkippedCommuteIdsForDate,
   toggleCommuteEnabled,
+  updateCommuteAlertTiming,
   updateCommuteTargetArrivalSec,
   type CommutePlanTodayRow,
   type CommuteRow,
   type DbSql,
   type PlanMode
 } from "@transmitracker/db";
-import { isCommuteActiveOnDay, runEvaluatorTick } from "../evaluator.js";
+import {
+  DEPARTURE_ALERT_GRACE_MIN,
+  computeScheduledAlertAt,
+  isCommuteActiveOnDay,
+  runEvaluatorTick
+} from "../evaluator.js";
 import type { WorkerLogger } from "../logger.js";
 import {
   TelegramApiError,
@@ -42,6 +51,10 @@ export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
     command: "hora",
     description: "Cambiar hora objetivo de llegada (ej: /hora Morning 09:30)"
   },
+  {
+    command: "notif",
+    description: "Ajustar hora o anticipación de la alerta (ej: /notif 20 o /notif 07:15)"
+  },
   { command: "ayuda", description: "Mostrar comandos disponibles" }
 ] as const;
 
@@ -50,6 +63,8 @@ export const UNAUTHORIZED_CHAT_REPLY =
 
 const COMMAND_PATTERN = /^\/([a-zA-Z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/;
 const STRICT_HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d+$/;
+const NUMERIC_LIKE_PATTERN = /^[+-]?\d+(?:[.,]\d+)?$/;
 const MAX_ARRIVAL_MINUTE_SEC = 23 * 3600 + 59 * 60; // 23:59 -> 86340s
 
 const DAY_MASK_ENTRIES: ReadonlyArray<{ bit: number; label: string }> = [
@@ -79,7 +94,31 @@ export type ParsedTelegramCommand =
   | { kind: "today" }
   | { kind: "commutes" }
   | { kind: "arrival_time"; args: string }
+  | { kind: "notif"; args: string }
   | { kind: "unknown"; command: string };
+
+export type NotifSettingAction =
+  | { mode: "lead"; alertLeadMin: number }
+  | { mode: "fixed"; alertFixedSec: number; timeClock: string }
+  | { mode: "auto" };
+
+export type ParseNotifArgsResult =
+  | { ok: true; kind: "list" }
+  | { ok: true; kind: "update"; commute: CommuteRow; action: NotifSettingAction }
+  | {
+      ok: false;
+      reason:
+        | "invalid_format"
+        | "invalid_time"
+        | "invalid_minutes"
+        | "no_commutes"
+        | "missing_query"
+        | "not_found"
+        | "ambiguous_match";
+      query?: string | undefined;
+      rawValue?: string | undefined;
+      matches?: readonly CommuteRow[] | undefined;
+    };
 
 export type ParseArrivalTimeResult =
   | {
@@ -131,6 +170,14 @@ export interface SingleCommutePlanViewInput {
   skippedToday: boolean;
 }
 
+export interface NotifOverviewViewInput {
+  serviceDate: string;
+  serviceDay: ServiceDayInfo;
+  commutes: readonly CommuteRow[];
+  plansByCommuteId: ReadonlyMap<string, CommutePlanTodayRow>;
+  now: Date;
+}
+
 /**
  * Escapes HTML special characters for Telegram `parse_mode: "HTML"`.
  */
@@ -180,6 +227,9 @@ export function parseTelegramCommand(text: string): ParsedTelegramCommand | null
   }
   if (command === "hora" || command === "time") {
     return { kind: "arrival_time", args: rawArgs };
+  }
+  if (command === "notif" || command === "alerta" || command === "alertas") {
+    return { kind: "notif", args: rawArgs };
   }
 
   return { kind: "unknown", command };
@@ -264,6 +314,182 @@ export function formatPlanModeEs(mode: PlanMode): string {
 }
 
 /**
+ * Formats a commute's configured alert timing rule in concise Colombian Spanish.
+ */
+export function formatAlertRuleEs(
+  commute: Pick<CommuteRow, "alert_lead_min" | "alert_fixed_sec">
+): string {
+  if (commute.alert_fixed_sec !== null) {
+    return `Hora fija ${formatClockHHMM(commute.alert_fixed_sec)} COT`;
+  }
+  return `${String(commute.alert_lead_min)} min antes de salir`;
+}
+
+type CommuteMatchResult =
+  | { ok: true; commute: CommuteRow }
+  | { ok: false; reason: "invalid_format" | "not_found" }
+  | { ok: false; reason: "ambiguous_match"; matches: readonly CommuteRow[] };
+
+function matchCommuteByQuery(
+  query: string,
+  commutes: readonly CommuteRow[]
+): CommuteMatchResult {
+  const normalizedQuery = normalizeSearchToken(query);
+  if (normalizedQuery.length === 0) {
+    return { ok: false, reason: "invalid_format" };
+  }
+
+  const exactMatches = commutes.filter(
+    (commute) => normalizeSearchToken(commute.name) === normalizedQuery
+  );
+  if (exactMatches.length === 1) {
+    return { ok: true, commute: exactMatches[0]! };
+  }
+
+  const substringMatches = commutes.filter((commute) =>
+    normalizeSearchToken(commute.name).includes(normalizedQuery)
+  );
+  if (substringMatches.length === 1) {
+    return { ok: true, commute: substringMatches[0]! };
+  }
+  if (substringMatches.length > 1) {
+    return { ok: false, reason: "ambiguous_match", matches: substringMatches };
+  }
+
+  return { ok: false, reason: "not_found" };
+}
+
+function parseNotifValueToken(
+  token: string
+):
+  | { ok: true; action: NotifSettingAction }
+  | { ok: false; reason: "invalid_time" | "invalid_minutes" | "invalid_format"; rawValue: string } {
+  const trimmed = token.trim();
+  if (trimmed.toLowerCase() === "auto") {
+    return { ok: true, action: { mode: "auto" } };
+  }
+
+  if (trimmed.includes(":")) {
+    const fixedSec = parseStrictHHMMToSeconds(trimmed);
+    if (fixedSec === null) {
+      return { ok: false, reason: "invalid_time", rawValue: trimmed };
+    }
+    return {
+      ok: true,
+      action: {
+        mode: "fixed",
+        alertFixedSec: fixedSec,
+        timeClock: trimmed
+      }
+    };
+  }
+
+  if (NUMERIC_LIKE_PATTERN.test(trimmed)) {
+    if (!STRICT_NON_NEGATIVE_INT_PATTERN.test(trimmed)) {
+      return { ok: false, reason: "invalid_minutes", rawValue: trimmed };
+    }
+    const minutes = Number(trimmed);
+    if (
+      !Number.isInteger(minutes) ||
+      minutes < MIN_ALERT_LEAD_MIN ||
+      minutes > MAX_ALERT_LEAD_MIN
+    ) {
+      return { ok: false, reason: "invalid_minutes", rawValue: trimmed };
+    }
+    return {
+      ok: true,
+      action: {
+        mode: "lead",
+        alertLeadMin: minutes
+      }
+    };
+  }
+
+  return { ok: false, reason: "invalid_format", rawValue: trimmed };
+}
+
+/**
+ * Parses `/notif` arguments against the owner's configured commutes.
+ * Supports:
+ * - No args: `/notif` -> list overview
+ * - 1-arg shortcut (only when exactly 1 commute exists): `/notif 20`, `/notif 07:15`, `/notif auto`
+ * - Query + setting: `/notif Morning 20`, `/notif Morning Office 07:15`, `/notif Morning auto`
+ */
+export function parseNotifArgs(
+  rawArgs: string,
+  commutes: readonly CommuteRow[]
+): ParseNotifArgsResult {
+  const trimmed = rawArgs.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, kind: "list" };
+  }
+
+  const splitMatch = /^([\s\S]+?)\s+(\S+)$/.exec(trimmed);
+  if (!splitMatch) {
+    const valueParsed = parseNotifValueToken(trimmed);
+    if (!valueParsed.ok) {
+      return {
+        ok: false,
+        reason: valueParsed.reason,
+        rawValue: valueParsed.rawValue
+      };
+    }
+    if (commutes.length === 0) {
+      return { ok: false, reason: "no_commutes" };
+    }
+    if (commutes.length > 1) {
+      return { ok: false, reason: "missing_query", matches: commutes };
+    }
+    return {
+      ok: true,
+      kind: "update",
+      commute: commutes[0]!,
+      action: valueParsed.action
+    };
+  }
+
+  const query = (splitMatch[1] ?? "").trim();
+  const valueToken = (splitMatch[2] ?? "").trim();
+  const valueParsed = parseNotifValueToken(valueToken);
+  if (!valueParsed.ok) {
+    return {
+      ok: false,
+      reason: valueParsed.reason,
+      query,
+      rawValue: valueParsed.rawValue
+    };
+  }
+
+  if (commutes.length === 0) {
+    return { ok: false, reason: "no_commutes" };
+  }
+
+  const matched = matchCommuteByQuery(query, commutes);
+  if (!matched.ok) {
+    if (matched.reason === "ambiguous_match") {
+      return {
+        ok: false,
+        reason: "ambiguous_match",
+        query,
+        matches: matched.matches
+      };
+    }
+    return {
+      ok: false,
+      reason: matched.reason,
+      query
+    };
+  }
+
+  return {
+    ok: true,
+    kind: "update",
+    commute: matched.commute,
+    action: valueParsed.action
+  };
+}
+
+/**
  * Parses `/hora` arguments against the owner's configured commutes.
  * Supports:
  * - Single-commute shortcut: `/hora 09:30` (only when exactly 1 commute exists)
@@ -310,47 +536,28 @@ export function parseArrivalTimeArgs(
     return { ok: false, reason: "no_commutes" };
   }
 
-  const normalizedQuery = normalizeSearchToken(query);
-  if (normalizedQuery.length === 0) {
-    return { ok: false, reason: "invalid_format" };
-  }
-
-  const exactMatches = commutes.filter(
-    (commute) => normalizeSearchToken(commute.name) === normalizedQuery
-  );
-  if (exactMatches.length === 1) {
-    return {
-      ok: true,
-      commute: exactMatches[0]!,
-      timeClock: timeToken,
-      targetArrivalSec
-    };
-  }
-
-  const substringMatches = commutes.filter((commute) =>
-    normalizeSearchToken(commute.name).includes(normalizedQuery)
-  );
-  if (substringMatches.length === 1) {
-    return {
-      ok: true,
-      commute: substringMatches[0]!,
-      timeClock: timeToken,
-      targetArrivalSec
-    };
-  }
-  if (substringMatches.length > 1) {
+  const matched = matchCommuteByQuery(query, commutes);
+  if (!matched.ok) {
+    if (matched.reason === "ambiguous_match") {
+      return {
+        ok: false,
+        reason: "ambiguous_match",
+        query,
+        matches: matched.matches
+      };
+    }
     return {
       ok: false,
-      reason: "ambiguous_match",
-      query,
-      matches: substringMatches
+      reason: matched.reason,
+      query
     };
   }
 
   return {
-    ok: false,
-    reason: "not_found",
-    query
+    ok: true,
+    commute: matched.commute,
+    timeClock: timeToken,
+    targetArrivalSec
   };
 }
 
@@ -436,8 +643,28 @@ function extractPlanSummary(plan: CommutePlanTodayRow): ParsedPlanSummary {
   };
 }
 
+function formatComputedAlertSummaryLine(
+  commute: CommuteRow,
+  serviceDate: string,
+  plan: CommutePlanTodayRow
+): string {
+  const alertRule = formatAlertRuleEs(commute);
+  const computed = computeScheduledAlertAt({
+    serviceDate,
+    computedLeaveAt: new Date(plan.computed_leave_at),
+    alertLeadMin: commute.alert_lead_min,
+    alertFixedSec: commute.alert_fixed_sec
+  });
+  const dayNote = computed.scheduledAlertDayOffset < 0 ? " (día anterior)" : "";
+  if (computed.mode === "fixed") {
+    return `  Alerta: <code>${escapeTelegramHtml(alertRule)}</code>`;
+  }
+  return `  Alerta: <code>${computed.scheduledAlertClock} COT</code>${dayNote} (${escapeTelegramHtml(alertRule)})`;
+}
+
 function appendCommutePlanLines(
   lines: string[],
+  serviceDate: string,
   commute: CommuteRow,
   plan: CommutePlanTodayRow | null,
   skippedToday: boolean
@@ -449,6 +676,7 @@ function appendCommutePlanLines(
   if (!plan) {
     lines.push(`<b>${safeName}</b> [Sin plan]${skippedSuffix}`);
     lines.push(`  Llegada objetivo: <code>${arrivalClock}</code>`);
+    lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
     lines.push("  No hay plan calculado hoy. Revisa los tramos de este viaje en la web.");
     return;
   }
@@ -461,6 +689,7 @@ function appendCommutePlanLines(
   if (plan.mode === "inactive_service" || summary.recommendedLeaveClock === null) {
     lines.push("  Hora de salida recomendada: <code>Sin servicio</code>");
     lines.push(`  Llegada objetivo: <code>${arrivalClock}</code>`);
+    lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
     lines.push("  Uno o más tramos no operan en este horario.");
     for (const reason of summary.inactiveReasons) {
       const routeLabel = escapeTelegramHtml(
@@ -481,6 +710,7 @@ function appendCommutePlanLines(
     `  Hora de salida recomendada: <code>${summary.recommendedLeaveClock}</code>${dayNote}`
   );
   lines.push(`  Llegada objetivo: <code>${arrivalClock}</code>${totalPart}`);
+  lines.push(formatComputedAlertSummaryLine(commute, serviceDate, plan));
 
   if (summary.legSummaries.length > 0) {
     const joined = summary.legSummaries.map(escapeTelegramHtml).join(" -> ");
@@ -498,6 +728,7 @@ export function formatHelpMessage(): FormattedTelegramMessage {
     "<code>/hoy</code> - Ver hora recomendada de salida de hoy",
     "<code>/rutas</code> - Ver, pausar o activar tus viajes",
     "<code>/hora &lt;viaje&gt; &lt;HH:MM&gt;</code> - Cambiar hora objetivo de llegada (ej: <code>/hora Oficina 09:30</code>)",
+    "<code>/notif [viaje] &lt;min|HH:MM|auto&gt;</code> - Ajustar hora o anticipación de la alerta (ej: <code>/notif 20</code> o <code>/notif 07:15</code>)",
     "<code>/ayuda</code> - Mostrar esta guía",
     "",
     "Usa los botones rápidos abajo para consultar o ajustar tus viajes."
@@ -555,6 +786,7 @@ export function formatTodayPlansMessage(
       lines.push("");
       appendCommutePlanLines(
         lines,
+        input.serviceDate,
         commute,
         input.plansByCommuteId.get(commute.id) ?? null,
         input.skippedCommuteIds.has(commute.id)
@@ -607,16 +839,24 @@ export function formatSingleCommutePlanMessage(
     lines.push(`<b>${escapeTelegramHtml(input.commute.name)}</b> [PAUSADO]`);
     lines.push(`  Llegada objetivo: <code>${formatClockHHMM(input.commute.target_arrival_sec)}</code>`);
     lines.push(`  Días: <code>${formatActiveDaysMaskEs(input.commute.active_days_mask)}</code>`);
+    lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(input.commute))}</code>`);
     lines.push("  Este viaje está pausado. Actívalo desde <code>/rutas</code> para recibir alertas.");
   } else if (!isScheduledToday) {
     lines.push(`<b>${escapeTelegramHtml(input.commute.name)}</b> [ACTIVO]`);
     lines.push(`  Llegada objetivo: <code>${formatClockHHMM(input.commute.target_arrival_sec)}</code>`);
     lines.push(`  Días: <code>${formatActiveDaysMaskEs(input.commute.active_days_mask)}</code>`);
+    lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(input.commute))}</code>`);
     lines.push(
       `  Este viaje no está programado para hoy (${escapeTelegramHtml(dayName)}, ${escapeTelegramHtml(serviceLabel)}).`
     );
   } else {
-    appendCommutePlanLines(lines, input.commute, input.plan, input.skippedToday);
+    appendCommutePlanLines(
+      lines,
+      input.serviceDate,
+      input.commute,
+      input.plan,
+      input.skippedToday
+    );
   }
 
   const replyMarkup: TelegramInlineKeyboardMarkup = {
@@ -699,6 +939,7 @@ export function formatCommutesListMessage(
       `${String(num)}. <b>${escapeTelegramHtml(commute.name)}</b> [${statusLabel}]`
     );
     lines.push(`   Llegada: <code>${arrivalClock}</code> | Días: <code>${daysLabel}</code>`);
+    lines.push(`   Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
 
     const toggleBase = commute.enabled ? "Pausar" : "Activar";
     const toggleLabel = multiple ? `#${String(num)} ${toggleBase}` : toggleBase;
@@ -741,6 +982,10 @@ export function formatCommutesListMessage(
     {
       text: "Plan de hoy",
       callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
+    },
+    {
+      text: "Alertas",
+      callback_data: encodeInteractiveCallbackData({ type: "menu_notif" })
     }
   ]);
 
@@ -759,6 +1004,302 @@ function appendAvailableCommuteNames(lines: string[], commutes: readonly Commute
   for (const commute of commutes) {
     lines.push(`- ${escapeTelegramHtml(commute.name)} (<code>${formatClockHHMM(commute.target_arrival_sec)}</code>)`);
   }
+}
+
+/**
+ * Formats the `/notif` overview listing each commute's alert rule, computed alert clock
+ * for today (when scheduled), and compact inline controls (`-5m`, `+5m`, `Auto`).
+ */
+export function formatNotifOverviewMessage(
+  input: NotifOverviewViewInput
+): FormattedTelegramMessage {
+  if (input.commutes.length === 0) {
+    return {
+      text: "<b>Alertas programadas</b>\n\nNo tienes viajes configurados todavía. Crea uno desde la aplicación web.",
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Plan de hoy",
+              callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
+            }
+          ]
+        ]
+      }
+    };
+  }
+
+  const lines: string[] = [
+    `<b>Alertas programadas</b> (<code>${escapeTelegramHtml(input.serviceDate)}</code>)`
+  ];
+  const keyboardRows: TelegramInlineKeyboardButton[][] = [];
+  const multiple = input.commutes.length > 1;
+  const nowMs = input.now.getTime();
+  const dayName = formatDayOfWeekEs(input.serviceDay.dayOfWeek);
+
+  input.commutes.forEach((commute, index) => {
+    const num = index + 1;
+    const statusLabel = commute.enabled ? "ACTIVO" : "PAUSADO";
+    const ruleLabel = formatAlertRuleEs(commute);
+    const isScheduledToday = isCommuteActiveOnDay(
+      commute.active_days_mask,
+      input.serviceDay.dayOfWeek
+    );
+    const plan = input.plansByCommuteId.get(commute.id) ?? null;
+
+    lines.push("");
+    lines.push(
+      `${String(num)}. <b>${escapeTelegramHtml(commute.name)}</b> [${statusLabel}]`
+    );
+    lines.push(`   Regla: <code>${escapeTelegramHtml(ruleLabel)}</code>`);
+
+    if (!commute.enabled) {
+      lines.push("   Hoy: Viaje pausado (sin alertas hasta activarlo).");
+    } else if (!isScheduledToday) {
+      lines.push(`   Hoy: No programado (${escapeTelegramHtml(dayName)}).`);
+    } else if (!plan) {
+      lines.push("   Hoy: Sin plan calculado todavía.");
+    } else if (plan.mode === "inactive_service") {
+      lines.push("   Hoy: Sin servicio en uno o más tramos.");
+    } else {
+      const computed = computeScheduledAlertAt({
+        serviceDate: input.serviceDate,
+        computedLeaveAt: new Date(plan.computed_leave_at),
+        alertLeadMin: commute.alert_lead_min,
+        alertFixedSec: commute.alert_fixed_sec
+      });
+      const leaveClock = extractPlanSummary(plan).recommendedLeaveClock ?? "--:--";
+      const dayNote = computed.scheduledAlertDayOffset < 0 ? " (día anterior)" : "";
+      const graceCutoffMs =
+        computed.scheduledAlertAt.getTime() + DEPARTURE_ALERT_GRACE_MIN * 60_000;
+      const pastNote = nowMs > graceCutoffMs ? " (ya pasó hoy)" : "";
+      lines.push(
+        `   Alerta hoy: <code>${computed.scheduledAlertClock} COT</code>${dayNote}${pastNote} (salida <code>${leaveClock}</code>)`
+      );
+    }
+
+    const minusLabel = multiple ? `#${String(num)} -5m` : "-5m";
+    keyboardRows.push([
+      {
+        text: minusLabel,
+        callback_data: encodeInteractiveCallbackData({
+          type: "commute_adjust_alert_lead",
+          commuteId: commute.id,
+          deltaMin: -5
+        })
+      },
+      {
+        text: "+5m",
+        callback_data: encodeInteractiveCallbackData({
+          type: "commute_adjust_alert_lead",
+          commuteId: commute.id,
+          deltaMin: 5
+        })
+      },
+      {
+        text: "Auto",
+        callback_data: encodeInteractiveCallbackData({
+          type: "commute_reset_alert_auto",
+          commuteId: commute.id
+        })
+      }
+    ]);
+  });
+
+  lines.push("");
+  if (multiple) {
+    lines.push(
+      "Uso: <code>/notif &lt;viaje&gt; &lt;min|HH:MM|auto&gt;</code> (ej: <code>/notif Morning 20</code> o <code>/notif Morning 07:15</code>)"
+    );
+  } else {
+    lines.push(
+      "Uso: <code>/notif &lt;min|HH:MM|auto&gt;</code> (ej: <code>/notif 20</code>, <code>/notif 07:15</code> o <code>/notif auto</code>)"
+    );
+  }
+
+  keyboardRows.push([
+    {
+      text: "Plan de hoy",
+      callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
+    },
+    {
+      text: "Mis rutas",
+      callback_data: encodeInteractiveCallbackData({ type: "menu_rutas" })
+    }
+  ]);
+
+  return {
+    text: lines.join("\n"),
+    replyMarkup: { inline_keyboard: keyboardRows }
+  };
+}
+
+export function formatNotifErrorMessage(
+  result: Extract<ParseNotifArgsResult, { ok: false }>,
+  allCommutes: readonly CommuteRow[]
+): FormattedTelegramMessage {
+  const lines: string[] = [];
+
+  switch (result.reason) {
+    case "no_commutes":
+      lines.push("No tienes viajes configurados todavía. Crea uno desde la aplicación web.");
+      return { text: lines.join("\n") };
+
+    case "invalid_time":
+      lines.push(
+        `Hora inválida: <code>${escapeTelegramHtml(result.rawValue ?? "")}</code>. Usa formato 24h <code>HH:MM</code> (00:00 a 23:59).`
+      );
+      break;
+
+    case "invalid_minutes":
+      lines.push(
+        `Anticipación inválida: <code>${escapeTelegramHtml(result.rawValue ?? "")}</code>. Usa un entero entre <code>0</code> y <code>180</code> minutos.`
+      );
+      break;
+
+    case "missing_query":
+      lines.push("Tienes varios viajes. Indica el nombre del viaje y el ajuste de alerta.");
+      break;
+
+    case "ambiguous_match":
+      lines.push(
+        `Coincidencia ambigua para <code>${escapeTelegramHtml(result.query ?? "")}</code>. Especifica un poco más el nombre.`
+      );
+      if (result.matches && result.matches.length > 0) {
+        lines.push("");
+        lines.push("Coincidencias:");
+        for (const match of result.matches) {
+          lines.push(`- ${escapeTelegramHtml(match.name)}`);
+        }
+      }
+      lines.push("");
+      lines.push(
+        "Uso: <code>/notif &lt;viaje&gt; &lt;min|HH:MM|auto&gt;</code> (ej: <code>/notif Morning 20</code> o <code>/notif Morning 07:15</code>)"
+      );
+      return { text: lines.join("\n") };
+
+    case "not_found":
+      lines.push(
+        `No se encontró ningún viaje que coincida con <code>${escapeTelegramHtml(result.query ?? "")}</code>.`
+      );
+      break;
+
+    case "invalid_format":
+      lines.push("Formato inválido para ajustar la alerta.");
+      break;
+  }
+
+  lines.push("");
+  if (allCommutes.length === 1) {
+    lines.push(
+      "Uso: <code>/notif &lt;min|HH:MM|auto&gt;</code> o <code>/notif &lt;viaje&gt; &lt;min|HH:MM|auto&gt;</code> (ej: <code>/notif 20</code>, <code>/notif 07:15</code>, <code>/notif auto</code>)"
+    );
+  } else {
+    lines.push(
+      "Uso: <code>/notif &lt;viaje&gt; &lt;min|HH:MM|auto&gt;</code> (ej: <code>/notif Morning 20</code>, <code>/notif Morning 07:15</code>, <code>/notif Morning auto</code>)"
+    );
+  }
+
+  appendAvailableCommuteNames(lines, allCommutes);
+  return { text: lines.join("\n") };
+}
+
+export function formatNotifUpdatedMessage(params: {
+  commute: CommuteRow;
+  serviceDate: string;
+  serviceDay: ServiceDayInfo;
+  plan: CommutePlanTodayRow | null;
+  now: Date;
+}): FormattedTelegramMessage {
+  const safeName = escapeTelegramHtml(params.commute.name);
+  const ruleLabel = formatAlertRuleEs(params.commute);
+  const isScheduledToday = isCommuteActiveOnDay(
+    params.commute.active_days_mask,
+    params.serviceDay.dayOfWeek
+  );
+
+  const lines: string[] = [
+    `<b>Alerta actualizada</b> - ${safeName}`,
+    `Regla actual: <code>${escapeTelegramHtml(ruleLabel)}</code>`
+  ];
+
+  if (!params.commute.enabled) {
+    lines.push("Estado: <b>PAUSADO</b> (el cambio quedó guardado).");
+  } else if (!isScheduledToday) {
+    lines.push(
+      `Nota: Este viaje no está programado para hoy (${escapeTelegramHtml(formatDayOfWeekEs(params.serviceDay.dayOfWeek))}). Aplicará en el próximo día activo.`
+    );
+  } else if (!params.plan) {
+    lines.push("Nota: No hay plan calculado hoy. Revisa los tramos de este viaje en la web.");
+  } else if (params.plan.mode === "inactive_service") {
+    lines.push(
+      "Nota: Hoy uno o más tramos no operan en este horario. La regla aplicará desde el próximo día activo."
+    );
+  } else {
+    const computed = computeScheduledAlertAt({
+      serviceDate: params.serviceDate,
+      computedLeaveAt: new Date(params.plan.computed_leave_at),
+      alertLeadMin: params.commute.alert_lead_min,
+      alertFixedSec: params.commute.alert_fixed_sec
+    });
+    const dayNote = computed.scheduledAlertDayOffset < 0 ? " (día anterior)" : "";
+    const graceCutoffMs =
+      computed.scheduledAlertAt.getTime() + DEPARTURE_ALERT_GRACE_MIN * 60_000;
+    const hasPassedToday = params.now.getTime() > graceCutoffMs;
+
+    if (hasPassedToday) {
+      lines.push(
+        `Alerta para hoy: <code>${computed.scheduledAlertClock} COT</code>${dayNote} (esa hora ya pasó hoy; aplicará desde el próximo día activo).`
+      );
+    } else {
+      lines.push(
+        `Próxima alerta hoy: <code>${computed.scheduledAlertClock} COT</code>${dayNote}`
+      );
+    }
+  }
+
+  return {
+    text: lines.join("\n"),
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          {
+            text: "-5m",
+            callback_data: encodeInteractiveCallbackData({
+              type: "commute_adjust_alert_lead",
+              commuteId: params.commute.id,
+              deltaMin: -5
+            })
+          },
+          {
+            text: "+5m",
+            callback_data: encodeInteractiveCallbackData({
+              type: "commute_adjust_alert_lead",
+              commuteId: params.commute.id,
+              deltaMin: 5
+            })
+          },
+          {
+            text: "Auto",
+            callback_data: encodeInteractiveCallbackData({
+              type: "commute_reset_alert_auto",
+              commuteId: params.commute.id
+            })
+          }
+        ],
+        [
+          {
+            text: "Plan de hoy",
+            callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
+          },
+          {
+            text: "Mis rutas",
+            callback_data: encodeInteractiveCallbackData({ type: "menu_rutas" })
+          }
+        ]
+      ]
+    }
+  };
 }
 
 export function formatArrivalTimeErrorMessage(
@@ -989,6 +1530,53 @@ async function loadTodayPlansView(
   };
 }
 
+async function loadNotifOverviewView(
+  deps: InteractiveCommandDependencies,
+  now: Date,
+  refreshIfActive: boolean
+): Promise<NotifOverviewViewInput> {
+  const [{ serviceDate, serviceDay }, commutes] = await Promise.all([
+    resolveBogotaServiceContext(deps.sql, now),
+    listAllCommutes(deps.sql)
+  ]);
+
+  const hasActiveToday = commutes.some(
+    (commute) =>
+      commute.enabled && isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek)
+  );
+
+  if (refreshIfActive && hasActiveToday) {
+    try {
+      await triggerEvaluatorRefresh(deps, now);
+    } catch (err: unknown) {
+      deps.logger?.warn(
+        "telegram-poller",
+        "Evaluator refresh before /notif failed; using latest persisted plans",
+        {
+          serviceDate,
+          error: err instanceof Error ? err.message : String(err)
+        }
+      );
+    }
+  }
+
+  const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+  const plansByCommuteId = new Map<string, CommutePlanTodayRow>();
+  for (const plan of plans) {
+    if (!plansByCommuteId.has(plan.commute_id)) {
+      plansByCommuteId.set(plan.commute_id, plan);
+    }
+  }
+
+  return {
+    serviceDate,
+    serviceDay,
+    commutes,
+    plansByCommuteId,
+    now
+  };
+}
+
 async function sendHtmlMessage(
   api: TelegramBotClient,
   chatId: string,
@@ -1107,6 +1695,62 @@ export async function handleVerifiedInteractiveCommand(
       return;
     }
 
+    case "notif": {
+      const allCommutes = await listAllCommutes(deps.sql);
+      const parsed = parseNotifArgs(command.args, allCommutes);
+      if (!parsed.ok) {
+        await sendHtmlMessage(
+          deps.api,
+          chatId,
+          formatNotifErrorMessage(parsed, allCommutes)
+        );
+        return;
+      }
+
+      if (parsed.kind === "list") {
+        const view = await loadNotifOverviewView(deps, now, true);
+        await sendHtmlMessage(deps.api, chatId, formatNotifOverviewMessage(view));
+        return;
+      }
+
+      const updateInput =
+        parsed.action.mode === "lead"
+          ? { alertLeadMin: parsed.action.alertLeadMin, alertFixedSec: null }
+          : parsed.action.mode === "fixed"
+            ? { alertFixedSec: parsed.action.alertFixedSec }
+            : { alertFixedSec: null };
+
+      const updated = await updateCommuteAlertTiming(
+        deps.sql,
+        parsed.commute.id,
+        updateInput
+      );
+      if (!updated) {
+        await sendHtmlMessage(deps.api, chatId, {
+          text: "No se encontró el viaje seleccionado. Usa <code>/rutas</code> para ver tus viajes."
+        });
+        return;
+      }
+
+      await triggerEvaluatorRefresh(deps, now);
+      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(deps.sql, now);
+      const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+      const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
+
+      await sendHtmlMessage(
+        deps.api,
+        chatId,
+        formatNotifUpdatedMessage({
+          commute: updated,
+          serviceDate,
+          serviceDay,
+          plan: updatedPlan,
+          now
+        })
+      );
+      return;
+    }
+
     case "unknown": {
       await sendHtmlMessage(deps.api, chatId, {
         text: "Comando no reconocido. Usa <code>/ayuda</code> para ver los comandos disponibles."
@@ -1161,6 +1805,13 @@ export async function handleVerifiedInteractiveCallback(
       return;
     }
 
+    case "menu_notif": {
+      const view = await loadNotifOverviewView(deps, now, true);
+      await safeAnswerCallback(deps, callbackQuery.id, "Alertas actualizadas.");
+      await sendHtmlMessage(deps.api, chatId, formatNotifOverviewMessage(view));
+      return;
+    }
+
     case "commute_toggle": {
       const updated = await toggleCommuteEnabled(deps.sql, action.commuteId);
       if (!updated) {
@@ -1168,6 +1819,10 @@ export async function handleVerifiedInteractiveCallback(
         return;
       }
 
+      if (!updated.enabled) {
+        const bogotaDate = toBogotaDateParts(now).isoDate;
+        await deletePendingOutboxForCommuteDate(deps.sql, updated.id, bogotaDate);
+      }
       await triggerEvaluatorRefresh(deps, now);
       const statusText = updated.enabled ? "ACTIVO" : "PAUSADO";
       await safeAnswerCallback(deps, callbackQuery.id, `${updated.name}: ${statusText}.`);
@@ -1269,6 +1924,88 @@ export async function handleVerifiedInteractiveCallback(
           skippedToday: skippedIds.includes(commute.id)
         })
       );
+      return;
+    }
+
+    case "commute_adjust_alert_lead": {
+      const existing = await getCommuteById(deps.sql, action.commuteId);
+      if (!existing) {
+        await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
+        return;
+      }
+
+      const updateInput =
+        existing.alert_fixed_sec !== null
+          ? {
+              alertFixedSec: Math.max(
+                0,
+                Math.min(MAX_ARRIVAL_MINUTE_SEC, existing.alert_fixed_sec + action.deltaMin * 60)
+              )
+            }
+          : {
+              alertLeadMin: Math.max(
+                MIN_ALERT_LEAD_MIN,
+                Math.min(MAX_ALERT_LEAD_MIN, existing.alert_lead_min + action.deltaMin)
+              ),
+              alertFixedSec: null
+            };
+
+      const updated = await updateCommuteAlertTiming(deps.sql, existing.id, updateInput);
+      if (!updated) {
+        await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
+        return;
+      }
+
+      await triggerEvaluatorRefresh(deps, now);
+      const view = await loadNotifOverviewView(deps, now, false);
+      const updatedPlan = view.plansByCommuteId.get(updated.id) ?? null;
+
+      let toast = `${updated.name}: ${formatAlertRuleEs(updated)}`;
+      if (updated.enabled && updatedPlan && updatedPlan.mode !== "inactive_service") {
+        const computed = computeScheduledAlertAt({
+          serviceDate: view.serviceDate,
+          computedLeaveAt: new Date(updatedPlan.computed_leave_at),
+          alertLeadMin: updated.alert_lead_min,
+          alertFixedSec: updated.alert_fixed_sec
+        });
+        toast = `${updated.name}: ${formatAlertRuleEs(updated)} (${computed.scheduledAlertClock} COT)`;
+      }
+      await safeAnswerCallback(deps, callbackQuery.id, toast);
+      await editOrSendHtmlMessage(deps, chatId, messageId, formatNotifOverviewMessage(view));
+      return;
+    }
+
+    case "commute_reset_alert_auto": {
+      const existing = await getCommuteById(deps.sql, action.commuteId);
+      if (!existing) {
+        await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
+        return;
+      }
+
+      const updated = await updateCommuteAlertTiming(deps.sql, existing.id, {
+        alertFixedSec: null
+      });
+      if (!updated) {
+        await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
+        return;
+      }
+
+      await triggerEvaluatorRefresh(deps, now);
+      const view = await loadNotifOverviewView(deps, now, false);
+      const updatedPlan = view.plansByCommuteId.get(updated.id) ?? null;
+
+      let toast = `${updated.name}: Automático (${formatAlertRuleEs(updated)})`;
+      if (updated.enabled && updatedPlan && updatedPlan.mode !== "inactive_service") {
+        const computed = computeScheduledAlertAt({
+          serviceDate: view.serviceDate,
+          computedLeaveAt: new Date(updatedPlan.computed_leave_at),
+          alertLeadMin: updated.alert_lead_min,
+          alertFixedSec: updated.alert_fixed_sec
+        });
+        toast = `${updated.name}: Auto ${updated.alert_lead_min}m (${computed.scheduledAlertClock} COT)`;
+      }
+      await safeAnswerCallback(deps, callbackQuery.id, toast);
+      await editOrSendHtmlMessage(deps, chatId, messageId, formatNotifOverviewMessage(view));
       return;
     }
   }

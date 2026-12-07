@@ -13,18 +13,26 @@ export {
 
 export {
   claimOutboxBatch,
+  deletePendingOutboxForCommuteDate,
+  deletePendingOutboxRowsByIds,
   enqueueNotification,
   getNotificationChannelsByIds,
+  listPendingOutboxForCommuteDate,
   markOutboxDeadLetter,
   markOutboxFailed,
   markOutboxSent,
   requeueStaleOutbox,
   rescheduleOutboxRetry,
+  reschedulePendingOutboxRow,
   type DbSql,
-  type EnqueueNotificationInput
+  type EnqueueNotificationInput,
+  type ReschedulePendingOutboxInput
 } from "./outbox.js";
 
 export {
+  DEFAULT_ALERT_LEAD_MIN,
+  MAX_ALERT_LEAD_MIN,
+  MIN_ALERT_LEAD_MIN,
   getCommuteById,
   listAllCommutes,
   listCommutePlansForDate,
@@ -32,11 +40,13 @@ export {
   listSkippedCommuteIdsForDate,
   loadEvaluationContext,
   toggleCommuteEnabled,
+  updateCommuteAlertTiming,
   updateCommuteTargetArrivalSec,
   upsertCommutePlanToday,
   type CommuteWithLegs,
   type EvaluationContext,
   type TrackedRouteInfo,
+  type UpdateCommuteAlertTimingInput,
   type UpsertCommutePlanTodayInput
 } from "./commutes.js";
 

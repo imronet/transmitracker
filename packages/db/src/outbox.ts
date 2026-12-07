@@ -223,3 +223,113 @@ export async function requeueStaleOutbox(
   `;
   return Number(rows[0]?.affected_count ?? 0);
 }
+
+export interface ReschedulePendingOutboxInput {
+  id: string;
+  dedupeKey: string;
+  payloadJson: JsonObject;
+  scheduledFor: Date;
+}
+
+/**
+ * Lists unsent `pending` outbox rows belonging to `(commuteId, serviceDate)`
+ * using the deterministic dedupe key prefix `<commuteId>:<serviceDate>:`.
+ * Never returns `sent`, `processing`, or `dead_letter` rows.
+ */
+export async function listPendingOutboxForCommuteDate(
+  sql: DbSql,
+  commuteId: string,
+  serviceDate: string
+): Promise<NotificationOutboxRow[]> {
+  const prefix = `${commuteId}:${serviceDate}:`;
+  const rows = await sql<NotificationOutboxRow[]>`
+    SELECT *
+    FROM public.notification_outbox
+    WHERE status = 'pending'
+      AND sent_at IS NULL
+      AND left(dedupe_key, ${prefix.length}) = ${prefix}
+    ORDER BY scheduled_for ASC, created_at ASC, id ASC
+  `;
+  return rows.map(normalizeOutboxRow);
+}
+
+/**
+ * Safely updates an unsent `pending` outbox row in place with a new `dedupe_key`,
+ * `payload_json`, and `scheduled_for`.
+ * Returns `null` if the row is no longer `pending`, was already sent, or if another
+ * row already owns `dedupeKey` (preventing duplicates and preserving already-sent rows).
+ */
+export async function reschedulePendingOutboxRow(
+  sql: DbSql,
+  input: ReschedulePendingOutboxInput
+): Promise<NotificationOutboxRow | null> {
+  const payloadJson = toJsonbText(input.payloadJson);
+  const scheduledForIso = input.scheduledFor.toISOString();
+
+  const rows = await sql<NotificationOutboxRow[]>`
+    UPDATE public.notification_outbox
+    SET
+      dedupe_key = ${input.dedupeKey},
+      payload_json = (${payloadJson}::text)::jsonb,
+      scheduled_for = ${scheduledForIso}::timestamptz
+    WHERE id = ${input.id}::uuid
+      AND status = 'pending'
+      AND sent_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.notification_outbox AS existing
+        WHERE existing.dedupe_key = ${input.dedupeKey}
+          AND existing.id <> ${input.id}::uuid
+      )
+    RETURNING *
+  `;
+  const row = rows[0];
+  return row ? normalizeOutboxRow(row) : null;
+}
+
+/**
+ * Deletes only unsent `pending` outbox rows matching the given IDs.
+ * Never alters or removes `processing`, `sent`, or `dead_letter` rows.
+ */
+export async function deletePendingOutboxRowsByIds(
+  sql: DbSql,
+  ids: readonly string[]
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(ids));
+  if (uniqueIds.length === 0) {
+    return 0;
+  }
+
+  const idsJson = toJsonbText(uniqueIds);
+  const rows = await sql<{ id: string }[]>`
+    DELETE FROM public.notification_outbox
+    WHERE status = 'pending'
+      AND sent_at IS NULL
+      AND id IN (
+        SELECT value::uuid
+        FROM jsonb_array_elements_text((${idsJson}::text)::jsonb)
+      )
+    RETURNING id
+  `;
+  return rows.length;
+}
+
+/**
+ * Deletes all unsent `pending` outbox rows for `(commuteId, serviceDate)`.
+ * Never alters or removes `processing`, `sent`, or `dead_letter` rows.
+ */
+export async function deletePendingOutboxForCommuteDate(
+  sql: DbSql,
+  commuteId: string,
+  serviceDate: string
+): Promise<number> {
+  const prefix = `${commuteId}:${serviceDate}:`;
+  const rows = await sql<{ id: string }[]>`
+    DELETE FROM public.notification_outbox
+    WHERE status = 'pending'
+      AND sent_at IS NULL
+      AND left(dedupe_key, ${prefix.length}) = ${prefix}
+    RETURNING id
+  `;
+  return rows.length;
+}

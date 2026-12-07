@@ -373,6 +373,15 @@ export async function toggleCommuteEnabled(
   return rows[0] ?? null;
 }
 
+export const DEFAULT_ALERT_LEAD_MIN = 30;
+export const MIN_ALERT_LEAD_MIN = 0;
+export const MAX_ALERT_LEAD_MIN = 180;
+
+export interface UpdateCommuteAlertTimingInput {
+  alertLeadMin?: number | undefined;
+  alertFixedSec?: number | null | undefined;
+}
+
 /**
  * Updates `target_arrival_sec` (0..86399) and `updated_at` for a commute.
  */
@@ -395,6 +404,80 @@ export async function updateCommuteTargetArrivalSec(
     UPDATE public.commutes
     SET
       target_arrival_sec = ${targetArrivalSec},
+      updated_at = now()
+    WHERE id = ${commuteId}::uuid
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Updates per-commute alert timing (`alert_lead_min` 0..180 and/or `alert_fixed_sec` 0..86399 | null)
+ * and `updated_at` for a commute.
+ */
+export async function updateCommuteAlertTiming(
+  sql: DbSql,
+  commuteId: string,
+  input: UpdateCommuteAlertTimingInput
+): Promise<CommuteRow | null> {
+  const hasLead = input.alertLeadMin !== undefined;
+  const hasFixed = input.alertFixedSec !== undefined;
+
+  if (!hasLead && !hasFixed) {
+    throw new RangeError("At least one of alertLeadMin or alertFixedSec must be provided.");
+  }
+
+  if (hasLead) {
+    const lead = input.alertLeadMin!;
+    if (
+      !Number.isInteger(lead) ||
+      lead < MIN_ALERT_LEAD_MIN ||
+      lead > MAX_ALERT_LEAD_MIN
+    ) {
+      throw new RangeError(
+        `alertLeadMin must be an integer ${String(MIN_ALERT_LEAD_MIN)}..${String(MAX_ALERT_LEAD_MIN)}, received: ${String(lead)}`
+      );
+    }
+  }
+
+  if (hasFixed && input.alertFixedSec !== null) {
+    const fixed = input.alertFixedSec!;
+    if (!Number.isInteger(fixed) || fixed < 0 || fixed > 86399) {
+      throw new RangeError(
+        `alertFixedSec must be null or an integer 0..86399, received: ${String(fixed)}`
+      );
+    }
+  }
+
+  if (hasLead && hasFixed) {
+    const rows = await sql<CommuteRow[]>`
+      UPDATE public.commutes
+      SET
+        alert_lead_min = ${input.alertLeadMin!},
+        alert_fixed_sec = ${input.alertFixedSec ?? null},
+        updated_at = now()
+      WHERE id = ${commuteId}::uuid
+      RETURNING *
+    `;
+    return rows[0] ?? null;
+  }
+
+  if (hasLead) {
+    const rows = await sql<CommuteRow[]>`
+      UPDATE public.commutes
+      SET
+        alert_lead_min = ${input.alertLeadMin!},
+        updated_at = now()
+      WHERE id = ${commuteId}::uuid
+      RETURNING *
+    `;
+    return rows[0] ?? null;
+  }
+
+  const rows = await sql<CommuteRow[]>`
+    UPDATE public.commutes
+    SET
+      alert_fixed_sec = ${input.alertFixedSec ?? null},
       updated_at = now()
     WHERE id = ${commuteId}::uuid
     RETURNING *
