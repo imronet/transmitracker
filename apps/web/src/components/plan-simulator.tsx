@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   formatLocalClock,
@@ -30,13 +31,25 @@ import {
   formatMinutesDecimal,
   resolveSimulationServiceDate,
   simulateCommuteSchedule,
-  simulateForwardEta
+  simulateForwardEta,
+  type SimulatorDirection
 } from "@/lib/plans";
 
-type SimulatorDirection = "backward" | "forward";
+export interface SimulatorCommuteOption {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
 
 export interface PlanSimulatorProps {
+  commuteId?: string;
   commuteName: string;
+  commuteOptions?: readonly SimulatorCommuteOption[];
+  initialMode?: SimulatorDirection;
+  initialLeaveNow?: boolean;
+  todayIsoDate?: string;
+  todayDayGroup?: DayGroup;
+  todayCicloviaActive?: boolean;
   legs: readonly CommuteLegInput[];
   profileLookup: Readonly<Record<string, LegProfileSnapshot>>;
   calibrationLookup: Readonly<Record<string, LegCalibrationSnapshot>>;
@@ -79,7 +92,14 @@ function modeBadgeProps(mode: string): { labelKey: TranslationKey; classes: stri
 }
 
 export function PlanSimulator({
+  commuteId,
   commuteName,
+  commuteOptions,
+  initialMode = "backward",
+  initialLeaveNow = false,
+  todayIsoDate,
+  todayDayGroup,
+  todayCicloviaActive,
   legs,
   profileLookup,
   calibrationLookup,
@@ -95,6 +115,7 @@ export function PlanSimulator({
   baselineSafetyMarginMin,
   baselineZSkew
 }: PlanSimulatorProps) {
+  const router = useRouter();
   const { t } = useLocale();
   const initialDepartureClock = useMemo(() => {
     if (defaultDepartureClock) {
@@ -103,20 +124,34 @@ export function PlanSimulator({
     return secondsToClock(Math.max(0, baselineTargetArrivalSec - 3600));
   }, [defaultDepartureClock, baselineTargetArrivalSec]);
 
-  const [direction, setDirection] = useState<SimulatorDirection>("backward");
+  const startInNowForward = initialMode === "forward" && initialLeaveNow;
+
+  const [direction, setDirection] = useState<SimulatorDirection>(initialMode);
   const [targetClock, setTargetClock] = useState<string>(() =>
     secondsToClock(baselineTargetArrivalSec)
   );
   const [departureClock, setDepartureClock] = useState<string>(initialDepartureClock);
-  const [serviceDate, setServiceDate] = useState<string>(defaultServiceDate);
-  const [dayGroup, setDayGroup] = useState<DayGroup>(baselineDayGroup);
-  const [cicloviaActive, setCicloviaActive] = useState<boolean>(baselineCicloviaActive);
+  const [serviceDate, setServiceDate] = useState<string>(
+    startInNowForward && todayIsoDate ? todayIsoDate : defaultServiceDate
+  );
+  const [dayGroup, setDayGroup] = useState<DayGroup>(
+    startInNowForward && todayDayGroup ? todayDayGroup : baselineDayGroup
+  );
+  const [cicloviaActive, setCicloviaActive] = useState<boolean>(
+    startInNowForward && todayCicloviaActive !== undefined
+      ? todayCicloviaActive
+      : baselineCicloviaActive
+  );
   const [safetyMarginMin, setSafetyMarginMin] = useState<number>(baselineSafetyMarginMin);
   const [reliabilityPreset, setReliabilityPreset] = useState<ReliabilityPreset>(() =>
     zSkewToPreset(baselineZSkew)
   );
   const [useCalibration, setUseCalibration] = useState<boolean>(true);
-  const [dateHint, setDateHint] = useState<string | null>(null);
+  const [dateHint, setDateHint] = useState<string | null>(() =>
+    startInNowForward && todayIsoDate && defaultDepartureClock
+      ? t("sim.leaveNowHint", { date: todayIsoDate, time: defaultDepartureClock })
+      : null
+  );
   const zSkew = presetToZSkew(reliabilityPreset);
 
   const hasCalibrationData = useMemo(
@@ -356,6 +391,36 @@ export function PlanSimulator({
 
   return (
     <div className="space-y-6">
+      {/* Compact Commute Switcher (shown when 2+ commutes exist) */}
+      {commuteOptions && commuteOptions.length >= 2 && commuteId ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-line bg-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <label
+            htmlFor="sim-commute-switcher"
+            className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint"
+          >
+            {t("sim.switchCommute")}
+          </label>
+          <select
+            id="sim-commute-switcher"
+            value={commuteId}
+            onChange={(event) => {
+              const nextId = event.target.value;
+              if (nextId && nextId !== commuteId) {
+                router.push(`/commutes/${nextId}/simulator?mode=${direction}`);
+              }
+            }}
+            className="w-full rounded-md border border-line bg-surface px-3 py-1.5 font-mono text-xs text-ink-strong focus:border-emerald-signal focus:outline-none sm:w-auto sm:min-w-[240px]"
+          >
+            {commuteOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+                {option.enabled ? "" : ` (${t("common.pausedTitle")})`}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+
       {/* Prominent Segmented Mode Switcher */}
       <div
         role="tablist"

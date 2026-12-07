@@ -39,6 +39,7 @@
 
 - **US-019** `[Done]`: Deterministic Forward ETA engine (`computeForwardEta()`) in `@transmitracker/core`, interactive PWA arrival-time calculator with "Leave now" Bogota clock snap and non-scheduled baseline delta fix, and formal `0.5.0-alpha.1` SemVer Alpha stage declaration.
 - **US-020** `[Done]`: Interactive `/llegada` (aliases `/eta`, `/arrival`) Forward ETA Telegram bot command, multi-commute inline selector (`cm:eta:<id>:now` / `<HHMM>`), quick-nudge inline controls (`+15m`, `+30m`, `Ahora`), and `setMyCommands` / `/ayuda` integration.
+- **US-023** `[Done]`: Direct URL-driven Forward ETA shortcuts (`mode=forward&now=1`) from Overview and Commutes, quick simulator commute switcher preserving active direction, and unclipped desktop sidebar brand header layout.
 
 ## Future / Icebox (Out of Current Scope)
 

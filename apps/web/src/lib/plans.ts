@@ -876,3 +876,37 @@ export function summarizeCalibrationDashboard(
     statusCounts
   };
 }
+
+export type SimulatorDirection = "backward" | "forward";
+
+export interface SimulatorQueryParams {
+  mode: SimulatorDirection;
+  leaveNow: boolean;
+}
+
+function firstQueryValue(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+  return value;
+}
+
+/**
+ * Parses URL search parameters for `/commutes/[id]/simulator`:
+ * - `mode=forward` -> `"forward"`, any other or missing value -> `"backward"`
+ * - `now=1` -> `leaveNow: true` (only effective when combined with `mode=forward`)
+ */
+export function parseSimulatorQueryParams(
+  searchParams?: {
+    mode?: string | string[] | undefined;
+    now?: string | string[] | undefined;
+  } | null
+): SimulatorQueryParams {
+  const rawMode = firstQueryValue(searchParams?.mode)?.trim().toLowerCase();
+  const rawNow = firstQueryValue(searchParams?.now)?.trim().toLowerCase();
+
+  const mode: SimulatorDirection = rawMode === "forward" ? "forward" : "backward";
+  const leaveNow = mode === "forward" && rawNow === "1";
+
+  return { mode, leaveNow };
+}

@@ -111,6 +111,7 @@ export const en: Dictionary = {
   "common.deleting": "Deleting...",
   "common.saving": "Saving...",
   "common.simulateWhatIf": "Simulate What-If",
+  "common.estimateArrival": "Estimate arrival",
   "common.newCommute": "+ New Commute",
   "common.backToCommutes": "<- Back to Commutes",
   "common.backToOverview": "<- Overview",
@@ -321,6 +322,7 @@ export const en: Dictionary = {
 
   // Simulator Page & Component
   "sim.title": "What-If Simulator: {name}",
+  "sim.switchCommute": "Switch commute",
   "sim.baselineMeta": "Baseline arrive {time} COT / {days} / Margin {margin}m / {reliability}",
   "sim.editRule": "Edit Commute Rule",
   "sim.cannotRun": "Cannot Run Simulation",
