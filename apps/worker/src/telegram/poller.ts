@@ -27,16 +27,22 @@ import {
   buildNextInlineKeyboard,
   callbackActionToEventKey,
   decodeCallbackData,
+  decodeInteractiveCallbackData,
   type TransitLegButtonDescriptor
 } from "./callbacks.js";
+import {
+  UNAUTHORIZED_CHAT_REPLY,
+  handleVerifiedInteractiveCallback,
+  handleVerifiedInteractiveCommand,
+  parseTelegramCommand,
+  registerTelegramBotCommands
+} from "./commands.js";
 
 export const TELEGRAM_POLLER_WORKER_NAME = "telegram-poller";
 export const TELEGRAM_POLL_ALLOWED_UPDATES = ["message", "callback_query"] as const;
 export const DEFAULT_POLL_ERROR_BACKOFF_MS = 3_000;
 export const DEFAULT_POLL_CONFLICT_BACKOFF_MS = 5_000;
 export const DEFAULT_POLL_FAST_FAILURE_DELAY_MS = 2_000;
-
-const PAIR_COMMAND_PATTERN = /^\/pair(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i;
 
 export interface TelegramPollerOffsetState {
   hydrated: boolean;
@@ -54,6 +60,7 @@ export interface TelegramPollerDependencies {
   conflictBackoffMs?: number | undefined;
   fastFailureDelayMs?: number | undefined;
   offsetState?: TelegramPollerOffsetState | undefined;
+  refreshEvaluator?: ((now: Date) => Promise<unknown>) | undefined;
 }
 
 export interface TelegramPollOnceResult {
@@ -64,6 +71,7 @@ export interface TelegramPollOnceResult {
   updatesReceived: number;
   updatesProcessed: number;
   pairingCompletedCount: number;
+  commandsHandledCount: number;
   callbacksHandledCount: number;
   calibrationsRecordedCount: number;
   unauthorizedIgnoredCount: number;
@@ -204,9 +212,47 @@ async function safeAnswerCallbackQuery(
 
 interface UpdateCounters {
   pairingCompletedCount: number;
+  commandsHandledCount: number;
   callbacksHandledCount: number;
   calibrationsRecordedCount: number;
   unauthorizedIgnoredCount: number;
+}
+
+async function handlePairingAttempt(
+  deps: TelegramPollerDependencies,
+  message: TelegramMessage,
+  chatId: string,
+  rawCode: string,
+  now: Date,
+  counters: UpdateCounters
+): Promise<void> {
+  const paired = await completeTelegramPairing(
+    deps.sql,
+    rawCode,
+    {
+      chatId,
+      username: message.from?.username ?? message.chat.username ?? null,
+      firstName: message.from?.first_name ?? message.chat.first_name ?? null
+    },
+    now
+  );
+
+  if (paired) {
+    counters.pairingCompletedCount += 1;
+    deps.logger?.info("telegram-poller", "Completed Telegram owner pairing", {
+      channelId: paired.id
+    });
+    await deps.api.sendMessage({
+      chatId,
+      text: "Pairing complete. This chat is now verified for TransMiTracker departure alerts and 1-tap check-ins."
+    });
+  } else {
+    deps.logger?.warn("telegram-poller", "Rejected invalid or expired Telegram pairing attempt");
+    await deps.api.sendMessage({
+      chatId,
+      text: "Invalid or expired pairing code. Generate a new code and try again."
+    });
+  }
 }
 
 async function handleIncomingMessage(
@@ -217,54 +263,76 @@ async function handleIncomingMessage(
 ): Promise<void> {
   const chatId = String(message.chat.id);
   const text = (message.text ?? "").trim();
+  const parsed = parseTelegramCommand(text);
 
-  const pairMatch = PAIR_COMMAND_PATTERN.exec(text);
-  if (pairMatch) {
-    const rawCode = pairMatch[1]?.trim() ?? "";
-    if (rawCode.length === 0) {
+  if (parsed?.kind === "pair") {
+    if (parsed.code.length === 0) {
       await deps.api.sendMessage({
         chatId,
         text: "Usage: /pair <CODE>. Generate a one-time pairing code first."
       });
       return;
     }
+    await handlePairingAttempt(deps, message, chatId, parsed.code, now, counters);
+    return;
+  }
 
-    const paired = await completeTelegramPairing(
-      deps.sql,
-      rawCode,
-      {
-        chatId,
-        username: message.from?.username ?? message.chat.username ?? null,
-        firstName: message.from?.first_name ?? message.chat.first_name ?? null
-      },
-      now
-    );
+  if (parsed?.kind === "start" && parsed.code.length > 0) {
+    await handlePairingAttempt(deps, message, chatId, parsed.code, now, counters);
+    return;
+  }
 
-    if (paired) {
-      counters.pairingCompletedCount += 1;
-      deps.logger?.info("telegram-poller", "Completed Telegram owner pairing", {
-        channelId: paired.id
-      });
+  // Strictly require a verified notification_channels row before any read/write command
+  const verified = await findVerifiedTelegramChannelByChatId(deps.sql, chatId);
+  if (!verified) {
+    counters.unauthorizedIgnoredCount += 1;
+    deps.logger?.warn("telegram-poller", "Rejected message from unauthorized chat");
+    try {
       await deps.api.sendMessage({
         chatId,
-        text: "Pairing complete. This chat is now verified for TransMiTracker departure alerts and 1-tap check-ins."
+        text: UNAUTHORIZED_CHAT_REPLY
       });
-    } else {
-      deps.logger?.warn("telegram-poller", "Rejected invalid or expired Telegram pairing attempt");
-      await deps.api.sendMessage({
-        chatId,
-        text: "Invalid or expired pairing code. Generate a new code and try again."
+    } catch (err: unknown) {
+      deps.logger?.warn("telegram-poller", "Failed to send denial reply to unauthorized chat", {
+        error: err instanceof Error ? err.message : String(err)
       });
     }
     return;
   }
 
-  // Reject/ignore any non-/pair message from an unverified chat ID
-  const verified = await findVerifiedTelegramChannelByChatId(deps.sql, chatId);
-  if (!verified) {
-    counters.unauthorizedIgnoredCount += 1;
-    deps.logger?.warn("telegram-poller", "Ignored message from unauthorized chat");
+  if (!parsed) {
     return;
+  }
+
+  const effectiveCommand =
+    parsed.kind === "start" ? ({ kind: "help" } as const) : parsed;
+
+  try {
+    await handleVerifiedInteractiveCommand(
+      {
+        sql: deps.sql,
+        api: deps.api,
+        logger: deps.logger,
+        refreshEvaluator: deps.refreshEvaluator
+      },
+      chatId,
+      effectiveCommand,
+      now
+    );
+    counters.commandsHandledCount += 1;
+  } catch (err: unknown) {
+    deps.logger?.error("telegram-poller", "Error processing verified Telegram command", {
+      commandKind: effectiveCommand.kind,
+      error: err instanceof Error ? err.message : String(err)
+    });
+    try {
+      await deps.api.sendMessage({
+        chatId,
+        text: "No se pudo completar el comando en este momento. Intenta nuevamente."
+      });
+    } catch {
+      // Ignore secondary send error after logging primary failure
+    }
   }
 }
 
@@ -281,6 +349,36 @@ async function handleIncomingCallbackQuery(
   if (!verified) {
     counters.unauthorizedIgnoredCount += 1;
     deps.logger?.warn("telegram-poller", "Ignored callback_query from unauthorized chat");
+    return;
+  }
+
+  const interactiveAction = decodeInteractiveCallbackData(callbackQuery.data ?? "");
+  if (interactiveAction) {
+    try {
+      await handleVerifiedInteractiveCallback(
+        {
+          sql: deps.sql,
+          api: deps.api,
+          logger: deps.logger,
+          refreshEvaluator: deps.refreshEvaluator
+        },
+        callbackQuery,
+        chatId,
+        interactiveAction,
+        now
+      );
+      counters.callbacksHandledCount += 1;
+    } catch (err: unknown) {
+      deps.logger?.error("telegram-poller", "Error processing verified interactive callback_query", {
+        actionType: interactiveAction.type,
+        error: err instanceof Error ? err.message : String(err)
+      });
+      await safeAnswerCallbackQuery(
+        deps,
+        callbackQuery.id,
+        "No se pudo procesar la acción."
+      );
+    }
     return;
   }
 
@@ -489,6 +587,7 @@ export async function runTelegramPollOnce(
   const orderedUpdates = [...updates].sort((a, b) => a.update_id - b.update_id);
   const counters: UpdateCounters = {
     pairingCompletedCount: 0,
+    commandsHandledCount: 0,
     callbacksHandledCount: 0,
     calibrationsRecordedCount: 0,
     unauthorizedIgnoredCount: 0
@@ -541,6 +640,7 @@ export async function runTelegramPollOnce(
     updatesReceived: updates.length,
     updatesProcessed,
     pairingCompletedCount: counters.pairingCompletedCount,
+    commandsHandledCount: counters.commandsHandledCount,
     callbacksHandledCount: counters.callbacksHandledCount,
     calibrationsRecordedCount: counters.calibrationsRecordedCount,
     unauthorizedIgnoredCount: counters.unauthorizedIgnoredCount
@@ -587,6 +687,8 @@ export function createTelegramPollerLoop(
   let loopPromise: Promise<void> | null = null;
 
   const runLoop = async (signal: AbortSignal): Promise<void> => {
+    await registerTelegramBotCommands(deps.api, deps.logger, signal);
+
     while (!signal.aborted) {
       const cycleStartedAt = Date.now();
       try {

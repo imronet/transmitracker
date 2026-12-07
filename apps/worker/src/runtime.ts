@@ -333,6 +333,12 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
     adapters = registry;
   }
 
+  const evaluatorTickFn =
+    deps.evaluatorTickFn ??
+    (async (now: Date) => {
+      await runEvaluatorTick({ sql: getSql(), logger }, now);
+    });
+
   const telegramPoller: TelegramPollerLoop | null =
     deps.telegramPoller ??
     (telegramApi !== null
@@ -341,7 +347,8 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
           api: telegramApi,
           logger,
           pollTimeoutSec: telegramPollTimeoutSec,
-          now: nowFn
+          now: nowFn,
+          refreshEvaluator: evaluatorTickFn
         })
       : null);
 
@@ -369,12 +376,6 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
           });
         }
       : null);
-
-  const evaluatorTickFn =
-    deps.evaluatorTickFn ??
-    (async (now: Date) => {
-      await runEvaluatorTick({ sql: getSql(), logger }, now);
-    });
 
   const outboxTickFn =
     deps.outboxTickFn ??

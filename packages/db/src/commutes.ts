@@ -301,3 +301,103 @@ export async function upsertCommutePlanToday(
     breakdown_json: normalizeJsonObject(row.breakdown_json)
   };
 }
+
+/**
+ * Lists all configured commutes (enabled and paused) ordered by creation time.
+ */
+export async function listAllCommutes(sql: DbSql): Promise<CommuteRow[]> {
+  return sql<CommuteRow[]>`
+    SELECT *
+    FROM public.commutes
+    ORDER BY created_at ASC, id ASC
+  `;
+}
+
+/**
+ * Fetches a single commute by UUID, or `null` if it does not exist.
+ */
+export async function getCommuteById(
+  sql: DbSql,
+  commuteId: string
+): Promise<CommuteRow | null> {
+  const rows = await sql<CommuteRow[]>`
+    SELECT *
+    FROM public.commutes
+    WHERE id = ${commuteId}::uuid
+    LIMIT 1
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Lists all persisted `public.commute_plans_today` rows for a Bogota `serviceDate`.
+ */
+export async function listCommutePlansForDate(
+  sql: DbSql,
+  serviceDate: string
+): Promise<CommutePlanTodayRow[]> {
+  const rows = await sql<CommutePlanTodayRow[]>`
+    SELECT
+      id,
+      commute_id,
+      service_date::text AS service_date,
+      computed_leave_at,
+      mode,
+      breakdown_json,
+      updated_at
+    FROM public.commute_plans_today
+    WHERE service_date = ${serviceDate}::date
+    ORDER BY updated_at DESC, id ASC
+  `;
+  return rows.map((row) => ({
+    ...row,
+    breakdown_json: normalizeJsonObject(row.breakdown_json)
+  }));
+}
+
+/**
+ * Atomically toggles `enabled` (`true` <-> `false`) for a commute and updates `updated_at`.
+ */
+export async function toggleCommuteEnabled(
+  sql: DbSql,
+  commuteId: string
+): Promise<CommuteRow | null> {
+  const rows = await sql<CommuteRow[]>`
+    UPDATE public.commutes
+    SET
+      enabled = NOT enabled,
+      updated_at = now()
+    WHERE id = ${commuteId}::uuid
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Updates `target_arrival_sec` (0..86399) and `updated_at` for a commute.
+ */
+export async function updateCommuteTargetArrivalSec(
+  sql: DbSql,
+  commuteId: string,
+  targetArrivalSec: number
+): Promise<CommuteRow | null> {
+  if (
+    !Number.isInteger(targetArrivalSec) ||
+    targetArrivalSec < 0 ||
+    targetArrivalSec > 86399
+  ) {
+    throw new RangeError(
+      `targetArrivalSec must be an integer 0..86399, received: ${String(targetArrivalSec)}`
+    );
+  }
+
+  const rows = await sql<CommuteRow[]>`
+    UPDATE public.commutes
+    SET
+      target_arrival_sec = ${targetArrivalSec},
+      updated_at = now()
+    WHERE id = ${commuteId}::uuid
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}

@@ -137,14 +137,18 @@ export {
   sanitizeTelegramErrorText,
   type TelegramAnswerCallbackQueryParams,
   type TelegramBotClientOptions,
+  type TelegramBotCommand,
   type TelegramCallbackQuery,
   type TelegramChat,
   type TelegramEditMessageReplyMarkupParams,
+  type TelegramEditMessageTextParams,
   type TelegramGetUpdatesParams,
   type TelegramInlineKeyboardButton,
   type TelegramInlineKeyboardMarkup,
   type TelegramMessage,
+  type TelegramParseMode,
   type TelegramSendMessageParams,
+  type TelegramSetMyCommandsParams,
   type TelegramUpdate,
   type TelegramUser
 } from "./telegram/api.js";
@@ -155,10 +159,42 @@ export {
   buildNextInlineKeyboard,
   callbackActionToEventKey,
   decodeCallbackData,
+  decodeInteractiveCallbackData,
   encodeCallbackData,
+  encodeInteractiveCallbackData,
   type CallbackAction,
+  type InteractiveCallbackAction,
   type TransitLegButtonDescriptor
 } from "./telegram/callbacks.js";
+
+export {
+  TELEGRAM_BOT_COMMANDS,
+  UNAUTHORIZED_CHAT_REPLY,
+  escapeTelegramHtml,
+  formatActiveDaysMaskEs,
+  formatArrivalTimeErrorMessage,
+  formatArrivalTimeUpdatedMessage,
+  formatClockHHMM,
+  formatCommutesListMessage,
+  formatDayOfWeekEs,
+  formatHelpMessage,
+  formatPlanModeEs,
+  formatServiceDayLabelEs,
+  formatSingleCommutePlanMessage,
+  formatTodayPlansMessage,
+  handleVerifiedInteractiveCallback,
+  handleVerifiedInteractiveCommand,
+  parseArrivalTimeArgs,
+  parseStrictHHMMToSeconds,
+  parseTelegramCommand,
+  registerTelegramBotCommands,
+  type FormattedTelegramMessage,
+  type InteractiveCommandDependencies,
+  type ParseArrivalTimeResult,
+  type ParsedTelegramCommand,
+  type SingleCommutePlanViewInput,
+  type TodayPlansViewInput
+} from "./telegram/commands.js";
 
 export {
   TelegramChannelAdapter,
