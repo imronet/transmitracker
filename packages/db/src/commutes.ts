@@ -93,15 +93,22 @@ export async function listSkippedCommuteIdsForDate(
 export async function loadEvaluationContext(
   sql: DbSql,
   dayGroup: DayGroup,
-  serviceDate?: string
+  serviceDate?: string,
+  includeDisabled = false
 ): Promise<EvaluationContext> {
   const [commuteRows, holidayOverrides, rawActiveChannels, skippedCommuteIds] = await Promise.all([
-    sql<CommuteRow[]>`
-      SELECT *
-      FROM public.commutes
-      WHERE enabled = true
-      ORDER BY created_at ASC, id ASC
-    `,
+    includeDisabled
+      ? sql<CommuteRow[]>`
+          SELECT *
+          FROM public.commutes
+          ORDER BY created_at ASC, id ASC
+        `
+      : sql<CommuteRow[]>`
+          SELECT *
+          FROM public.commutes
+          WHERE enabled = true
+          ORDER BY created_at ASC, id ASC
+        `,
     listHolidayOverrides(sql),
     sql<NotificationChannelRow[]>`
       SELECT *

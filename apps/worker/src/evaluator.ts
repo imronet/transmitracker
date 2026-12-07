@@ -29,8 +29,10 @@ import {
   type CommuteWithLegs,
   type DbSql,
   type JsonObject,
+  type LegCalibrationStateRow,
   type NotificationOutboxRow,
   type PlanMode,
+  type RouteLegProfileRow,
   type TrackedRouteInfo
 } from "@transmitracker/db";
 import type { WorkerLogger } from "./logger.js";
@@ -391,7 +393,7 @@ export function buildNotificationDedupeKey(
   return `${commuteId}:${serviceDate}:${stage}:${channelId}`;
 }
 
-function mapCommuteLegsToSchedulerInput(
+export function mapCommuteLegsToSchedulerInput(
   entry: CommuteWithLegs,
   routesById: Readonly<Record<string, TrackedRouteInfo>>
 ): { ok: true; legs: CommuteLegInput[] } | { ok: false; reason: string } {
@@ -447,6 +449,57 @@ function mapCommuteLegsToSchedulerInput(
   }
 
   return { ok: true, legs: mapped };
+}
+
+export function buildProfileSnapshotMap(
+  legProfiles: readonly RouteLegProfileRow[]
+): Map<string, LegProfileSnapshot> {
+  const profileMap = new Map<string, LegProfileSnapshot>();
+  for (const row of legProfiles) {
+    const key = buildProfileKey({
+      routeId: row.route_id,
+      originStopId: row.origin_stop_id,
+      destStopId: row.dest_stop_id,
+      dayGroup: row.day_group,
+      hourBucket: row.hour_bucket
+    });
+    profileMap.set(key, {
+      routeId: row.route_id,
+      originStopId: row.origin_stop_id,
+      destStopId: row.dest_stop_id,
+      dayGroup: row.day_group,
+      hourBucket: row.hour_bucket,
+      operates: row.operates,
+      schedHeadwayMin:
+        row.sched_headway_min !== null ? Number(row.sched_headway_min) : null,
+      schedRuntimeMin:
+        row.sched_runtime_min !== null ? Number(row.sched_runtime_min) : null,
+      firstDepSec: row.first_dep_sec,
+      lastDepSec: row.last_dep_sec
+    });
+  }
+  return profileMap;
+}
+
+export function buildCalibrationSnapshotMap(
+  calibrationStates: readonly LegCalibrationStateRow[]
+): Map<string, LegCalibrationSnapshot> {
+  const calibrationMap = new Map<string, LegCalibrationSnapshot>();
+  for (const row of calibrationStates) {
+    const key = buildCalibrationKey({
+      legId: row.leg_id,
+      dayGroup: row.day_group,
+      hourBucket: row.hour_bucket
+    });
+    calibrationMap.set(key, {
+      nValid: row.n_valid,
+      ewmaBiasMin: Number(row.ewma_bias_min),
+      robustSigmaMin: Number(row.robust_sigma_min),
+      rollingP85Min:
+        row.rolling_p85_min !== null ? Number(row.rolling_p85_min) : null
+    });
+  }
+  return calibrationMap;
 }
 
 function buildAlertPayload(
@@ -546,46 +599,8 @@ export async function runEvaluatorTick(
   const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate);
   const skippedCommuteIds = new Set<string>(ctx.skippedCommuteIds);
 
-  const profileMap = new Map<string, LegProfileSnapshot>();
-  for (const row of ctx.legProfiles) {
-    const key = buildProfileKey({
-      routeId: row.route_id,
-      originStopId: row.origin_stop_id,
-      destStopId: row.dest_stop_id,
-      dayGroup: row.day_group,
-      hourBucket: row.hour_bucket
-    });
-    profileMap.set(key, {
-      routeId: row.route_id,
-      originStopId: row.origin_stop_id,
-      destStopId: row.dest_stop_id,
-      dayGroup: row.day_group,
-      hourBucket: row.hour_bucket,
-      operates: row.operates,
-      schedHeadwayMin:
-        row.sched_headway_min !== null ? Number(row.sched_headway_min) : null,
-      schedRuntimeMin:
-        row.sched_runtime_min !== null ? Number(row.sched_runtime_min) : null,
-      firstDepSec: row.first_dep_sec,
-      lastDepSec: row.last_dep_sec
-    });
-  }
-
-  const calibrationMap = new Map<string, LegCalibrationSnapshot>();
-  for (const row of ctx.calibrationStates) {
-    const key = buildCalibrationKey({
-      legId: row.leg_id,
-      dayGroup: row.day_group,
-      hourBucket: row.hour_bucket
-    });
-    calibrationMap.set(key, {
-      nValid: row.n_valid,
-      ewmaBiasMin: Number(row.ewma_bias_min),
-      robustSigmaMin: Number(row.robust_sigma_min),
-      rollingP85Min:
-        row.rolling_p85_min !== null ? Number(row.rolling_p85_min) : null
-    });
-  }
+  const profileMap = buildProfileSnapshotMap(ctx.legProfiles);
+  const calibrationMap = buildCalibrationSnapshotMap(ctx.calibrationStates);
 
   let activeCommutesCount = 0;
   let plansUpsertedCount = 0;

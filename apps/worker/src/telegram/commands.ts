@@ -1,7 +1,11 @@
 import {
+  SECONDS_PER_DAY,
+  computeForwardEta,
   formatSecondsToClock,
   resolveServiceDay,
   toBogotaDateParts,
+  type ForwardEtaMode,
+  type ForwardEtaResult,
   type HolidayOverride,
   type InactiveLegReason,
   type ScheduleResult,
@@ -16,6 +20,7 @@ import {
   listCommutePlansForDate,
   listHolidayOverrides,
   listSkippedCommuteIdsForDate,
+  loadEvaluationContext,
   toggleCommuteEnabled,
   updateCommuteAlertTiming,
   updateCommuteTargetArrivalSec,
@@ -26,8 +31,11 @@ import {
 } from "@transmitracker/db";
 import {
   DEPARTURE_ALERT_GRACE_MIN,
+  buildCalibrationSnapshotMap,
+  buildProfileSnapshotMap,
   computeScheduledAlertAt,
   isCommuteActiveOnDay,
+  mapCommuteLegsToSchedulerInput,
   runEvaluatorTick
 } from "../evaluator.js";
 import type { WorkerLogger } from "../logger.js";
@@ -46,6 +54,10 @@ import {
 
 export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
   { command: "hoy", description: "Ver hora recomendada de salida de hoy" },
+  {
+    command: "llegada",
+    description: "Calcular hora estimada de llegada (ej: /llegada o /llegada 17:30)"
+  },
   { command: "rutas", description: "Ver, pausar o activar tus viajes" },
   {
     command: "hora",
@@ -95,7 +107,31 @@ export type ParsedTelegramCommand =
   | { kind: "commutes" }
   | { kind: "arrival_time"; args: string }
   | { kind: "notif"; args: string }
+  | { kind: "eta"; args: string }
   | { kind: "unknown"; command: string };
+
+export type ParseEtaArgsResult =
+  | {
+      ok: true;
+      kind: "compute";
+      commute: CommuteRow;
+      departureSec: number;
+      isNow: boolean;
+    }
+  | {
+      ok: true;
+      kind: "select";
+      commutes: readonly CommuteRow[];
+      departureSec: number | null;
+      isNow: boolean;
+    }
+  | {
+      ok: false;
+      reason: "no_commutes" | "invalid_time" | "not_found" | "ambiguous_match";
+      query?: string | undefined;
+      rawTime?: string | undefined;
+      matches?: readonly CommuteRow[] | undefined;
+    };
 
 export type NotifSettingAction =
   | { mode: "lead"; alertLeadMin: number }
@@ -230,6 +266,9 @@ export function parseTelegramCommand(text: string): ParsedTelegramCommand | null
   }
   if (command === "notif" || command === "alerta" || command === "alertas") {
     return { kind: "notif", args: rawArgs };
+  }
+  if (command === "llegada" || command === "eta" || command === "arrival") {
+    return { kind: "eta", args: rawArgs };
   }
 
   return { kind: "unknown", command };
@@ -718,6 +757,173 @@ function appendCommutePlanLines(
   }
 }
 
+export function formatForwardEtaModeEs(mode: ForwardEtaMode): string {
+  switch (mode) {
+    case "calibrated":
+      return "Calibrado";
+    case "theoretical":
+      return "Teórico";
+    case "inactive_service":
+      return "Sin servicio";
+  }
+}
+
+/**
+ * Parses `/llegada` (and aliases `/eta`, `/arrival`) arguments against the owner's commutes:
+ * - `/llegada`: uses current Bogota clock; computes immediately if 1 commute (or 1 enabled commute),
+ *   otherwise returns a commute selector.
+ * - `/llegada HH:MM`: applies to the single commute (or 1 enabled commute), or returns a selector
+ *   bound to that `HH:MM`.
+ * - `/llegada <commute_query> [HH:MM]`: matches commute case-insensitively by substring; defaults
+ *   to current Bogota clock if `[HH:MM]` is omitted.
+ */
+export function parseEtaArgs(
+  rawArgs: string,
+  commutes: readonly CommuteRow[],
+  nowDepartureSec: number
+): ParseEtaArgsResult {
+  if (commutes.length === 0) {
+    return { ok: false, reason: "no_commutes" };
+  }
+
+  const pickSingleDefault = (): CommuteRow | null => {
+    if (commutes.length === 1) {
+      return commutes[0]!;
+    }
+    const enabled = commutes.filter((c) => c.enabled);
+    if (enabled.length === 1) {
+      return enabled[0]!;
+    }
+    return null;
+  };
+
+  const trimmed = rawArgs.trim();
+  if (trimmed.length === 0) {
+    const single = pickSingleDefault();
+    if (single) {
+      return {
+        ok: true,
+        kind: "compute",
+        commute: single,
+        departureSec: nowDepartureSec,
+        isNow: true
+      };
+    }
+    return {
+      ok: true,
+      kind: "select",
+      commutes,
+      departureSec: null,
+      isNow: true
+    };
+  }
+
+  const splitMatch = /^([\s\S]+?)\s+(\S+)$/.exec(trimmed);
+  if (!splitMatch) {
+    if (trimmed.includes(":")) {
+      const parsedSec = parseStrictHHMMToSeconds(trimmed);
+      if (parsedSec === null) {
+        return { ok: false, reason: "invalid_time", rawTime: trimmed };
+      }
+      const single = pickSingleDefault();
+      if (single) {
+        return {
+          ok: true,
+          kind: "compute",
+          commute: single,
+          departureSec: parsedSec,
+          isNow: false
+        };
+      }
+      return {
+        ok: true,
+        kind: "select",
+        commutes,
+        departureSec: parsedSec,
+        isNow: false
+      };
+    }
+
+    const matched = matchCommuteByQuery(trimmed, commutes);
+    if (!matched.ok) {
+      if (matched.reason === "ambiguous_match") {
+        return {
+          ok: false,
+          reason: "ambiguous_match",
+          query: trimmed,
+          matches: matched.matches
+        };
+      }
+      return { ok: false, reason: "not_found", query: trimmed };
+    }
+    return {
+      ok: true,
+      kind: "compute",
+      commute: matched.commute,
+      departureSec: nowDepartureSec,
+      isNow: true
+    };
+  }
+
+  const queryPart = (splitMatch[1] ?? "").trim();
+  const lastToken = (splitMatch[2] ?? "").trim();
+
+  if (lastToken.includes(":")) {
+    const parsedSec = parseStrictHHMMToSeconds(lastToken);
+    if (parsedSec === null) {
+      return {
+        ok: false,
+        reason: "invalid_time",
+        query: queryPart,
+        rawTime: lastToken
+      };
+    }
+
+    const matched = matchCommuteByQuery(queryPart, commutes);
+    if (!matched.ok) {
+      if (matched.reason === "ambiguous_match") {
+        return {
+          ok: false,
+          reason: "ambiguous_match",
+          query: queryPart,
+          matches: matched.matches
+        };
+      }
+      return { ok: false, reason: "not_found", query: queryPart };
+    }
+
+    return {
+      ok: true,
+      kind: "compute",
+      commute: matched.commute,
+      departureSec: parsedSec,
+      isNow: false
+    };
+  }
+
+  // No time token at the end: treat the entire string as a multi-word commute query.
+  const matchedFull = matchCommuteByQuery(trimmed, commutes);
+  if (!matchedFull.ok) {
+    if (matchedFull.reason === "ambiguous_match") {
+      return {
+        ok: false,
+        reason: "ambiguous_match",
+        query: trimmed,
+        matches: matchedFull.matches
+      };
+    }
+    return { ok: false, reason: "not_found", query: trimmed };
+  }
+
+  return {
+    ok: true,
+    kind: "compute",
+    commute: matchedFull.commute,
+    departureSec: nowDepartureSec,
+    isNow: true
+  };
+}
+
 /**
  * Formats the `/ayuda` help menu and quick-action inline keyboard.
  */
@@ -726,6 +932,7 @@ export function formatHelpMessage(): FormattedTelegramMessage {
     "<b>TransMiTracker - Comandos disponibles</b>",
     "",
     "<code>/hoy</code> - Ver hora recomendada de salida de hoy",
+    "<code>/llegada [viaje] [HH:MM]</code> - Calcular hora estimada de llegada (ej: <code>/llegada</code> o <code>/llegada 17:30</code>)",
     "<code>/rutas</code> - Ver, pausar o activar tus viajes",
     "<code>/hora &lt;viaje&gt; &lt;HH:MM&gt;</code> - Cambiar hora objetivo de llegada (ej: <code>/hora Oficina 09:30</code>)",
     "<code>/notif [viaje] &lt;min|HH:MM|auto&gt;</code> - Ajustar hora o anticipación de la alerta (ej: <code>/notif 20</code> o <code>/notif 07:15</code>)",
@@ -741,6 +948,12 @@ export function formatHelpMessage(): FormattedTelegramMessage {
           text: "Plan de hoy",
           callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
         },
+        {
+          text: "Calcular llegada",
+          callback_data: encodeInteractiveCallbackData({ type: "menu_llegada" })
+        }
+      ],
+      [
         {
           text: "Mis rutas",
           callback_data: encodeInteractiveCallbackData({ type: "menu_rutas" })
@@ -796,6 +1009,227 @@ export function formatTodayPlansMessage(
 
   const replyMarkup: TelegramInlineKeyboardMarkup = {
     inline_keyboard: [
+      [
+        {
+          text: "Plan de hoy",
+          callback_data: encodeInteractiveCallbackData({ type: "menu_hoy" })
+        },
+        {
+          text: "Calcular llegada",
+          callback_data: encodeInteractiveCallbackData({ type: "menu_llegada" })
+        }
+      ],
+      [
+        {
+          text: "Mis rutas",
+          callback_data: encodeInteractiveCallbackData({ type: "menu_rutas" })
+        }
+      ]
+    ]
+  };
+
+  return { text: lines.join("\n"), replyMarkup };
+}
+
+/**
+ * Formats the multi-commute selector for `/llegada` when multiple commutes exist.
+ */
+export function formatEtaSelectorMessage(
+  commutes: readonly CommuteRow[],
+  departureSec: number | null
+): FormattedTelegramMessage {
+  const timeLabel =
+    departureSec === null ? "ahora" : `a las <code>${formatClockHHMM(departureSec)} COT</code>`;
+  const lines: string[] = [
+    "<b>Calcular hora estimada de llegada</b>",
+    `Salida: ${timeLabel}`,
+    "",
+    "Selecciona el viaje que quieres estimar:"
+  ];
+
+  const rows: TelegramInlineKeyboardButton[][] = [];
+  for (const commute of commutes) {
+    const statusSuffix = commute.enabled ? "" : " (Pausado)";
+    lines.push(`- <b>${escapeTelegramHtml(commute.name)}</b>${statusSuffix}`);
+    rows.push([
+      {
+        text: `${commute.name}${statusSuffix}`,
+        callback_data: encodeInteractiveCallbackData({
+          type: "commute_eta",
+          commuteId: commute.id,
+          departureSec
+        })
+      }
+    ]);
+  }
+
+  lines.push("");
+  lines.push("También puedes usar: <code>/llegada &lt;viaje&gt; [HH:MM]</code>");
+
+  return {
+    text: lines.join("\n"),
+    replyMarkup: { inline_keyboard: rows }
+  };
+}
+
+/**
+ * Formats a clear Spanish usage hint for `/llegada` parsing errors.
+ */
+export function formatEtaErrorMessage(
+  parsed: Extract<ParseEtaArgsResult, { ok: false }>,
+  allCommutes: readonly CommuteRow[]
+): FormattedTelegramMessage {
+  const lines: string[] = [];
+
+  if (parsed.reason === "no_commutes") {
+    lines.push("No tienes viajes configurados todavía. Crea uno desde la aplicación web.");
+    return { text: lines.join("\n") };
+  }
+
+  if (parsed.reason === "invalid_time") {
+    lines.push(
+      `Hora inválida: <code>${escapeTelegramHtml(parsed.rawTime ?? "")}</code>. Usa formato 24h <code>HH:MM</code> (ej: <code>07:30</code> o <code>17:45</code>).`
+    );
+  } else if (parsed.reason === "ambiguous_match") {
+    const matchNames = (parsed.matches ?? [])
+      .map((c) => `<code>${escapeTelegramHtml(c.name)}</code>`)
+      .join(", ");
+    lines.push(
+      `Varios viajes coinciden con <code>${escapeTelegramHtml(parsed.query ?? "")}</code>: ${matchNames}.`
+    );
+    lines.push("Escribe un nombre más específico.");
+  } else {
+    lines.push(
+      `No encontré ningún viaje que coincida con <code>${escapeTelegramHtml(parsed.query ?? "")}</code>.`
+    );
+  }
+
+  if (allCommutes.length > 0) {
+    const names = allCommutes.map((c) => `<code>${escapeTelegramHtml(c.name)}</code>`).join(", ");
+    lines.push(`Viajes disponibles: ${names}`);
+  }
+  lines.push("Uso: <code>/llegada</code>, <code>/llegada 17:30</code> o <code>/llegada &lt;viaje&gt; [HH:MM]</code>.");
+
+  return { text: lines.join("\n") };
+}
+
+function formatDayOffsetSuffix(dayOffset: number): string {
+  return dayOffset > 0 ? ` (+${String(dayOffset)}d)` : "";
+}
+
+/**
+ * Formats a deterministic `ForwardEtaResult` into a concise Colombian Spanish HTML reply
+ * with quick-nudge inline buttons (`+15m`, `+30m`, `Ahora`).
+ */
+export function formatForwardEtaMessage(
+  commute: Pick<CommuteRow, "id" | "name">,
+  eta: ForwardEtaResult
+): FormattedTelegramMessage {
+  const safeName = escapeTelegramHtml(commute.name);
+  const depClock = formatClockHHMM(eta.departureClock);
+  const serviceLabel = formatServiceDayLabelEs(eta.serviceDay);
+  const cicloviaNote = eta.serviceDay.defaultCicloviaActive ? " | Ciclovía" : "";
+  const modeLabel = formatForwardEtaModeEs(eta.mode);
+
+  const lines: string[] = [
+    `<b>Llegada estimada: ${safeName}</b>`,
+    `Salida: <code>${depClock} COT</code> | ${escapeTelegramHtml(serviceLabel)}${cicloviaNote} | [${modeLabel}]`
+  ];
+
+  if (eta.mode === "inactive_service" || eta.expectedArrivalClock === null) {
+    lines.push("");
+    lines.push("<b>Sin servicio activo en este horario.</b>");
+    if (eta.inactiveReasons.length === 0) {
+      lines.push("Uno o más tramos no operan a la hora seleccionada.");
+    } else {
+      for (const reason of eta.inactiveReasons) {
+        const routeLabel = escapeTelegramHtml(
+          reason.routeShortName ?? reason.routeId ?? `Tramo ${String(reason.seq)}`
+        );
+        lines.push(`- <b>${routeLabel}</b>: ${escapeTelegramHtml(reason.message)}`);
+      }
+    }
+  } else {
+    const expectedClock = formatClockHHMM(eta.expectedArrivalClock);
+    const bufferedClock = formatClockHHMM(eta.bufferedArrivalClock);
+    const safeClock = formatClockHHMM(eta.safeArrivalClock);
+    const expectedDayNote = formatDayOffsetSuffix(eta.expectedArrivalDayOffset);
+    const bufferedDayNote = formatDayOffsetSuffix(eta.bufferedArrivalDayOffset);
+    const safeDayNote = formatDayOffsetSuffix(eta.safeArrivalDayOffset);
+
+    lines.push("");
+    lines.push(
+      `<b>Llegada estimada:</b> <code>${expectedClock} COT</code>${expectedDayNote} (${formatMinutesEs(eta.totalExpectedMin)} min)`
+    );
+    lines.push(
+      `<b>Con margen confiable:</b> <code>${bufferedClock} COT</code>${bufferedDayNote} (+${formatMinutesEs(eta.rssBufferMin)} min RSS)`
+    );
+    lines.push(
+      `<b>Con colchón completo:</b> <code>${safeClock} COT</code>${safeDayNote} (${formatMinutesEs(eta.totalBudgetMin)} min total)`
+    );
+
+    if (eta.legs.length > 0) {
+      lines.push("");
+      lines.push("<b>Recorrido:</b>");
+      for (const leg of eta.legs) {
+        const start = formatClockHHMM(leg.startClock);
+        const end = formatClockHHMM(leg.endClock);
+        const endDayNote = formatDayOffsetSuffix(leg.endDayOffset);
+        if (leg.legType === "walk") {
+          lines.push(
+            `<code>${start} -> ${end}</code>${endDayNote} Caminata (${formatMinutesEs(leg.travelMeanMin)} min)`
+          );
+        } else if (leg.legType === "transfer") {
+          lines.push(
+            `<code>${start} -> ${end}</code>${endDayNote} Trasbordo (${formatMinutesEs(leg.travelMeanMin)} min)`
+          );
+        } else {
+          const routeLabel = escapeTelegramHtml(
+            leg.routeShortName ?? leg.routeId ?? `Tramo ${String(leg.seq)}`
+          );
+          if (!leg.operates) {
+            lines.push(`<code>${start}</code> ${routeLabel} (sin servicio)`);
+          } else {
+            lines.push(
+              `<code>${start} -> ${end}</code>${endDayNote} ${routeLabel} (${formatMinutesEs(leg.waitMeanMin)}m esp + ${formatMinutesEs(leg.travelMeanMin)}m viaje)`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const plus15Sec = (eta.departureSec + 15 * 60) % SECONDS_PER_DAY;
+  const plus30Sec = (eta.departureSec + 30 * 60) % SECONDS_PER_DAY;
+
+  const replyMarkup: TelegramInlineKeyboardMarkup = {
+    inline_keyboard: [
+      [
+        {
+          text: "+15m",
+          callback_data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId: commute.id,
+            departureSec: plus15Sec
+          })
+        },
+        {
+          text: "+30m",
+          callback_data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId: commute.id,
+            departureSec: plus30Sec
+          })
+        },
+        {
+          text: "Ahora",
+          callback_data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId: commute.id,
+            departureSec: null
+          })
+        }
+      ],
       [
         {
           text: "Plan de hoy",
@@ -1624,8 +2058,81 @@ async function editOrSendHtmlMessage(
   await sendHtmlMessage(deps.api, chatId, formatted);
 }
 
+async function computeAndFormatCommuteEta(
+  deps: InteractiveCommandDependencies,
+  commuteId: string,
+  departureSec: number,
+  now: Date
+): Promise<
+  | { ok: true; message: FormattedTelegramMessage; toast: string }
+  | { ok: false; toast: string; message: FormattedTelegramMessage }
+> {
+  const bogota = toBogotaDateParts(now);
+  const serviceDate = bogota.isoDate;
+  const rawOverrides = await listHolidayOverrides(deps.sql);
+  const holidayOverrides: HolidayOverride[] = rawOverrides.map((row) => ({
+    holidayDate: row.holiday_date,
+    isHoliday: row.is_holiday,
+    reason: row.reason,
+    cicloviaOverride: row.ciclovia_override
+  }));
+  const serviceDay = resolveServiceDay(serviceDate, holidayOverrides);
+  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate, true);
+
+  const entry = ctx.commutes.find((item) => item.commute.id === commuteId);
+  if (!entry) {
+    return {
+      ok: false,
+      toast: "Viaje no encontrado.",
+      message: {
+        text: "No se encontró el viaje seleccionado. Usa <code>/rutas</code> para ver tus viajes."
+      }
+    };
+  }
+
+  const mappedLegs = mapCommuteLegsToSchedulerInput(entry, ctx.routesById);
+  if (!mappedLegs.ok) {
+    return {
+      ok: false,
+      toast: "Tramos incompletos en este viaje.",
+      message: {
+        text: `No se puede calcular la llegada para <b>${escapeTelegramHtml(entry.commute.name)}</b> porque sus tramos están incompletos. Revísalo en la web.`
+      }
+    };
+  }
+
+  const profileMap = buildProfileSnapshotMap(ctx.legProfiles);
+  const calibrationMap = buildCalibrationSnapshotMap(ctx.calibrationStates);
+  const clampedDepartureSec = Math.max(0, Math.min(SECONDS_PER_DAY - 1, Math.trunc(departureSec)));
+
+  const eta = computeForwardEta(
+    {
+      departureSec: clampedDepartureSec,
+      serviceDate,
+      holidayOverrides,
+      legs: mappedLegs.legs,
+      safetyMarginMin: entry.commute.safety_margin_min,
+      zSkew: Number(entry.commute.z_skew)
+    },
+    profileMap,
+    calibrationMap
+  );
+
+  const depClock = formatClockHHMM(eta.departureClock);
+  const toast =
+    eta.mode === "inactive_service" || eta.expectedArrivalClock === null
+      ? `${entry.commute.name}: sin servicio a las ${depClock}`
+      : `${entry.commute.name}: salida ${depClock} -> llegada ${formatClockHHMM(eta.expectedArrivalClock)}`;
+
+  return {
+    ok: true,
+    message: formatForwardEtaMessage(entry.commute, eta),
+    toast
+  };
+}
+
 /**
- * Handles a verified owner's interactive slash command (`/ayuda`, `/hoy`, `/rutas`, `/hora`, etc.).
+ * Handles a verified owner's interactive slash command (`/ayuda`, `/hoy`, `/llegada`, `/rutas`, `/hora`, `/notif`).
  */
 export async function handleVerifiedInteractiveCommand(
   deps: InteractiveCommandDependencies,
@@ -1751,6 +2258,34 @@ export async function handleVerifiedInteractiveCommand(
       return;
     }
 
+    case "eta": {
+      const allCommutes = await listAllCommutes(deps.sql);
+      const nowDepartureSec = toBogotaDateParts(now).secondsOfDay;
+      const parsed = parseEtaArgs(command.args, allCommutes, nowDepartureSec);
+      if (!parsed.ok) {
+        await sendHtmlMessage(deps.api, chatId, formatEtaErrorMessage(parsed, allCommutes));
+        return;
+      }
+
+      if (parsed.kind === "select") {
+        await sendHtmlMessage(
+          deps.api,
+          chatId,
+          formatEtaSelectorMessage(parsed.commutes, parsed.departureSec)
+        );
+        return;
+      }
+
+      const computed = await computeAndFormatCommuteEta(
+        deps,
+        parsed.commute.id,
+        parsed.departureSec,
+        now
+      );
+      await sendHtmlMessage(deps.api, chatId, computed.message);
+      return;
+    }
+
     case "unknown": {
       await sendHtmlMessage(deps.api, chatId, {
         text: "Comando no reconocido. Usa <code>/ayuda</code> para ver los comandos disponibles."
@@ -1809,6 +2344,49 @@ export async function handleVerifiedInteractiveCallback(
       const view = await loadNotifOverviewView(deps, now, true);
       await safeAnswerCallback(deps, callbackQuery.id, "Alertas actualizadas.");
       await sendHtmlMessage(deps.api, chatId, formatNotifOverviewMessage(view));
+      return;
+    }
+
+    case "menu_llegada": {
+      const allCommutes = await listAllCommutes(deps.sql);
+      const nowDepartureSec = toBogotaDateParts(now).secondsOfDay;
+      const parsed = parseEtaArgs("", allCommutes, nowDepartureSec);
+      if (!parsed.ok) {
+        await safeAnswerCallback(deps, callbackQuery.id, "No hay viajes configurados.");
+        await sendHtmlMessage(deps.api, chatId, formatEtaErrorMessage(parsed, allCommutes));
+        return;
+      }
+      if (parsed.kind === "select") {
+        await safeAnswerCallback(deps, callbackQuery.id, "Selecciona un viaje.");
+        await sendHtmlMessage(
+          deps.api,
+          chatId,
+          formatEtaSelectorMessage(parsed.commutes, null)
+        );
+        return;
+      }
+      const computed = await computeAndFormatCommuteEta(
+        deps,
+        parsed.commute.id,
+        parsed.departureSec,
+        now
+      );
+      await safeAnswerCallback(deps, callbackQuery.id, computed.toast);
+      await sendHtmlMessage(deps.api, chatId, computed.message);
+      return;
+    }
+
+    case "commute_eta": {
+      const departureSec =
+        action.departureSec === null ? toBogotaDateParts(now).secondsOfDay : action.departureSec;
+      const computed = await computeAndFormatCommuteEta(
+        deps,
+        action.commuteId,
+        departureSec,
+        now
+      );
+      await safeAnswerCallback(deps, callbackQuery.id, computed.toast);
+      await editOrSendHtmlMessage(deps, chatId, messageId, computed.message);
       return;
     }
 

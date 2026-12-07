@@ -10,6 +10,7 @@ const CANONICAL_UUID_PATTERN =
 const COMPACT_UUID_HEX_PATTERN = /^[0-9a-f]{32}$/i;
 const POSITIVE_SEQ_PATTERN = /^[1-9][0-9]{0,2}$/;
 const SIGNED_DELTA_MIN_PATTERN = /^[+-]?[1-9][0-9]{0,2}$/;
+const COMPACT_HHMM_PATTERN = /^([01]\d|2[0-3])([0-5]\d)$/;
 
 export type CallbackAction =
   | { type: "departed"; planId: string }
@@ -22,11 +23,13 @@ export type InteractiveCallbackAction =
   | { type: "menu_hoy" }
   | { type: "menu_rutas" }
   | { type: "menu_notif" }
+  | { type: "menu_llegada" }
   | { type: "commute_toggle"; commuteId: string }
   | { type: "commute_adjust_arrival"; commuteId: string; deltaMin: number }
   | { type: "commute_plan"; commuteId: string }
   | { type: "commute_adjust_alert_lead"; commuteId: string; deltaMin: number }
-  | { type: "commute_reset_alert_auto"; commuteId: string };
+  | { type: "commute_reset_alert_auto"; commuteId: string }
+  | { type: "commute_eta"; commuteId: string; departureSec: number | null };
 
 export interface TransitLegButtonDescriptor {
   seq: number;
@@ -182,17 +185,35 @@ export function decodeCallbackData(raw: string): CallbackAction | null {
   return null;
 }
 
+function formatDepartureSecToken(departureSec: number | null): string {
+  if (departureSec === null) {
+    return "now";
+  }
+  if (!Number.isInteger(departureSec) || departureSec < 0 || departureSec >= 86_400) {
+    throw new RangeError(
+      `Forward ETA departureSec must be an integer in 0..86399 or null, received: ${String(departureSec)}`
+    );
+  }
+  const totalMinutes = Math.floor(departureSec / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, "0")}${String(minutes).padStart(2, "0")}`;
+}
+
 /**
  * Encodes an interactive bot menu or commute-control callback action into a
  * compact Telegram wire payload (strictly validated <= 64 UTF-8 bytes):
  * - `menu:hoy`                        (8 bytes)
  * - `menu:rutas`                      (10 bytes)
  * - `menu:notif`                      (10 bytes)
+ * - `menu:llegada`                    (12 bytes)
  * - `cm:tgl:<commuteHex>`             (39 bytes)
  * - `cm:adj:<commuteHex>:<deltaMin>`  (42-44 bytes)
  * - `cm:plan:<commuteHex>`            (40 bytes)
  * - `cm:nadj:<commuteHex>:<deltaMin>` (42-45 bytes)
  * - `cm:nauto:<commuteHex>`           (41 bytes)
+ * - `cm:eta:<commuteHex>:now`         (43 bytes)
+ * - `cm:eta:<commuteHex>:<HHMM>`      (44 bytes)
  */
 export function encodeInteractiveCallbackData(action: InteractiveCallbackAction): string {
   let encoded: string;
@@ -206,6 +227,9 @@ export function encodeInteractiveCallbackData(action: InteractiveCallbackAction)
       break;
     case "menu_notif":
       encoded = "menu:notif";
+      break;
+    case "menu_llegada":
+      encoded = "menu:llegada";
       break;
     case "commute_toggle":
       encoded = `cm:tgl:${uuidToCompactHex(action.commuteId)}`;
@@ -228,6 +252,11 @@ export function encodeInteractiveCallbackData(action: InteractiveCallbackAction)
     case "commute_reset_alert_auto":
       encoded = `cm:nauto:${uuidToCompactHex(action.commuteId)}`;
       break;
+    case "commute_eta": {
+      const timeToken = formatDepartureSecToken(action.departureSec);
+      encoded = `cm:eta:${uuidToCompactHex(action.commuteId)}:${timeToken}`;
+      break;
+    }
   }
 
   return assertValidCallbackDataLength(encoded);
@@ -253,6 +282,9 @@ export function decodeInteractiveCallbackData(raw: string): InteractiveCallbackA
   }
   if (raw === "menu:notif") {
     return { type: "menu_notif" };
+  }
+  if (raw === "menu:llegada") {
+    return { type: "menu_llegada" };
   }
 
   const parts = raw.split(":");
@@ -281,6 +313,27 @@ export function decodeInteractiveCallbackData(raw: string): InteractiveCallbackA
       return { type: "commute_reset_alert_auto", commuteId };
     }
     return null;
+  }
+
+  if (parts.length === 4 && subcommand === "eta") {
+    const timeToken = parts[3];
+    if (!timeToken) {
+      return null;
+    }
+    if (timeToken === "now") {
+      return { type: "commute_eta", commuteId, departureSec: null };
+    }
+    const hhmmMatch = COMPACT_HHMM_PATTERN.exec(timeToken);
+    if (!hhmmMatch) {
+      return null;
+    }
+    const hours = Number(hhmmMatch[1]);
+    const minutes = Number(hhmmMatch[2]);
+    return {
+      type: "commute_eta",
+      commuteId,
+      departureSec: hours * 3600 + minutes * 60
+    };
   }
 
   if (parts.length === 4 && (subcommand === "adj" || subcommand === "nadj")) {
