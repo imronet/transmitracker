@@ -13,11 +13,18 @@ import {
 } from "@/components/departure-plan-card";
 import { TelegramPairingPanel } from "@/components/telegram-pairing-panel";
 import { requireAuthorizedOwner } from "@/lib/auth";
-import { formatActiveDaysSummary, secondsToClock } from "@/lib/commutes";
+import { secondsToClock } from "@/lib/commutes";
 import {
   mapOverrideRecordsToCore,
   type HolidayOverrideRecord
 } from "@/lib/holidays";
+import {
+  createTranslator,
+  formatActiveDaysSummaryLocalized,
+  type TranslationKey,
+  type Translator
+} from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 import {
   buildCalibrationLookupRecord,
   buildProfileLookupRecord,
@@ -106,25 +113,25 @@ function workerDotClasses(status: WorkerHealthStatus): string {
   }
 }
 
-function workerStatusLabel(status: WorkerHealthStatus): string {
+function workerStatusLabel(status: WorkerHealthStatus, t: Translator): string {
   switch (status) {
     case "healthy":
-      return "LIVE";
+      return t("overview.workerStatusLive");
     case "stale":
-      return "STALE";
+      return t("overview.workerStatusStale");
     case "missing":
-      return "OFFLINE";
+      return t("overview.workerStatusOffline");
   }
 }
 
-function dayGroupLabel(dayGroup: string): string {
+function dayGroupLabel(dayGroup: string, t: Translator): string {
   switch (dayGroup) {
     case "weekday":
-      return "WEEKDAY";
+      return t("dayGroup.upper.weekday");
     case "saturday":
-      return "SATURDAY";
+      return t("dayGroup.upper.saturday");
     case "sunday_holiday":
-      return "SUNDAY / HOLIDAY";
+      return t("dayGroup.upper.sunday_holiday");
     default:
       return dayGroup.toUpperCase();
   }
@@ -132,6 +139,8 @@ function dayGroupLabel(dayGroup: string): string {
 
 export default async function OverviewPage() {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   const now = new Date();
   const bogotaNow = toBogotaDateParts(now);
@@ -317,7 +326,7 @@ export default async function OverviewPage() {
   const todayPlanCards: DeparturePlanCardProps[] = enabledCommutes.map((commute, idx) => {
     const activeToday = isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek);
     const targetArrivalClock = secondsToClock(commute.target_arrival_sec);
-    const activeDaysSummary = formatActiveDaysSummary(commute.active_days_mask);
+    const activeDaysSummary = formatActiveDaysSummaryLocalized(commute.active_days_mask, locale);
 
     if (!activeToday) {
       return {
@@ -397,7 +406,7 @@ export default async function OverviewPage() {
         updatedAtLabel: null,
         schedule: null,
         stopNamesById,
-        errorMessage: "Unable to compute live schedule preview for this commute.",
+        errorMessage: t("overview.livePreviewError"),
         defaultExpanded: false
       };
     }
@@ -448,10 +457,10 @@ export default async function OverviewPage() {
       <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
-            System Status &amp; Departure Plans / Plane 1 + 2 + 3
+            {t("overview.eyebrow")}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-strong">
-            Overview
+            {t("overview.title")}
           </h1>
         </div>
 
@@ -460,11 +469,11 @@ export default async function OverviewPage() {
             {bogotaNow.isoDate} {formatLocalClock(bogotaNow.secondsOfDay)} COT
           </span>
           <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-muted">
-            {dayGroupLabel(serviceDay.dayGroup)}
+            {dayGroupLabel(serviceDay.dayGroup, t)}
           </span>
           {serviceDay.defaultCicloviaActive ? (
             <span className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
-              CICLOVIA 07:00-14:00
+              {t("overview.cicloviaBadge")}
             </span>
           ) : null}
         </div>
@@ -475,12 +484,14 @@ export default async function OverviewPage() {
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold tracking-tight text-ink-strong">
-              Today&apos;s Departure Plans
+              {t("overview.todayPlansTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Deterministic backward schedules for {bogotaNow.isoDate} (
-              {serviceDay.holidayName ? `${serviceDay.holidayName} / ` : ""}
-              {serviceDay.source} service day)
+              {t("overview.todayPlansSubtitle", {
+                date: bogotaNow.isoDate,
+                holidayPrefix: serviceDay.holidayName ? `${serviceDay.holidayName} / ` : "",
+                source: serviceDay.source
+              })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -488,13 +499,13 @@ export default async function OverviewPage() {
               href="/commutes/new"
               className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
             >
-              + New Commute
+              {t("common.newCommute")}
             </Link>
             <Link
               href="/holidays"
               className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
             >
-              Holiday Overrides
+              {t("overview.holidayOverridesLink")}
             </Link>
           </div>
         </div>
@@ -504,25 +515,25 @@ export default async function OverviewPage() {
             <p className="text-xs leading-relaxed text-muted">
               {commutes.length === 0 ? (
                 <>
-                  No commutes configured yet.{" "}
+                  {t("overview.emptyNoCommutesBefore")}{" "}
                   <Link
                     href="/commutes/new"
                     className="text-ink underline underline-offset-4 hover:text-ink-strong"
                   >
-                    Create your first commute
+                    {t("overview.emptyNoCommutesLink")}
                   </Link>{" "}
-                  to generate deterministic departure plans and alerts.
+                  {t("overview.emptyNoCommutesAfter")}
                 </>
               ) : (
                 <>
-                  All configured commutes are currently paused.{" "}
+                  {t("overview.emptyAllPausedBefore")}{" "}
                   <Link
                     href="/commutes"
                     className="text-ink underline underline-offset-4 hover:text-ink-strong"
                   >
-                    Enable a commute
+                    {t("overview.emptyAllPausedLink")}
                   </Link>{" "}
-                  to see today&apos;s departure breakdown.
+                  {t("overview.emptyAllPausedAfter")}
                 </>
               )}
             </p>
@@ -542,17 +553,17 @@ export default async function OverviewPage() {
         <section className="rounded-xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Active GTFS Snapshot
+              {t("overview.gtfsTitle")}
             </h2>
             {snapshot ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-border bg-emerald-bg px-2 py-0.5 font-mono text-[11px] text-emerald-ink">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-signal" aria-hidden="true" />
-                ACTIVE
+                {t("overview.gtfsActive")}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-border bg-amber-bg px-2 py-0.5 font-mono text-[11px] text-amber-ink">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-signal" aria-hidden="true" />
-                NOT SYNCED
+                {t("overview.gtfsNotSynced")}
               </span>
             )}
           </div>
@@ -561,7 +572,7 @@ export default async function OverviewPage() {
             <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-lg border border-line bg-subtle px-3 py-2.5">
                 <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                  Version Date
+                  {t("overview.gtfsVersionDate")}
                 </dt>
                 <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-ink-strong">
                   {snapshot.version_date}
@@ -569,7 +580,7 @@ export default async function OverviewPage() {
               </div>
               <div className="rounded-lg border border-line bg-subtle px-3 py-2.5">
                 <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                  SHA-256 Prefix
+                  {t("overview.gtfsShaPrefix")}
                 </dt>
                 <dd className="mt-1 font-mono text-sm font-medium tabular-nums text-ink">
                   {formatShortSha256(snapshot.sha256)}
@@ -577,7 +588,7 @@ export default async function OverviewPage() {
               </div>
               <div className="col-span-2 rounded-lg border border-line bg-subtle px-3 py-2.5">
                 <dt className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                  Loaded At (America/Bogota)
+                  {t("overview.gtfsLoadedAt")}
                 </dt>
                 <dd className="mt-1 font-mono text-xs tabular-nums text-ink">
                   {formatBogotaTimestamp(snapshot.loaded_at)}
@@ -586,15 +597,14 @@ export default async function OverviewPage() {
             </dl>
           ) : (
             <p className="mt-4 rounded-lg border border-line bg-subtle px-3.5 py-3 text-xs leading-relaxed text-muted">
-              No active GTFS snapshot recorded yet. Run the Plane 3 worker GTFS sync to populate
-              tracked routes, stops, and patterns.
+              {t("overview.gtfsEmpty")}
             </p>
           )}
 
           <div className="mt-4 grid grid-cols-3 gap-2.5">
             <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                Routes
+                {t("overview.gtfsRoutes")}
               </p>
               <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {routesCount}
@@ -602,7 +612,7 @@ export default async function OverviewPage() {
             </div>
             <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                Stops
+                {t("overview.gtfsStops")}
               </p>
               <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {stopsCount}
@@ -610,7 +620,7 @@ export default async function OverviewPage() {
             </div>
             <div className="rounded-lg border border-line bg-elevated px-3 py-2.5">
               <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                Patterns
+                {t("overview.gtfsPatterns")}
               </p>
               <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-ink-strong">
                 {patternsCount}
@@ -624,7 +634,7 @@ export default async function OverviewPage() {
           <div>
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-                Commutes &amp; Plan Telemetry
+                {t("overview.telemetryTitle")}
               </h2>
               <span className="font-mono text-[11px] tabular-nums text-faint">
                 {bogotaNow.isoDate}
@@ -634,7 +644,7 @@ export default async function OverviewPage() {
             <div className="mt-4 grid grid-cols-2 gap-3">
               <div className="rounded-lg border border-line bg-subtle px-3.5 py-3">
                 <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                  Active Commutes
+                  {t("overview.activeCommutes")}
                 </p>
                 <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-ink-strong">
                   {enabledCommutes.length}
@@ -645,7 +655,7 @@ export default async function OverviewPage() {
               </div>
               <div className="rounded-lg border border-line bg-subtle px-3.5 py-3">
                 <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                  Worker Plans Saved
+                  {t("overview.workerPlansSaved")}
                 </p>
                 <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-ink-strong">
                   {plansToday.length}
@@ -656,21 +666,23 @@ export default async function OverviewPage() {
             {commutes.length > 0 ? (
               <div className="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">
                 <span className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 text-emerald-ink">
-                  Calibrated: {calibratedPlansCount}
+                  {t("overview.calibratedCount", { count: calibratedPlansCount })}
                 </span>
                 <span className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
-                  Theoretical: {theoreticalPlansCount}
+                  {t("overview.theoreticalCount", { count: theoreticalPlansCount })}
                 </span>
                 <span className="rounded-md border border-crimson-border bg-crimson-bg px-2.5 py-1 text-crimson-ink">
-                  Inactive: {inactivePlansCount}
+                  {t("overview.inactiveCount", { count: inactivePlansCount })}
                 </span>
               </div>
             ) : null}
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-line pt-3 font-mono text-[11px] text-faint">
-            <span>Service day source: {serviceDay.source}</span>
-            <span>{serviceDay.isHoliday ? "Holiday active" : "Regular service"}</span>
+            <span>{t("overview.serviceDaySource", { source: serviceDay.source })}</span>
+            <span>
+              {serviceDay.isHoliday ? t("overview.holidayActive") : t("overview.regularService")}
+            </span>
           </div>
         </section>
       </div>
@@ -680,14 +692,17 @@ export default async function OverviewPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Worker Health
+              {t("overview.workerHealthTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Plane 3 heartbeat telemetry from public.worker_heartbeats
+              {t("overview.workerHealthSubtitle")}
             </p>
           </div>
           <span className="font-mono text-xs tabular-nums text-muted">
-            {healthyWorkersCount} / {workerRows.length} live
+            {t("overview.workersLive", {
+              healthy: healthyWorkersCount,
+              total: workerRows.length
+            })}
           </span>
         </div>
 
@@ -713,14 +728,14 @@ export default async function OverviewPage() {
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 rounded-full ${workerDotClasses(classification.status)}`}
                   />
-                  {workerStatusLabel(classification.status)}
+                  {workerStatusLabel(classification.status, t)}
                 </span>
               </div>
 
               <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[11px] tabular-nums text-muted">
                 <span>{classification.ageLabel}</span>
                 <span className="text-faint">
-                  {row ? formatBogotaTimestamp(row.last_seen_at) : "No heartbeat"}
+                  {row ? formatBogotaTimestamp(row.last_seen_at) : t("overview.noHeartbeat")}
                 </span>
               </div>
             </div>
@@ -733,21 +748,20 @@ export default async function OverviewPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Notification Channels
+              {t("overview.channelsTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Verified Telegram destinations and one-time pairing codes
+              {t("overview.channelsSubtitle")}
             </p>
           </div>
           <span className="font-mono text-xs tabular-nums text-muted">
-            {verifiedTelegramCount} verified Telegram
+            {t("overview.verifiedTelegram", { count: verifiedTelegramCount })}
           </span>
         </div>
 
         {channels.length === 0 ? (
           <p className="mt-4 rounded-lg border border-line bg-subtle px-3.5 py-3 text-xs leading-relaxed text-muted">
-            No notification channels paired yet. Generate a one-time Telegram pairing code below and
-            send it to your bot.
+            {t("overview.channelsEmpty")}
           </p>
         ) : (
           <div className="mt-4 space-y-2.5">
@@ -759,12 +773,12 @@ export default async function OverviewPage() {
                   : !channel.active
                     ? "border-crimson-border bg-crimson-bg text-crimson-ink"
                     : "border-amber-border bg-amber-bg text-amber-ink";
-              const statusText =
+              const statusKey: TranslationKey =
                 channel.verified && channel.active
-                  ? "VERIFIED"
+                  ? "overview.channelVerified"
                   : !channel.active
-                    ? "INACTIVE"
-                    : "PENDING PAIR";
+                    ? "overview.channelInactive"
+                    : "overview.channelPending";
 
               return (
                 <div
@@ -783,7 +797,7 @@ export default async function OverviewPage() {
                     </div>
                     {channel.last_error ? (
                       <p className="mt-1 truncate font-mono text-[11px] text-crimson-ink">
-                        Last error: {channel.last_error}
+                        {t("overview.lastError", { error: channel.last_error })}
                       </p>
                     ) : null}
                   </div>
@@ -795,7 +809,7 @@ export default async function OverviewPage() {
                     <span
                       className={`rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${badgeClass}`}
                     >
-                      {statusText}
+                      {t(statusKey)}
                     </span>
                   </div>
                 </div>

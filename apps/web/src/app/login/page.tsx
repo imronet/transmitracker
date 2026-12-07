@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import { GoogleSignInButton } from "@/components/google-sign-in-button";
+import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { createTranslator, type TranslationKey } from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 import { sanitizeNextPath } from "@/lib/redirect";
 import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
 
@@ -10,11 +13,11 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-const ERROR_MESSAGES: Record<string, string> = {
-  oauth_denied: "Google sign-in was cancelled or denied. Please try again.",
-  missing_code: "Authentication callback was missing an authorization code.",
-  exchange_failed: "Could not establish a verified session. Please try signing in again.",
-  config_missing: "Supabase environment variables are not configured on this deployment."
+const ERROR_KEY_MAP: Record<string, TranslationKey> = {
+  oauth_denied: "login.errorOauthDenied",
+  missing_code: "login.errorMissingCode",
+  exchange_failed: "login.errorExchangeFailed",
+  config_missing: "login.errorConfigMissing"
 };
 
 function firstParam(value: string | string[] | undefined): string | undefined {
@@ -32,16 +35,17 @@ interface LoginPageProps {
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const params = await searchParams;
+  const [params, locale] = await Promise.all([searchParams, getServerLocale()]);
+  const t = createTranslator(locale);
   const errorKey = firstParam(params.error);
   const nextPath = sanitizeNextPath(firstParam(params.next));
-  const errorMessage = errorKey
-    ? (ERROR_MESSAGES[errorKey] ?? "Authentication failed. Please try signing in again.")
-    : null;
+  const mappedKey = errorKey ? ERROR_KEY_MAP[errorKey] : undefined;
+  const errorMessage = errorKey ? t(mappedKey ?? "login.errorGeneric") : null;
 
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-12">
-      <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
+      <div className="absolute right-4 top-4 flex items-center gap-2 sm:right-6 sm:top-6">
+        <LocaleToggle />
         <ThemeToggle />
       </div>
 
@@ -57,7 +61,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           </div>
           <div>
             <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted">
-              Plane 1 / Auth Gate
+              {t("login.eyebrow")}
             </p>
             <h1 className="text-lg font-semibold tracking-tight text-ink-strong">
               {APP_NAME}
@@ -66,8 +70,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         </div>
 
         <p className="mt-5 text-sm leading-relaxed text-muted">
-          Single-owner deterministic departure console for TransMilenio and SITP in Bogota. Sign in
-          with your authorized Google account.
+          {t("login.description")}
         </p>
 
         {errorMessage ? (

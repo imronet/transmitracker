@@ -1,7 +1,10 @@
 "use client";
 
 import type { LegBreakdown, ScheduleResult } from "@transmitracker/core";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { TRANSIT_SYSTEM_LABELS } from "@/lib/commutes";
+import type { Translator } from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 import {
   formatMinutesDecimal,
   formatNormalizedClockHHMM,
@@ -13,20 +16,20 @@ interface ScheduleBreakdownProps {
   stopNamesById?: Readonly<Record<string, string>>;
 }
 
-function legTypeBadge(leg: LegBreakdown): { label: string; classes: string } {
+function legTypeBadge(leg: LegBreakdown, t: Translator): { label: string; classes: string } {
   if (leg.legType === "walk") {
     return {
-      label: "WALK",
+      label: t("common.walkBadge"),
       classes: "border-line-strong bg-elevated text-ink"
     };
   }
   if (leg.legType === "transfer") {
     return {
-      label: "TRANSFER",
+      label: t("common.transferBadge"),
       classes: "border-line-strong bg-elevated text-muted"
     };
   }
-  const sysLabel = leg.system ? TRANSIT_SYSTEM_LABELS[leg.system] : "TRANSIT";
+  const sysLabel = leg.system ? TRANSIT_SYSTEM_LABELS[leg.system] : t("common.transitBadge");
   if (leg.system === "troncal") {
     return {
       label: sysLabel,
@@ -41,15 +44,16 @@ function legTypeBadge(leg: LegBreakdown): { label: string; classes: string } {
 
 function resolveLegTitle(
   leg: LegBreakdown,
+  t: Translator,
   stopNamesById?: Readonly<Record<string, string>>
 ): string {
   if (leg.legType === "walk") {
-    return leg.label ?? "Walk";
+    return leg.label ?? t("common.walk");
   }
   if (leg.legType === "transfer") {
-    return leg.label ?? "Station / Stop Transfer";
+    return leg.label ?? t("breakdown.stationTransfer");
   }
-  const routeName = leg.routeShortName ?? leg.routeId ?? "Transit";
+  const routeName = leg.routeShortName ?? leg.routeId ?? t("common.transit");
   const originName =
     (leg.originStopId && stopNamesById?.[leg.originStopId]) || leg.originStopId || "?";
   const destName =
@@ -58,13 +62,14 @@ function resolveLegTitle(
 }
 
 export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdownProps) {
+  const { t } = useLocale();
   return (
     <div className="space-y-3">
       {/* Per-Leg Chronological Breakdown */}
       <div className="space-y-2">
         {schedule.legs.map((leg) => {
-          const badge = legTypeBadge(leg);
-          const title = resolveLegTitle(leg, stopNamesById);
+          const badge = legTypeBadge(leg, t);
+          const title = resolveLegTitle(leg, t, stopNamesById);
           const hasBias = leg.biasMin !== null && Math.abs(leg.biasMin) >= 0.05;
           const hasCiclovia =
             leg.cicloviaApplied && (leg.cicloviaSurchargeMin ?? 0) > 0;
@@ -89,7 +94,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                   </span>
                   {!leg.operates ? (
                     <span className="rounded border border-crimson-border bg-crimson-bg px-1.5 py-0.5 font-mono text-[10px] text-crimson-ink">
-                      INACTIVE
+                      {t("breakdown.inactive")}
                     </span>
                   ) : null}
                 </div>
@@ -106,7 +111,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                       </span>
                     </>
                   ) : (
-                    <span className="text-crimson-ink">No service</span>
+                    <span className="text-crimson-ink">{t("breakdown.noService")}</span>
                   )}
                 </div>
               </div>
@@ -114,24 +119,24 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
               {leg.legType === "transit" && leg.operates ? (
                 <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-line-subtle pt-2 font-mono text-[11px] tabular-nums text-muted">
                   <span>
-                    Wait{" "}
+                    {t("breakdown.wait")}{" "}
                     <strong className="font-medium text-ink">
                       {formatMinutesDecimal(leg.waitMeanMin)}
                     </strong>
                     {leg.waitRegime === "discrete_dispatch" && leg.selectedDepartureSec !== null
-                      ? ` (discrete @ ${formatNormalizedClockHHMM(leg.selectedDepartureSec)})`
+                      ? ` ${t("breakdown.discreteAt", { time: formatNormalizedClockHHMM(leg.selectedDepartureSec) })}`
                       : leg.effectiveHeadwayMin !== null
                         ? ` (h=${formatMinutesDecimal(leg.effectiveHeadwayMin)})`
                         : ""}
                   </span>
 
                   <span>
-                    Ride{" "}
+                    {t("breakdown.ride")}{" "}
                     <strong className="font-medium text-ink">
                       {formatMinutesDecimal(leg.travelMeanMin)}
                     </strong>
                     {leg.baseTravelMin !== null
-                      ? ` (sched ${formatMinutesDecimal(leg.baseTravelMin)})`
+                      ? ` ${t("breakdown.sched", { time: formatMinutesDecimal(leg.baseTravelMin) })}`
                       : ""}
                   </span>
 
@@ -141,30 +146,35 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                         leg.usedCalibrationBias ? "text-emerald-ink" : "text-muted"
                       }
                     >
-                      Bias {formatSignedMinutes(leg.biasMin ?? 0)} (
-                      {leg.usedCalibrationBias ? "EWMA" : "Prior"})
+                      {t("breakdown.bias", { value: formatSignedMinutes(leg.biasMin ?? 0) })} (
+                      {leg.usedCalibrationBias ? t("breakdown.ewma") : t("breakdown.prior")})
                     </span>
                   ) : null}
 
                   {hasCiclovia ? (
                     <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[10px] text-amber-ink">
-                      Ciclovia {formatSignedMinutes(leg.cicloviaSurchargeMin ?? 0)}
+                      {t("breakdown.ciclovia", {
+                        value: formatSignedMinutes(leg.cicloviaSurchargeMin ?? 0)
+                      })}
                     </span>
                   ) : leg.cicloviaApplied ? (
                     <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[10px] text-amber-ink">
-                      Ciclovia window (+0.0m)
+                      {t("breakdown.cicloviaWindow")}
                     </span>
                   ) : null}
 
                   <span className="text-faint">
                     sigma_w {formatMinutesDecimal(leg.waitSigmaMin)} / sigma_r{" "}
-                    {formatMinutesDecimal(leg.travelSigmaMin)}
-                    {leg.usedCalibrationSigma ? " (MAD)" : " (prior)"}
+                    {formatMinutesDecimal(leg.travelSigmaMin)}{" "}
+                    {leg.usedCalibrationSigma ? t("breakdown.mad") : t("breakdown.priorShort")}
                   </span>
                 </div>
               ) : leg.legType !== "transit" ? (
                 <div className="mt-1.5 font-mono text-[11px] tabular-nums text-faint">
-                  {leg.legType === "walk" ? "Walk duration" : "Transfer duration"}:{" "}
+                  {leg.legType === "walk"
+                    ? t("breakdown.walkDuration")
+                    : t("breakdown.transferDuration")}
+                  :{" "}
                   <span className="text-muted">
                     {formatMinutesDecimal(leg.travelMeanMin)}
                   </span>
@@ -182,12 +192,16 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
           className="rounded-lg border border-crimson-border bg-crimson-bg px-3.5 py-2.5 text-xs text-crimson-ink"
         >
           <p className="font-mono text-[10px] uppercase tracking-wider text-crimson-ink">
-            Inactive Service Diagnostics
+            {t("breakdown.inactiveDiagnostics")}
           </p>
           <ul className="mt-1.5 space-y-1">
             {schedule.inactiveReasons.map((reason) => (
               <li key={`${reason.seq}-${reason.code}`} className="leading-relaxed">
-                Leg #{reason.seq} ({reason.code}): {reason.message}
+                {t("breakdown.legInactiveItem", {
+                  seq: reason.seq,
+                  code: reason.code,
+                  message: reason.message
+                })}
               </li>
             ))}
           </ul>
@@ -198,32 +212,51 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
       {schedule.mode !== "inactive_service" ? (
         <div className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-elevated p-3 font-mono text-[11px] tabular-nums sm:grid-cols-4">
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              Leg Means Sum
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("breakdown.legMeansSum")}
+              </p>
+              <InfoTooltip
+                label={t("breakdown.legMeansSum")}
+                content={t("tooltip.expectedMean")}
+              />
+            </div>
             <p className="mt-0.5 text-xs font-medium text-ink-strong">
               {formatMinutesDecimal(schedule.totalMeanMin)}
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              RSS Buffer ({schedule.zSkew.toFixed(2)} x {schedule.rssSigmaMin.toFixed(1)}m)
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("breakdown.rssBuffer")} ({schedule.zSkew.toFixed(2)} x{" "}
+                {schedule.rssSigmaMin.toFixed(1)}m)
+              </p>
+              <InfoTooltip
+                label={t("breakdown.rssBuffer")}
+                content={t("tooltip.rssBuffer")}
+              />
+            </div>
             <p className="mt-0.5 text-xs font-medium text-ink">
               +{formatMinutesDecimal(schedule.reliabilityBufferMin)}
             </p>
           </div>
           <div>
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              Safety Margin
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("breakdown.safetyMargin")}
+              </p>
+              <InfoTooltip
+                label={t("breakdown.safetyMargin")}
+                content={t("tooltip.safetyMargin")}
+              />
+            </div>
             <p className="mt-0.5 text-xs font-medium text-ink">
               +{formatMinutesDecimal(schedule.safetyMarginMin)}
             </p>
           </div>
           <div>
             <p className="text-[10px] uppercase tracking-wider text-faint">
-              Total Budget -&gt; Leave
+              {t("breakdown.totalBudgetLeave")}
             </p>
             <p className="mt-0.5 text-xs font-semibold text-emerald-ink">
               {formatMinutesDecimal(schedule.totalBudgetedMin)} -&gt;{" "}

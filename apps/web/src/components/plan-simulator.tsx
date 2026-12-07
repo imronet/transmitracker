@@ -9,8 +9,18 @@ import {
   type LegCalibrationSnapshot,
   type LegProfileSnapshot
 } from "@transmitracker/core";
+import { InfoTooltip } from "@/components/info-tooltip";
 import { ScheduleBreakdown } from "@/components/schedule-breakdown";
-import { clockToSeconds, secondsToClock } from "@/lib/commutes";
+import {
+  clockToSeconds,
+  presetToZSkew,
+  RELIABILITY_PRESETS,
+  secondsToClock,
+  zSkewToPreset,
+  type ReliabilityPreset
+} from "@/lib/commutes";
+import type { TranslationKey } from "@/lib/i18n";
+import { useLocale } from "@/lib/i18n/locale-context";
 import {
   computeLeaveTimeDelta,
   formatMinutesDecimal,
@@ -33,27 +43,27 @@ export interface PlanSimulatorProps {
   baselineZSkew: number;
 }
 
-const DAY_GROUP_OPTIONS: readonly { value: DayGroup; label: string }[] = [
-  { value: "weekday", label: "Weekday" },
-  { value: "saturday", label: "Saturday" },
-  { value: "sunday_holiday", label: "Sunday / Holiday" }
+const DAY_GROUP_OPTIONS: readonly { value: DayGroup; labelKey: TranslationKey }[] = [
+  { value: "weekday", labelKey: "dayGroup.weekday" },
+  { value: "saturday", labelKey: "dayGroup.saturday" },
+  { value: "sunday_holiday", labelKey: "dayGroup.sunday_holiday" }
 ];
 
-function modeBadgeProps(mode: string): { label: string; classes: string } {
+function modeBadgeProps(mode: string): { labelKey: TranslationKey; classes: string } {
   if (mode === "calibrated_schedule") {
     return {
-      label: "Calibrated",
+      labelKey: "plan.calibrated",
       classes: "border-emerald-border bg-emerald-bg text-emerald-ink"
     };
   }
   if (mode === "theoretical_schedule") {
     return {
-      label: "Theoretical",
+      labelKey: "plan.theoretical",
       classes: "border-amber-border bg-amber-bg text-amber-ink"
     };
   }
   return {
-    label: "Inactive Service",
+    labelKey: "plan.inactiveService",
     classes: "border-crimson-border bg-crimson-bg text-crimson-ink"
   };
 }
@@ -72,6 +82,7 @@ export function PlanSimulator({
   baselineSafetyMarginMin,
   baselineZSkew
 }: PlanSimulatorProps) {
+  const { t } = useLocale();
   const [targetClock, setTargetClock] = useState<string>(() =>
     secondsToClock(baselineTargetArrivalSec)
   );
@@ -79,9 +90,12 @@ export function PlanSimulator({
   const [dayGroup, setDayGroup] = useState<DayGroup>(baselineDayGroup);
   const [cicloviaActive, setCicloviaActive] = useState<boolean>(baselineCicloviaActive);
   const [safetyMarginMin, setSafetyMarginMin] = useState<number>(baselineSafetyMarginMin);
-  const [zSkew, setZSkew] = useState<number>(baselineZSkew);
+  const [reliabilityPreset, setReliabilityPreset] = useState<ReliabilityPreset>(() =>
+    zSkewToPreset(baselineZSkew)
+  );
   const [useCalibration, setUseCalibration] = useState<boolean>(true);
   const [dateHint, setDateHint] = useState<string | null>(null);
+  const zSkew = presetToZSkew(reliabilityPreset);
 
   const hasCalibrationData = useMemo(
     () => Object.values(calibrationLookup).some((snap) => snap.nValid > 0),
@@ -181,10 +195,20 @@ export function PlanSimulator({
       setDayGroup(info.dayGroup);
       setCicloviaActive(info.defaultCicloviaActive);
       if (info.holidayName) {
-        setDateHint(`Resolved ${nextDate}: ${info.holidayName} (${info.source})`);
+        setDateHint(
+          t("sim.dateResolvedHoliday", {
+            date: nextDate,
+            name: info.holidayName,
+            source: info.source
+          })
+        );
       } else {
         setDateHint(
-          `Resolved ${nextDate}: ${info.dayGroup.replace("_", " ")} (Ciclovia ${info.defaultCicloviaActive ? "ON" : "OFF"})`
+          t("sim.dateResolvedDay", {
+            date: nextDate,
+            dayGroup: t(`dayGroup.${info.dayGroup}` as TranslationKey),
+            ciclovia: info.defaultCicloviaActive ? t("common.on") : t("common.off")
+          })
         );
       }
     } catch {
@@ -198,7 +222,7 @@ export function PlanSimulator({
     setDayGroup(baselineDayGroup);
     setCicloviaActive(baselineCicloviaActive);
     setSafetyMarginMin(baselineSafetyMarginMin);
-    setZSkew(baselineZSkew);
+    setReliabilityPreset(zSkewToPreset(baselineZSkew));
     setUseCalibration(true);
     setDateHint(null);
   }
@@ -217,15 +241,9 @@ export function PlanSimulator({
       {/* Read-Only Dry-Run Notice */}
       <div className="rounded-xl border border-info-border bg-info-bg px-4 py-3 text-xs text-info-ink">
         <span className="font-mono text-[10px] uppercase tracking-wider text-info-ink">
-          Read-Only Dry-Run Simulator
+          {t("sim.dryRunBadge")}
         </span>
-        <p className="mt-1 leading-relaxed text-muted">
-          Evaluated instantaneously in your browser via{" "}
-          <code className="font-mono text-ink">computeBackwardSchedule()</code> from{" "}
-          <code className="font-mono text-ink">@transmitracker/core</code>. Tweaking controls
-          never modifies <code className="font-mono text-ink">commute_plans_today</code> or
-          enqueues Telegram alerts.
-        </p>
+        <p className="mt-1 leading-relaxed text-muted">{t("sim.dryRunBody")}</p>
       </div>
 
       {/* Live Output Summary Header */}
@@ -233,7 +251,7 @@ export function PlanSimulator({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
-              Simulated Departure Plan / {commuteName}
+              {t("sim.planEyebrow", { name: commuteName })}
             </p>
             <div className="mt-2 flex flex-wrap items-baseline gap-3 font-mono tabular-nums">
               <span className="text-3xl font-semibold tracking-tight text-ink-strong">
@@ -245,36 +263,53 @@ export function PlanSimulator({
               <span
                 className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${deltaBadgeClass}`}
               >
-                vs baseline ({baselineResult.recommendedLeaveClock ?? "--:--"}): {delta.label}
+                {t("sim.vsBaseline", {
+                  time: baselineResult.recommendedLeaveClock ?? "--:--",
+                  delta: delta.label
+                })}
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider ${badge.classes}`}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider ${badge.classes}`}
             >
-              {badge.label}
+              {t(badge.labelKey)}
+              <InfoTooltip
+                label={t(badge.labelKey)}
+                content={t("tooltip.theoreticalVsCalibrated")}
+              />
             </span>
             <button
               type="button"
               onClick={handleResetBaseline}
               className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
             >
-              Reset to Baseline
+              {t("sim.resetBaseline")}
             </button>
           </div>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">Target Arrival</p>
+            <p className="text-[10px] uppercase tracking-wider text-faint">
+              {t("plan.targetArrival")}
+            </p>
             <p className="mt-1 text-sm font-medium text-ink-strong">
               {secondsToClock(parsedTargetArrivalSec)} COT
             </p>
           </div>
           <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">Expected Mean</p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("sim.expectedMean")}
+              </p>
+              <InfoTooltip
+                label={t("sim.expectedMean")}
+                content={t("tooltip.expectedMean")}
+              />
+            </div>
             <p className="mt-1 text-sm font-medium text-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
@@ -282,7 +317,15 @@ export function PlanSimulator({
             </p>
           </div>
           <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">RSS Buffer</p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {t("breakdown.rssBuffer")}
+              </p>
+              <InfoTooltip
+                label={t("breakdown.rssBuffer")}
+                content={t("tooltip.rssBuffer")}
+              />
+            </div>
             <p className="mt-1 text-sm font-medium text-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
@@ -290,7 +333,9 @@ export function PlanSimulator({
             </p>
           </div>
           <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 font-mono tabular-nums">
-            <p className="text-[10px] uppercase tracking-wider text-faint">Total Budget</p>
+            <p className="text-[10px] uppercase tracking-wider text-faint">
+              {t("sim.totalBudget")}
+            </p>
             <p className="mt-1 text-sm font-semibold text-emerald-ink">
               {simulatedResult.mode === "inactive_service"
                 ? "--"
@@ -303,12 +348,9 @@ export function PlanSimulator({
       {/* Interactive Parameter Controls */}
       <section className="rounded-xl border border-line bg-surface p-5">
         <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-          Simulation Parameters
+          {t("sim.paramsTitle")}
         </h2>
-        <p className="mt-0.5 text-xs text-muted">
-          Adjust arrival time, service calendar regime, Ciclovia surcharge, uncertainty buffers, or
-          calibration mode to test schedule sensitivity.
-        </p>
+        <p className="mt-0.5 text-xs text-muted">{t("sim.paramsSubtitle")}</p>
 
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           {/* Target Arrival Clock */}
@@ -317,7 +359,7 @@ export function PlanSimulator({
               htmlFor="sim-target-arrival"
               className="block font-mono text-[10px] uppercase tracking-wider text-faint"
             >
-              Target Arrival Time (COT)
+              {t("sim.targetArrivalLabel")}
             </label>
             <input
               id="sim-target-arrival"
@@ -334,7 +376,7 @@ export function PlanSimulator({
               htmlFor="sim-service-date"
               className="block font-mono text-[10px] uppercase tracking-wider text-faint"
             >
-              Inspect Calendar Date (Optional)
+              {t("sim.calendarDateLabel")}
             </label>
             <input
               id="sim-service-date"
@@ -348,12 +390,18 @@ export function PlanSimulator({
             ) : null}
             {resolvedSimDate.isSyntheticRepresentativeDate ? (
               <p className="mt-1.5 rounded border border-amber-border bg-amber-bg px-2 py-1 font-mono text-[11px] text-amber-ink">
-                Synthetic representative date active ({resolvedSimDate.effectiveServiceDate}):{" "}
-                {resolvedSimDate.reason === "day_group_override"
-                  ? `Service Day Group override (${dayGroup.replace("_", " ")}) differs from selected date ${serviceDate}.`
-                  : resolvedSimDate.reason === "empty_date"
-                    ? "calendar date cleared."
-                    : "invalid calendar date input."}
+                {t("sim.syntheticDateNotice", {
+                  date: resolvedSimDate.effectiveServiceDate,
+                  reason:
+                    resolvedSimDate.reason === "day_group_override"
+                      ? t("sim.syntheticReasonOverride", {
+                          dayGroup: t(`dayGroup.${dayGroup}` as TranslationKey),
+                          date: serviceDate
+                        })
+                      : resolvedSimDate.reason === "empty_date"
+                        ? t("sim.syntheticReasonEmpty")
+                        : t("sim.syntheticReasonInvalid")
+                })}
               </p>
             ) : null}
           </div>
@@ -361,7 +409,7 @@ export function PlanSimulator({
           {/* Day Group Selector */}
           <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-              Service Day Group
+              {t("sim.serviceDayGroup")}
             </p>
             <div className="mt-2 grid grid-cols-3 gap-1.5">
               {DAY_GROUP_OPTIONS.map((option) => {
@@ -381,7 +429,7 @@ export function PlanSimulator({
                         : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
                     }`}
                   >
-                    {option.label}
+                    {t(option.labelKey)}
                   </button>
                 );
               })}
@@ -392,10 +440,16 @@ export function PlanSimulator({
           <div className="space-y-3 rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="font-mono text-[11px] font-medium text-ink-strong">Ciclovia Active</p>
-                <p className="text-[11px] text-faint">
-                  Applies zonal surcharge during 07:00-14:00 COT
-                </p>
+                <div className="flex items-center gap-1.5">
+                  <p className="font-mono text-[11px] font-medium text-ink-strong">
+                    {t("sim.cicloviaActive")}
+                  </p>
+                  <InfoTooltip
+                    label={t("sim.cicloviaActive")}
+                    content={t("tooltip.cicloviaActive")}
+                  />
+                </div>
+                <p className="text-[11px] text-faint">{t("sim.cicloviaHint")}</p>
               </div>
               <button
                 type="button"
@@ -408,19 +462,25 @@ export function PlanSimulator({
                     : "border-line bg-surface text-muted"
                 }`}
               >
-                {cicloviaActive ? "ON" : "OFF"}
+                {cicloviaActive ? t("common.on") : t("common.off")}
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-line-subtle pt-3">
               <div>
-                <p className="font-mono text-[11px] font-medium text-ink-strong">
-                  Calibration Mode
-                </p>
+                <div className="flex items-center gap-1.5">
+                  <p className="font-mono text-[11px] font-medium text-ink-strong">
+                    {t("sim.calibrationMode")}
+                  </p>
+                  <InfoTooltip
+                    label={t("sim.calibrationMode")}
+                    content={t("tooltip.calibrationMode")}
+                  />
+                </div>
                 <p className="text-[11px] text-faint">
                   {hasCalibrationData
-                    ? "Compare empirical EWMA/MAD vs theoretical prior"
-                    : "No empirical observations recorded yet (prior active)"}
+                    ? t("sim.calibrationHintHasData")
+                    : t("sim.calibrationHintNoData")}
                 </p>
               </div>
               <button
@@ -434,7 +494,7 @@ export function PlanSimulator({
                     : "border-amber-border bg-amber-bg text-amber-ink"
                 }`}
               >
-                {useCalibration ? "Use Empirical" : "Force Theoretical"}
+                {useCalibration ? t("sim.useEmpirical") : t("sim.forceTheoretical")}
               </button>
             </div>
           </div>
@@ -442,12 +502,18 @@ export function PlanSimulator({
           {/* Safety Margin Slider */}
           <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="sim-safety-margin"
-                className="font-mono text-[10px] uppercase tracking-wider text-faint"
-              >
-                Safety Margin (min)
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="sim-safety-margin"
+                  className="font-mono text-[10px] uppercase tracking-wider text-faint"
+                >
+                  {t("sim.safetyMarginLabel")}
+                </label>
+                <InfoTooltip
+                  label={t("sim.safetyMarginLabel")}
+                  content={t("tooltip.safetyMargin")}
+                />
+              </div>
               <span className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
                 {safetyMarginMin} min
               </span>
@@ -469,33 +535,51 @@ export function PlanSimulator({
             </div>
           </div>
 
-          {/* z_skew Slider */}
+          {/* 3-Tier Reliability Segmented Control */}
           <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="sim-z-skew"
-                className="font-mono text-[10px] uppercase tracking-wider text-faint"
-              >
-                Reliability Multiplier (z_skew)
-              </label>
-              <span className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
-                {zSkew.toFixed(2)}
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-faint">
+                  {t("sim.reliabilityLabel")}
+                </span>
+                <InfoTooltip
+                  label={t("sim.reliabilityLabel")}
+                  content={t("tooltip.reliability")}
+                />
+              </div>
+              <span className="font-mono text-xs font-semibold text-ink-strong">
+                {t(`reliability.${reliabilityPreset}.label` as TranslationKey)}
               </span>
             </div>
-            <input
-              id="sim-z-skew"
-              type="range"
-              min={0.5}
-              max={3.0}
-              step={0.05}
-              value={zSkew}
-              onChange={(event) => setZSkew(Number(event.target.value))}
-              className="mt-3 w-full accent-emerald-signal"
-            />
-            <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-faint">
-              <span>0.50 (relaxed)</span>
-              <span>1.40 (P90)</span>
-              <span>3.00 (strict)</span>
+            <div
+              role="radiogroup"
+              aria-label={t("sim.reliabilityLabel")}
+              className="mt-2.5 grid grid-cols-3 gap-1.5"
+            >
+              {RELIABILITY_PRESETS.map((preset) => {
+                const selected = reliabilityPreset === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setReliabilityPreset(preset)}
+                    className={`rounded-md border px-2 py-2 text-left transition ${
+                      selected
+                        ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                        : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink"
+                    }`}
+                  >
+                    <span className="block font-mono text-[11px] font-semibold leading-tight">
+                      {t(`reliability.${preset}.label` as TranslationKey)}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-faint">
+                      {t(`reliability.${preset}.sub` as TranslationKey)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -506,18 +590,16 @@ export function PlanSimulator({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              Simulated Per-Leg Breakdown
+              {t("sim.breakdownTitle")}
             </h2>
-            <p className="mt-0.5 text-xs text-muted">
-              Chronological backward-propagated legs, RSS reliability buffer, and safety margin
-            </p>
+            <p className="mt-0.5 text-xs text-muted">{t("sim.breakdownSubtitle")}</p>
           </div>
           <span className="font-mono text-[11px] tabular-nums text-faint">
             {resolvedSimDate.isSyntheticRepresentativeDate
-              ? `SYNTHETIC ${resolvedSimDate.effectiveServiceDate}`
+              ? t("sim.syntheticTag", { date: resolvedSimDate.effectiveServiceDate })
               : resolvedSimDate.effectiveServiceDate}{" "}
-            / {dayGroup.replace("_", " ").toUpperCase()} / Ciclovia{" "}
-            {cicloviaActive ? "ON" : "OFF"}
+            / {t(`dayGroup.upper.${dayGroup}` as TranslationKey)} / Ciclovía{" "}
+            {cicloviaActive ? t("common.on") : t("common.off")}
           </span>
         </div>
 

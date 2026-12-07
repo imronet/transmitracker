@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
+import { LOCALE_COOKIE_NAME, parseLocale } from "@/lib/i18n";
+import { LocaleProvider } from "@/lib/i18n/locale-context";
 import { parseTheme, THEME_COOKIE_NAME } from "@/lib/theme";
 import { APP_NAME } from "@/lib/version";
 import "./globals.css";
@@ -41,11 +43,12 @@ export const metadata: Metadata = {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
   const theme = parseTheme(cookieStore.get(THEME_COOKIE_NAME)?.value);
+  const locale = parseLocale(cookieStore.get(LOCALE_COOKIE_NAME)?.value);
 
   return (
-    <html lang="en" data-theme={theme}>
+    <html lang={locale} data-theme={theme}>
       <body className="min-h-screen bg-canvas text-ink antialiased">
-        {children}
+        <LocaleProvider initialLocale={locale}>{children}</LocaleProvider>
       </body>
     </html>
   );

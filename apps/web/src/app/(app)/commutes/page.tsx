@@ -4,12 +4,18 @@ import { CommuteCardActions } from "@/components/commute-card-actions";
 import { requireAuthorizedOwner } from "@/lib/auth";
 import {
   DAY_OF_WEEK_SPECS,
-  formatActiveDaysSummary,
   secondsToClock,
   TRANSIT_SYSTEM_LABELS,
+  zSkewToPreset,
   type LegType,
   type TransitSystem
 } from "@/lib/commutes";
+import {
+  createTranslator,
+  formatActiveDaysSummaryLocalized,
+  type TranslationKey
+} from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -73,6 +79,8 @@ function profileTupleKey(routeId: string, originStopId: string, destStopId: stri
 
 export default async function CommutesPage() {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   const supabase = await createSupabaseServerClient();
 
@@ -161,12 +169,14 @@ export default async function CommutesPage() {
       <div className="flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-faint">
-            Multi-Leg Commute Rules / GTFS Pattern Builder
+            {t("commutes.eyebrow")}
           </p>
           <div className="mt-1 flex flex-wrap items-baseline gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-ink-strong">Commutes</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink-strong">
+              {t("commutes.title")}
+            </h1>
             <span className="font-mono text-xs tabular-nums text-muted">
-              {enabledCount} active / {commutes.length} total
+              {t("commutes.countSummary", { active: enabledCount, total: commutes.length })}
             </span>
           </div>
         </div>
@@ -175,29 +185,27 @@ export default async function CommutesPage() {
           href="/commutes/new"
           className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal"
         >
-          + New Commute
+          {t("common.newCommute")}
         </Link>
       </div>
 
       {commutes.length === 0 ? (
         <section className="rounded-xl border border-line bg-surface p-6 sm:p-8">
           <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">
-            Empty Schedule
+            {t("commutes.emptyEyebrow")}
           </p>
           <h2 className="mt-2 text-lg font-semibold tracking-tight text-ink-strong">
-            No commutes configured yet
+            {t("commutes.emptyTitle")}
           </h2>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-            Define your door-to-door Bogota commutes with walk, TransMilenio/SITP transit, and
-            transfer legs. Once saved, the Plane 3 worker extracts stop-to-stop GTFS profiles on the
-            next sync and evaluates deterministic departure alerts automatically.
+            {t("commutes.emptyBody")}
           </p>
           <div className="mt-5">
             <Link
               href="/commutes/new"
               className="inline-flex items-center rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover"
             >
-              + Create First Commute
+              {t("commutes.createFirst")}
             </Link>
           </div>
         </section>
@@ -220,20 +228,27 @@ export default async function CommutesPage() {
 
             const legSummaries = legs.map((leg) => {
               if (leg.leg_type === "walk") {
-                return `Walk ${formatMinutesCompact(leg.default_minutes)}`;
+                return `${t("common.walk")} ${formatMinutesCompact(leg.default_minutes)}`;
               }
               if (leg.leg_type === "transfer") {
-                return `Transfer ${formatMinutesCompact(leg.default_minutes)}`;
+                return `${t("common.transfer")} ${formatMinutesCompact(leg.default_minutes)}`;
               }
               const route = leg.route_id ? routesById.get(leg.route_id) : undefined;
               const originStop = leg.origin_stop_id ? stopsById.get(leg.origin_stop_id) : undefined;
               const destStop = leg.dest_stop_id ? stopsById.get(leg.dest_stop_id) : undefined;
-              const sysLabel = route ? TRANSIT_SYSTEM_LABELS[route.system] : "TRANSIT";
+              const sysLabel = route ? TRANSIT_SYSTEM_LABELS[route.system] : t("common.transitBadge");
               const routeLabel = route?.short_name ?? leg.route_id ?? "?";
               const originLabel = originStop?.name ?? leg.origin_stop_id ?? "?";
               const destLabel = destStop?.name ?? leg.dest_stop_id ?? "?";
               return `[${sysLabel}] ${routeLabel} (${originLabel} -> ${destLabel})`;
             });
+
+            const reliabilityPreset = zSkewToPreset(Number(commute.z_skew));
+            const reliabilityLabel = t(`reliability.${reliabilityPreset}.label` as TranslationKey);
+            const activeDaysSummary = formatActiveDaysSummaryLocalized(
+              commute.active_days_mask,
+              locale
+            );
 
             return (
               <article
@@ -259,7 +274,7 @@ export default async function CommutesPage() {
                             commute.enabled ? "bg-emerald-signal" : "bg-faint"
                           }`}
                         />
-                        {commute.enabled ? "ENABLED" : "PAUSED"}
+                        {commute.enabled ? t("common.enabled") : t("common.paused")}
                       </span>
 
                       {transitLegs.length > 0 ? (
@@ -270,49 +285,51 @@ export default async function CommutesPage() {
                               : "border-amber-border bg-amber-bg text-amber-ink"
                           }`}
                         >
-                          {allProfilesSynced ? "Profiles synced" : "Pending next GTFS sync"}
+                          {allProfilesSynced
+                            ? t("commutes.profilesSynced")
+                            : t("commutes.pendingSync")}
                         </span>
                       ) : (
                         <span className="rounded-md border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-faint">
-                          Walk / transfer only
+                          {t("commutes.walkTransferOnly")}
                         </span>
                       )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs tabular-nums text-muted">
                       <span>
-                        Arrive{" "}
+                        {t("common.arrive")}{" "}
                         <strong className="font-semibold text-ink-strong">
                           {secondsToClock(commute.target_arrival_sec)}
                         </strong>{" "}
                         COT
                       </span>
-                      <span>Margin {commute.safety_margin_min}m</span>
-                      <span>z_skew {Number(commute.z_skew).toFixed(2)}</span>
-                      <span className="text-faint">
-                        {formatActiveDaysSummary(commute.active_days_mask)}
+                      <span>
+                        {t("common.margin")} {commute.safety_margin_min}m
                       </span>
+                      <span>{reliabilityLabel}</span>
+                      <span className="text-faint">{activeDaysSummary}</span>
                     </div>
                   </div>
 
-                  {/* Active Day Pills S M T W T F S */}
+                  {/* Active Day Pills */}
                   <div
                     className="flex shrink-0 items-center gap-1"
-                    aria-label={`Active days: ${formatActiveDaysSummary(commute.active_days_mask)}`}
+                    aria-label={t("commutes.activeDaysAria", { days: activeDaysSummary })}
                   >
                     {DAY_OF_WEEK_SPECS.map((day) => {
                       const active = (commute.active_days_mask & day.bit) !== 0;
                       return (
                         <span
                           key={day.dayOfWeek}
-                          title={day.label}
+                          title={t(`day.full.${day.dayOfWeek}` as TranslationKey)}
                           className={`inline-flex h-6 w-6 items-center justify-center rounded border font-mono text-[10px] ${
                             active
                               ? "border-emerald-border bg-emerald-bg font-semibold text-emerald-ink"
                               : "border-line-subtle bg-subtle text-faint"
                           }`}
                         >
-                          {day.letter}
+                          {t(`day.letter.${day.dayOfWeek}` as TranslationKey)}
                         </span>
                       );
                     })}
@@ -322,10 +339,10 @@ export default async function CommutesPage() {
                 {/* Ordered Leg Chain Summary */}
                 <div className="mt-4 rounded-lg border border-line-subtle bg-subtle px-3.5 py-2.5">
                   <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                    Leg Chain ({legs.length})
+                    {t("commutes.legChain", { count: legs.length })}
                   </p>
                   <p className="mt-1 font-mono text-xs leading-relaxed text-ink">
-                    {legSummaries.length > 0 ? legSummaries.join(" -> ") : "No legs configured"}
+                    {legSummaries.length > 0 ? legSummaries.join(" -> ") : t("commutes.noLegs")}
                   </p>
                 </div>
 

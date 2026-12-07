@@ -5,7 +5,13 @@ import { resolveServiceDay, toBogotaDateParts } from "@transmitracker/core";
 import { z } from "zod";
 import { PlanSimulator } from "@/components/plan-simulator";
 import { requireAuthorizedOwner } from "@/lib/auth";
-import { formatActiveDaysSummary, secondsToClock } from "@/lib/commutes";
+import { secondsToClock, zSkewToPreset } from "@/lib/commutes";
+import {
+  createTranslator,
+  formatActiveDaysSummaryLocalized,
+  type TranslationKey
+} from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 import {
   mapOverrideRecordsToCore,
   type HolidayOverrideRecord
@@ -37,6 +43,8 @@ export default async function CommuteSimulatorPage({
   params: Promise<{ id: string }>;
 }) {
   await requireAuthorizedOwner();
+  const locale = await getServerLocale();
+  const t = createTranslator(locale);
 
   const { id } = await params;
   const parsedId = UuidParamSchema.safeParse(id);
@@ -148,6 +156,9 @@ export default async function CommuteSimulatorPage({
     (calibrationsRes.data ?? []) as LegCalibrationStateRecord[]
   );
 
+  const reliabilityPreset = zSkewToPreset(Number(commute.z_skew));
+  const reliabilityLabel = t(`reliability.${reliabilityPreset}.label` as TranslationKey);
+
   return (
     <div className="space-y-6">
       {/* Header Strip */}
@@ -155,20 +166,23 @@ export default async function CommuteSimulatorPage({
         <div>
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] uppercase tracking-[0.16em] text-faint">
             <Link href="/" className="transition hover:text-ink">
-              &lt;- Overview
+              {t("common.backToOverview")}
             </Link>
             <span>/</span>
             <Link href="/commutes" className="transition hover:text-ink">
-              Commutes
+              {t("nav.commutes")}
             </Link>
           </div>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink-strong">
-            What-If Simulator: {commute.name}
+            {t("sim.title", { name: commute.name })}
           </h1>
           <p className="mt-1 font-mono text-xs tabular-nums text-muted">
-            Baseline arrive {secondsToClock(commute.target_arrival_sec)} COT /{" "}
-            {formatActiveDaysSummary(commute.active_days_mask)} / Margin{" "}
-            {commute.safety_margin_min}m / z_skew {Number(commute.z_skew).toFixed(2)}
+            {t("sim.baselineMeta", {
+              time: secondsToClock(commute.target_arrival_sec),
+              days: formatActiveDaysSummaryLocalized(commute.active_days_mask, locale),
+              margin: commute.safety_margin_min,
+              reliability: reliabilityLabel
+            })}
           </p>
         </div>
 
@@ -176,7 +190,7 @@ export default async function CommuteSimulatorPage({
           href={`/commutes/${commute.id}/edit`}
           className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line bg-surface px-3.5 py-2 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
         >
-          Edit Commute Rule
+          {t("sim.editRule")}
         </Link>
       </div>
 
@@ -198,7 +212,7 @@ export default async function CommuteSimulatorPage({
       ) : (
         <section className="rounded-xl border border-amber-border bg-amber-bg p-5 text-sm text-amber-ink">
           <p className="font-mono text-xs uppercase tracking-wider text-amber-ink">
-            Cannot Run Simulation
+            {t("sim.cannotRun")}
           </p>
           <p className="mt-2 leading-relaxed">{schedulerLegsResult.reason}</p>
           <div className="mt-4">
@@ -206,7 +220,7 @@ export default async function CommuteSimulatorPage({
               href={`/commutes/${commute.id}/edit`}
               className="inline-flex rounded-md border border-amber-border bg-amber-bg px-3 py-1.5 font-mono text-xs text-amber-ink transition hover:bg-amber-bg"
             >
-              Fix Commute Legs
+              {t("sim.fixLegs")}
             </Link>
           </div>
         </section>

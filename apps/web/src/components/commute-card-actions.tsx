@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { deleteCommuteAction, toggleCommuteEnabledAction } from "@/app/actions/commutes";
+import { useLocale } from "@/lib/i18n/locale-context";
 
 interface CommuteCardActionsProps {
   commuteId: string;
@@ -17,6 +18,7 @@ export function CommuteCardActions({
   enabled
 }: CommuteCardActionsProps) {
   const router = useRouter();
+  const { t } = useLocale();
   const [isPending, startTransition] = useTransition();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,27 +58,27 @@ export function CommuteCardActions({
           disabled={isPending}
           className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {enabled ? "Pause" : "Enable"}
+          {enabled ? t("common.pause") : t("common.enable")}
         </button>
 
         <Link
           href={`/commutes/${commuteId}/simulator`}
           className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-ink transition hover:border-emerald-border hover:bg-emerald-bg"
         >
-          Simulate What-If
+          {t("common.simulateWhatIf")}
         </Link>
 
         <Link
           href={`/commutes/${commuteId}/edit`}
           className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
         >
-          Edit
+          {t("common.edit")}
         </Link>
 
         {confirmingDelete ? (
           <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
             <span className="font-mono text-[10px] text-crimson-ink">
-              Delete &quot;{commuteName}&quot;?
+              {t("commutes.deleteConfirm", { name: commuteName })}
             </span>
             <button
               type="button"
@@ -84,7 +86,7 @@ export function CommuteCardActions({
               disabled={isPending}
               className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white transition hover:bg-crimson disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {isPending ? "Deleting..." : "Confirm"}
+              {isPending ? t("common.deleting") : t("common.confirm")}
             </button>
             <button
               type="button"
@@ -92,7 +94,7 @@ export function CommuteCardActions({
               disabled={isPending}
               className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted transition hover:text-ink-strong"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
         ) : (
@@ -105,7 +107,7 @@ export function CommuteCardActions({
             disabled={isPending}
             className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Delete
+            {t("common.delete")}
           </button>
         )}
       </div>

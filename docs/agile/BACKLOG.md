@@ -27,7 +27,7 @@
 
 - **US-012** `[Done]`: On-demand GTFS leg profile extraction on commute changes, shared GTFS mutex and cache permissions/CLI hardening, and What-If simulator selected date fix.
 - **US-013** `[Done]`: Mythic Signal 02 visual system (TransMilenio + TuLlave), dark/light theme, and synced SemVer.
-- **US-014** `[Todo]`: Spanish-first i18n (ES/EN parity), 3-tier `z_skew` presets, and interactive tooltips.
+- **US-014** `[Done]`: Spanish-first i18n (ES/EN parity), 3-tier `z_skew` presets, and interactive tooltips.
 - **SPIKE-001** `[Done]`: GTFS-RT (`.pb`) live feed research and peak-hour audit CLI.
 
 ## Future / Icebox (Out of Current Scope)

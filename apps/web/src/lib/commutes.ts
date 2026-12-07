@@ -28,6 +28,40 @@ export const LEG_TYPES = ["walk", "transit", "transfer"] as const;
 export type LegType = (typeof LEG_TYPES)[number];
 export const LegTypeSchema = z.enum(LEG_TYPES);
 
+export const RELIABILITY_PRESETS = ["strict", "recommended", "safe"] as const;
+export type ReliabilityPreset = (typeof RELIABILITY_PRESETS)[number];
+export const DEFAULT_RELIABILITY_PRESET: ReliabilityPreset = "recommended";
+
+export const RELIABILITY_PRESET_VALUES: Readonly<Record<ReliabilityPreset, number>> = {
+  strict: 1.0,
+  recommended: 1.4,
+  safe: 2.0
+};
+
+export function presetToZSkew(preset: ReliabilityPreset): number {
+  return RELIABILITY_PRESET_VALUES[preset];
+}
+
+/**
+ * Snaps any numeric `z_skew` (including legacy saved values) to the nearest
+ * 3-tier reliability preset:
+ * - <= 1.2 -> strict (1.00)
+ * - <= 1.7 -> recommended (1.40)
+ * - > 1.7  -> safe (2.00)
+ */
+export function zSkewToPreset(value: number): ReliabilityPreset {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_RELIABILITY_PRESET;
+  }
+  if (value <= 1.2) {
+    return "strict";
+  }
+  if (value <= 1.7) {
+    return "recommended";
+  }
+  return "safe";
+}
+
 export interface DayOfWeekSpec {
   readonly dayOfWeek: number;
   readonly bit: number;

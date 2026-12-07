@@ -16,6 +16,9 @@
     "src/lib/holidays.ts",
     "src/lib/plans.ts",
     "src/lib/theme.ts",
-    "src/lib/version.ts"
+    "src/lib/version.ts",
+    "src/lib/i18n/es.ts",
+    "src/lib/i18n/en.ts",
+    "src/lib/i18n/index.ts"
   ]
 }

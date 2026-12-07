@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { getOwnerAuthState } from "@/lib/auth";
+import { createTranslator } from "@/lib/i18n";
+import { getServerLocale } from "@/lib/i18n/server";
 
 export const metadata: Metadata = {
   title: "Access Denied"
@@ -10,7 +13,8 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function UnauthorizedPage() {
-  const auth = await getOwnerAuthState();
+  const [auth, locale] = await Promise.all([getOwnerAuthState(), getServerLocale()]);
+  const t = createTranslator(locale);
 
   if (auth.status === "unauthenticated") {
     redirect("/login");
@@ -20,11 +24,12 @@ export default async function UnauthorizedPage() {
     redirect("/");
   }
 
-  const email = auth.user.email ?? "Unknown account";
+  const email = auth.user.email ?? t("unauthorized.unknownAccount");
 
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-12">
-      <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
+      <div className="absolute right-4 top-4 flex items-center gap-2 sm:right-6 sm:top-6">
+        <LocaleToggle />
         <ThemeToggle />
       </div>
 
@@ -35,30 +40,28 @@ export default async function UnauthorizedPage() {
             className="inline-block h-2.5 w-2.5 rounded-full bg-crimson"
           />
           <p className="font-mono text-xs uppercase tracking-[0.18em] text-crimson-ink">
-            Access Denied
+            {t("unauthorized.badge")}
           </p>
         </div>
 
         <h1 className="mt-3 text-xl font-semibold tracking-tight text-ink-strong">
-          Account not authorized
+          {t("unauthorized.title")}
         </h1>
 
         <p className="mt-3 text-sm leading-relaxed text-muted">
-          This TransMiTracker instance is locked to a single owner account enforced by database
-          Row-Level Security. No application records are exposed to unauthorized sessions.
+          {t("unauthorized.description")}
         </p>
 
         <div className="mt-5 rounded-lg border border-line bg-subtle px-4 py-3">
           <p className="font-mono text-[11px] uppercase tracking-wider text-faint">
-            Signed-in account
+            {t("unauthorized.signedInAccount")}
           </p>
           <p className="mt-1 break-all font-mono text-sm text-ink">{email}</p>
         </div>
 
         {auth.reason === "rpc_error" ? (
           <p className="mt-4 text-xs text-amber-ink">
-            Owner verification check could not be completed. Confirm database migration
-            0005_whoami_rpc.sql has been applied.
+            {t("unauthorized.rpcError")}
           </p>
         ) : null}
 
@@ -67,7 +70,7 @@ export default async function UnauthorizedPage() {
             type="submit"
             className="w-full rounded-lg border border-line-strong bg-elevated px-4 py-2.5 text-sm font-medium text-ink-strong transition hover:border-crimson-border hover:bg-crimson-bg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-crimson"
           >
-            Sign out
+            {t("unauthorized.signOut")}
           </button>
         </form>
       </div>
