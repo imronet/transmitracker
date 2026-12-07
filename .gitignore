@@ -16,6 +16,7 @@ out/
 
 # Local data and artifacts
 data/
+tmp/gtfsrt-audit/
 *.sqlite
 *.sqlite3
 *.db
