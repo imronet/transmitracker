@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { resolveServiceDay, toBogotaDateParts } from "@transmitracker/core";
+import { formatLocalClock, toBogotaDateParts } from "@transmitracker/core";
 import { z } from "zod";
 import { PlanSimulator } from "@/components/plan-simulator";
 import { requireAuthorizedOwner } from "@/lib/auth";
@@ -20,6 +20,7 @@ import {
   buildCalibrationLookupRecord,
   buildProfileLookupRecord,
   buildSchedulerLegsFromRecords,
+  resolveSimulatorBaselineContext,
   type CommutePlanCommuteRecord,
   type CommutePlanLegRecord,
   type LegCalibrationStateRecord,
@@ -85,7 +86,12 @@ export default async function CommuteSimulatorPage({
   const legRows = (legsRes.data ?? []) as CommutePlanLegRecord[];
   const overrideRecords = (overridesRes.data ?? []) as HolidayOverrideRecord[];
   const coreOverrides = mapOverrideRecordsToCore(overrideRecords);
-  const todayServiceDay = resolveServiceDay(bogotaNow.isoDate, coreOverrides);
+  const baselineContext = resolveSimulatorBaselineContext({
+    todayIsoDate: bogotaNow.isoDate,
+    activeDaysMask: commute.active_days_mask,
+    holidayOverrides: coreOverrides
+  });
+  const defaultDepartureClock = formatLocalClock(bogotaNow.secondsOfDay);
 
   const routeIdList = Array.from(
     new Set(
@@ -202,10 +208,13 @@ export default async function CommuteSimulatorPage({
           calibrationLookup={calibrationLookup}
           stopNamesById={stopNamesById}
           savedHolidayOverrides={coreOverrides}
-          defaultServiceDate={bogotaNow.isoDate}
+          defaultServiceDate={baselineContext.serviceDate}
+          defaultDepartureClock={defaultDepartureClock}
+          activeDaysMask={commute.active_days_mask}
+          usedBaselineFallbackDay={baselineContext.usedFallbackScheduledDay}
           baselineTargetArrivalSec={commute.target_arrival_sec}
-          baselineDayGroup={todayServiceDay.dayGroup}
-          baselineCicloviaActive={todayServiceDay.defaultCicloviaActive}
+          baselineDayGroup={baselineContext.dayGroup}
+          baselineCicloviaActive={baselineContext.cicloviaActive}
           baselineSafetyMarginMin={commute.safety_margin_min}
           baselineZSkew={Number(commute.z_skew)}
         />

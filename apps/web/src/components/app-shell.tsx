@@ -7,7 +7,7 @@ import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import type { TranslationKey } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
-import { APP_NAME, WEB_VERSION_LABEL } from "@/lib/version";
+import { APP_NAME, RELEASE_STAGE_LABEL, WEB_VERSION_LABEL } from "@/lib/version";
 
 interface NavItem {
   href: string;
@@ -172,9 +172,18 @@ export function AppShell({ userEmail, children }: AppShellProps) {
               {t("shell.signOut")}
             </button>
           </form>
-          <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
-            <span>Mythic Signal 02</span>
-            <span>{WEB_VERSION_LABEL}</span>
+          <div className="mt-3 space-y-1 border-t border-line-subtle pt-2.5 font-mono text-[10px] tabular-nums text-faint">
+            <div className="flex items-center justify-between gap-2">
+              <span>{WEB_VERSION_LABEL}</span>
+              {RELEASE_STAGE_LABEL ? (
+                <span className="rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-ink">
+                  {RELEASE_STAGE_LABEL}
+                </span>
+              ) : null}
+            </div>
+            <p className="text-[9px] uppercase tracking-[0.14em] text-faint">
+              Mythic Signal 02
+            </p>
           </div>
         </div>
       </aside>
@@ -190,9 +199,14 @@ export function AppShell({ userEmail, children }: AppShellProps) {
               <p className="truncate text-sm font-semibold leading-none tracking-tight text-ink-strong">
                 {APP_NAME}
               </p>
-              <p className="mt-0.5 font-mono text-[10px] tabular-nums text-faint">
-                UTC-5 / {WEB_VERSION_LABEL}
-              </p>
+              <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-faint">
+                <span className="truncate">UTC-5 / {WEB_VERSION_LABEL}</span>
+                {RELEASE_STAGE_LABEL ? (
+                  <span className="shrink-0 rounded border border-amber-border bg-amber-bg px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-amber-ink">
+                    {RELEASE_STAGE_LABEL}
+                  </span>
+                ) : null}
+              </div>
             </div>
           </div>
 

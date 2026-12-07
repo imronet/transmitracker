@@ -222,6 +222,7 @@ export const es = {
   "breakdown.rssBuffer": "Colchón RSS",
   "breakdown.safetyMargin": "Margen de seguridad",
   "breakdown.totalBudgetLeave": "Presupuesto total -> Salida",
+  "breakdown.totalBudgetArrival": "Presupuesto total -> Llegada segura",
 
   // Commutes Page & Actions
   "commutes.eyebrow": "Reglas de trayectos multitramo / Constructor GTFS",
@@ -325,14 +326,38 @@ export const es = {
   "sim.dryRunBadge": "Simulador de solo lectura",
   "sim.dryRunBody":
     "Se evalúa al instante en tu navegador con computeBackwardSchedule() de @transmitracker/core. Ajustar controles nunca modifica commute_plans_today ni envía alertas por Telegram.",
+  "sim.dryRunBodyForward":
+    "Se evalúa al instante en tu navegador con computeForwardEta() de @transmitracker/core. Ajustar controles nunca modifica commute_plans_today ni envía alertas por Telegram.",
+  "sim.modeLabel": "Modo del simulador",
+  "sim.modeBackward": "Planificar salida",
+  "sim.modeBackwardSub": "Hacia atrás desde llegada objetivo",
+  "sim.modeForward": "Calcular llegada",
+  "sim.modeForwardSub": "ETA hacia adelante desde salida",
   "sim.planEyebrow": "Plan de salida simulado / {name}",
+  "sim.forwardEyebrow": "Llegada estimada (ETA) / {name}",
   "sim.vsBaseline": "vs base ({time}): {delta}",
+  "sim.baselineAdjustedNotice":
+    "Hoy no está programado este trayecto; la base usa el próximo día activo ({date}).",
   "sim.resetBaseline": "Restablecer base",
   "sim.expectedMean": "Media esperada",
   "sim.totalBudget": "Presupuesto total",
+  "sim.departureClockLabel": "Hora de salida (COT)",
+  "sim.leaveNow": "Salir ahora",
+  "sim.leaveNowHint": "Ajustado a la hora actual de Bogotá ({date} {time} COT)",
+  "sim.departingAt": "Saliendo a las {time} COT",
+  "sim.expectedArrival": "Llegada estimada (esperada)",
+  "sim.bufferedArrival": "Llegada con colchón RSS",
+  "sim.safeArrival": "Llegada con margen de seguridad",
+  "sim.totalDuration": "Duración total",
+  "sim.durationSummary": "Esperada {expected} / Presupuesto {budget}",
+  "sim.cutoffWarningTitle": "Advertencia de corte de servicio",
+  "sim.cutoffWarningBody":
+    "Al menos un tramo posterior cae fuera del horario activo de operación (por ejemplo, cierre nocturno). Revisa el diagnóstico de tramos abajo:",
   "sim.paramsTitle": "Parámetros de simulación",
   "sim.paramsSubtitle":
     "Ajusta hora de llegada, régimen de calendario, recargo por Ciclovía, confiabilidad o modo de calibración para probar la sensibilidad.",
+  "sim.paramsSubtitleForward":
+    "Ajusta hora de salida, fecha del calendario, recargo por Ciclovía, confiabilidad o modo de calibración para estimar tu llegada.",
   "sim.targetArrivalLabel": "Hora objetivo de llegada (COT)",
   "sim.calendarDateLabel": "Inspeccionar fecha del calendario (opcional)",
   "sim.dateResolvedHoliday": "Resuelto {date}: {name} ({source})",
@@ -354,6 +379,9 @@ export const es = {
   "sim.breakdownTitle": "Desglose simulado por tramo",
   "sim.breakdownSubtitle":
     "Tramos propagados hacia atrás en orden cronológico, colchón RSS y margen de seguridad",
+  "sim.breakdownTitleForward": "Desglose cronológico por tramo (ETA)",
+  "sim.breakdownSubtitleForward":
+    "Tramos propagados hacia adelante desde la hora de salida, con colchón RSS y margen de seguridad",
   "sim.syntheticTag": "SINTÉTICA {date}",
 
   // Holidays Page & Manager
@@ -485,7 +513,11 @@ export const es = {
   "tooltip.rollingP85":
     "Percentil 85 móvil de tus duraciones observadas en esta franja horaria: el tiempo que cubre aproximadamente 85 de cada 100 viajes.",
   "tooltip.observationStatuses":
-    "Aceptada: dentro del rango normal. Acotada: suavizada (winsorizada) por ser moderadamente atípica. Rechazada: valor extremo descartado para no dañar la calibración."
+    "Aceptada: dentro del rango normal. Acotada: suavizada (winsorizada) por ser moderadamente atípica. Rechazada: valor extremo descartado para no dañar la calibración.",
+  "tooltip.bufferedArrival":
+    "Hora estimada de llegada sumando el colchón estadístico RSS (incertidumbre combinada de espera y viaje según tu nivel de confiabilidad).",
+  "tooltip.safeArrival":
+    "Hora estimada de llegada sumando el colchón RSS más tu margen personal de seguridad en minutos."
 } as const;
 
 export type TranslationKey = keyof typeof es;

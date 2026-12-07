@@ -14,11 +14,14 @@ import {
   buildProfileLookupRecord,
   buildSchedulerLegsFromRecords,
   computeLeaveTimeDelta,
+  computeSimulatorBaselineSchedule,
   formatSignedMinutes,
   isCommuteActiveOnDay,
   parsePersistedScheduleResult,
   resolveSimulationServiceDate,
+  resolveSimulatorBaselineContext,
   simulateCommuteSchedule,
+  simulateForwardEta,
   summarizeCalibrationDashboard
 } from "../dist/lib/plans.js";
 
@@ -499,5 +502,302 @@ describe("@transmitracker/web US-011 holiday overrides, dry-run simulator, and c
       isSyntheticRepresentativeDate: true,
       reason: "empty_date"
     });
+  });
+
+  it("US-019: simulates Forward ETA across calibration, Ciclovia, rollover, and late-night cutoff", () => {
+    const legRecords = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        commute_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        seq: 1,
+        leg_type: "walk",
+        route_id: null,
+        origin_stop_id: null,
+        dest_stop_id: null,
+        default_minutes: "5.00",
+        cv_h_prior: null,
+        initial_bias_min: null,
+        ciclovia_surcharge_min: null
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        commute_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        seq: 2,
+        leg_type: "transit",
+        route_id: "R-H635",
+        origin_stop_id: "S-ORIG",
+        dest_stop_id: "S-DEST",
+        default_minutes: "25.00",
+        cv_h_prior: "0.50",
+        initial_bias_min: "1.00",
+        ciclovia_surcharge_min: "6.00"
+      }
+    ];
+    const routesById = {
+      "R-H635": {
+        route_id: "R-H635",
+        short_name: "HK635",
+        system: "zonal_urbano"
+      }
+    };
+    const stopsById = {
+      "S-ORIG": { stop_id: "S-ORIG", code: "001A", name: "Portal Usme" },
+      "S-DEST": { stop_id: "S-DEST", code: "002B", name: "Calle 72" }
+    };
+
+    const builtLegs = buildSchedulerLegsFromRecords(legRecords, routesById, stopsById);
+    assert.equal(builtLegs.ok, true);
+    if (!builtLegs.ok) {
+      return;
+    }
+
+    const profiles = buildProfileLookupRecord([
+      {
+        route_id: "R-H635",
+        origin_stop_id: "S-ORIG",
+        dest_stop_id: "S-DEST",
+        day_group: "weekday",
+        hour_bucket: 8,
+        sched_headway_min: "8.00",
+        sched_runtime_min: "24.00",
+        first_dep_sec: 18000,
+        last_dep_sec: 82800,
+        operates: true
+      },
+      {
+        route_id: "R-H635",
+        origin_stop_id: "S-ORIG",
+        dest_stop_id: "S-DEST",
+        day_group: "sunday_holiday",
+        hour_bucket: 8,
+        sched_headway_min: "12.00",
+        sched_runtime_min: "22.00",
+        first_dep_sec: 21600,
+        last_dep_sec: 79200,
+        operates: true
+      }
+    ]);
+
+    const calibrations = buildCalibrationLookupRecord([
+      {
+        leg_id: "22222222-2222-4222-8222-222222222222",
+        day_group: "weekday",
+        hour_bucket: 8,
+        n_valid: 7,
+        ewma_bias_min: "4.00",
+        robust_sigma_min: "2.50",
+        rolling_p85_min: "31.00",
+        updated_at: "2026-12-06T12:00:00Z"
+      }
+    ]);
+
+    const forwardCalibrated = simulateForwardEta({
+      legs: builtLegs.legs,
+      profileLookup: profiles,
+      calibrationLookup: calibrations,
+      departureSec: 8 * 3600,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: true,
+      serviceDate: "2026-12-07"
+    });
+
+    assert.equal(forwardCalibrated.mode, "calibrated");
+    assert.equal(forwardCalibrated.departureClock, "08:00");
+    assert.ok(forwardCalibrated.expectedArrivalClock);
+    assert.ok(forwardCalibrated.bufferedArrivalClock);
+    assert.ok(forwardCalibrated.safeArrivalClock);
+    assert.ok(forwardCalibrated.totalBudgetMin > forwardCalibrated.totalExpectedMin);
+    assert.equal(forwardCalibrated.legs[1]?.usedCalibrationBias, true);
+
+    const forwardTheoretical = simulateForwardEta({
+      legs: builtLegs.legs,
+      profileLookup: profiles,
+      calibrationLookup: calibrations,
+      departureSec: 8 * 3600,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-07"
+    });
+    assert.equal(forwardTheoretical.mode, "theoretical");
+    assert.ok(forwardCalibrated.totalExpectedMin > forwardTheoretical.totalExpectedMin);
+
+    // Sunday Ciclovia ON adds +6m to zonal leg
+    const sundayOn = simulateForwardEta({
+      legs: builtLegs.legs,
+      profileLookup: profiles,
+      calibrationLookup: calibrations,
+      departureSec: 8 * 3600,
+      dayGroup: "sunday_holiday",
+      cicloviaActive: true,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-06"
+    });
+    const sundayOff = simulateForwardEta({
+      legs: builtLegs.legs,
+      profileLookup: profiles,
+      calibrationLookup: calibrations,
+      departureSec: 8 * 3600,
+      dayGroup: "sunday_holiday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-06"
+    });
+    assert.equal(sundayOn.legs[1]?.cicloviaApplied, true);
+    assert.equal(sundayOff.legs[1]?.cicloviaApplied, false);
+    assert.ok(sundayOn.totalExpectedMin > sundayOff.totalExpectedMin);
+
+    // Late-night cutoff at 23:30 produces inactive_service with date + hour diagnostic
+    const lateCutoff = simulateForwardEta({
+      legs: builtLegs.legs,
+      profileLookup: profiles,
+      calibrationLookup: calibrations,
+      departureSec: 23 * 3600 + 30 * 60,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: true,
+      serviceDate: "2026-12-07"
+    });
+    assert.equal(lateCutoff.mode, "inactive_service");
+    assert.equal(lateCutoff.expectedArrivalClock, null);
+    assert.equal(lateCutoff.inactiveReasons.length, 1);
+    assert.ok(lateCutoff.inactiveReasons[0]?.message.includes("HK635"));
+    assert.ok(lateCutoff.inactiveReasons[0]?.message.includes("2026-12-07"));
+  });
+
+  it("US-019: resolves active weekday baseline on non-scheduled Sunday so delta comparisons stay meaningful", () => {
+    // 2026-12-06 is Sunday; Mon-Fri commute (mask 62) advances to Monday 2026-12-07 (regular weekday)
+    const sundayContext = resolveSimulatorBaselineContext({
+      todayIsoDate: "2026-12-06",
+      activeDaysMask: 62
+    });
+    assert.equal(sundayContext.usedFallbackScheduledDay, true);
+    assert.equal(sundayContext.serviceDate, "2026-12-07");
+    assert.equal(sundayContext.dayGroup, "weekday");
+    assert.equal(sundayContext.cicloviaActive, false);
+
+    // 2026-07-12 is Sunday and 2026-07-13 is statutory Law 2578 holiday -> skips to Tuesday 2026-07-14
+    const holidaySkipContext = resolveSimulatorBaselineContext({
+      todayIsoDate: "2026-07-12",
+      activeDaysMask: 62
+    });
+    assert.equal(holidaySkipContext.usedFallbackScheduledDay, true);
+    assert.equal(holidaySkipContext.serviceDate, "2026-07-14");
+    assert.equal(holidaySkipContext.dayGroup, "weekday");
+
+    // Regular scheduled weekday stays on today
+    const tuesdayContext = resolveSimulatorBaselineContext({
+      todayIsoDate: "2026-09-15",
+      activeDaysMask: 62
+    });
+    assert.equal(tuesdayContext.usedFallbackScheduledDay, false);
+    assert.equal(tuesdayContext.serviceDate, "2026-09-15");
+    assert.equal(tuesdayContext.dayGroup, "weekday");
+
+    // End-to-end baseline delta check on Sunday for a weekday-only route
+    const builtLegs = buildSchedulerLegsFromRecords(
+      [
+        {
+          id: "44444444-4444-4444-8444-444444444444",
+          commute_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          seq: 1,
+          leg_type: "transit",
+          route_id: "R-B11",
+          origin_stop_id: "S1",
+          dest_stop_id: "S2",
+          default_minutes: "20.00",
+          cv_h_prior: null,
+          initial_bias_min: null,
+          ciclovia_surcharge_min: null
+        }
+      ],
+      { "R-B11": { route_id: "R-B11", short_name: "B11", system: "troncal" } },
+      {
+        S1: { stop_id: "S1", code: "1", name: "Portal Sur" },
+        S2: { stop_id: "S2", code: "2", name: "Calle 72" }
+      }
+    );
+    assert.equal(builtLegs.ok, true);
+    if (!builtLegs.ok) {
+      return;
+    }
+
+    // Profiles exist ONLY for weekday (not sunday_holiday)
+    const weekdayOnlyProfiles = buildProfileLookupRecord([
+      {
+        route_id: "R-B11",
+        origin_stop_id: "S1",
+        dest_stop_id: "S2",
+        day_group: "weekday",
+        hour_bucket: 8,
+        sched_headway_min: "6.00",
+        sched_runtime_min: "20.00",
+        first_dep_sec: 18000,
+        last_dep_sec: 82800,
+        operates: true
+      },
+      {
+        route_id: "R-B11",
+        origin_stop_id: "S1",
+        dest_stop_id: "S2",
+        day_group: "weekday",
+        hour_bucket: 9,
+        sched_headway_min: "6.00",
+        sched_runtime_min: "20.00",
+        first_dep_sec: 18000,
+        last_dep_sec: 82800,
+        operates: true
+      }
+    ]);
+
+    // Opened on Sunday (2026-12-06) with Mon-Fri mask 62 -> baseline resolves to active weekday
+    const baseline = computeSimulatorBaselineSchedule({
+      legs: builtLegs.legs,
+      profileLookup: weekdayOnlyProfiles,
+      calibrationLookup: {},
+      baselineTargetArrivalSec: 9 * 3600,
+      baselineDayGroup: "sunday_holiday",
+      baselineCicloviaActive: true,
+      baselineSafetyMarginMin: 5,
+      baselineZSkew: 1.4,
+      baselineServiceDate: "2026-12-06",
+      activeDaysMask: 62,
+      selectedDayGroup: "weekday",
+      selectedCicloviaActive: false,
+      selectedServiceDate: "2026-12-07"
+    });
+
+    assert.equal(baseline.mode, "theoretical_schedule");
+    assert.notEqual(baseline.recommendedLeaveClock, null);
+
+    // Tweaking margin from 5m -> 10m produces exact -5.0m earlier delta instead of N/A
+    const simulatedExtraMargin = simulateCommuteSchedule({
+      legs: builtLegs.legs,
+      profileLookup: weekdayOnlyProfiles,
+      calibrationLookup: {},
+      targetArrivalSec: 9 * 3600,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 10,
+      zSkew: 1.4,
+      useCalibration: true,
+      serviceDate: "2026-12-07"
+    });
+
+    const delta = computeLeaveTimeDelta(simulatedExtraMargin, baseline);
+    assert.equal(delta.direction, "earlier");
+    assert.equal(delta.deltaMin, -5);
+    assert.equal(delta.label, "-5.0m earlier");
   });
 });

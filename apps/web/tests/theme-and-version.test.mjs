@@ -11,7 +11,14 @@ import {
   serializeThemeCookie,
   THEME_COOKIE_NAME
 } from "../dist/lib/theme.js";
-import { APP_NAME, WEB_VERSION, WEB_VERSION_LABEL } from "../dist/lib/version.js";
+import {
+  APP_NAME,
+  parseReleaseStage,
+  RELEASE_STAGE,
+  RELEASE_STAGE_LABEL,
+  WEB_VERSION,
+  WEB_VERSION_LABEL
+} from "../dist/lib/version.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, "..");
@@ -31,15 +38,27 @@ function collectFilesRecursive(dir) {
   return results;
 }
 
-test("WEB_VERSION matches root package.json and apps/web/package.json SemVer exactly", () => {
+const SEMVER_2_REGEX =
+  /^\d+\.\d+\.\d+(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+
+test("WEB_VERSION matches root package.json and apps/web/package.json SemVer 2.0.0 and release stage metadata", () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   const webPkg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, "package.json"), "utf8"));
 
-  assert.match(WEB_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.match(WEB_VERSION, SEMVER_2_REGEX);
+  assert.equal(WEB_VERSION, "0.5.0-alpha.1");
   assert.equal(WEB_VERSION, webPkg.version);
   assert.equal(WEB_VERSION, rootPkg.version);
   assert.equal(WEB_VERSION_LABEL, `v${WEB_VERSION}`);
+  assert.equal(RELEASE_STAGE, "alpha");
+  assert.equal(RELEASE_STAGE_LABEL, "ALPHA");
   assert.equal(APP_NAME, "TransMiTracker");
+
+  assert.equal(parseReleaseStage("0.5.0-alpha.1"), "alpha");
+  assert.equal(parseReleaseStage("0.5.0-beta.2"), "beta");
+  assert.equal(parseReleaseStage("1.0.0-rc.1"), "rc");
+  assert.equal(parseReleaseStage("1.0.0"), "stable");
+  assert.equal(parseReleaseStage("1.0.0+build.42"), "stable");
 });
 
 test("parseTheme defaults to dark and only accepts dark or light", () => {

@@ -224,6 +224,7 @@ export const en: Dictionary = {
   "breakdown.rssBuffer": "RSS Buffer",
   "breakdown.safetyMargin": "Safety Margin",
   "breakdown.totalBudgetLeave": "Total Budget -> Leave",
+  "breakdown.totalBudgetArrival": "Total Budget -> Safe ETA",
 
   // Commutes Page & Actions
   "commutes.eyebrow": "Multi-Leg Commute Rules / GTFS Pattern Builder",
@@ -327,14 +328,38 @@ export const en: Dictionary = {
   "sim.dryRunBadge": "Read-Only Dry-Run Simulator",
   "sim.dryRunBody":
     "Evaluated instantaneously in your browser via computeBackwardSchedule() from @transmitracker/core. Tweaking controls never modifies commute_plans_today or enqueues Telegram alerts.",
+  "sim.dryRunBodyForward":
+    "Evaluated instantaneously in your browser via computeForwardEta() from @transmitracker/core. Tweaking controls never modifies commute_plans_today or enqueues Telegram alerts.",
+  "sim.modeLabel": "Simulator mode",
+  "sim.modeBackward": "Plan Departure",
+  "sim.modeBackwardSub": "Backward from target arrival",
+  "sim.modeForward": "Estimate Arrival",
+  "sim.modeForwardSub": "Forward ETA from departure",
   "sim.planEyebrow": "Simulated Departure Plan / {name}",
+  "sim.forwardEyebrow": "Estimated Arrival (Forward ETA) / {name}",
   "sim.vsBaseline": "vs baseline ({time}): {delta}",
+  "sim.baselineAdjustedNotice":
+    "This commute is not scheduled today; baseline uses the next active day ({date}).",
   "sim.resetBaseline": "Reset to Baseline",
   "sim.expectedMean": "Expected Mean",
   "sim.totalBudget": "Total Budget",
+  "sim.departureClockLabel": "Departure Time (COT)",
+  "sim.leaveNow": "Leave now",
+  "sim.leaveNowHint": "Snapped to current Bogota clock ({date} {time} COT)",
+  "sim.departingAt": "Departing at {time} COT",
+  "sim.expectedArrival": "Estimated Arrival (Expected)",
+  "sim.bufferedArrival": "Arrival with Reliability Buffer (RSS)",
+  "sim.safeArrival": "Arrival with Safety Margin",
+  "sim.totalDuration": "Total Duration",
+  "sim.durationSummary": "Expected {expected} / Budget {budget}",
+  "sim.cutoffWarningTitle": "Service Cutoff Warning",
+  "sim.cutoffWarningBody":
+    "At least one downstream transit leg falls outside active service hours (for example, late-night cutoff). Review the leg diagnostics below:",
   "sim.paramsTitle": "Simulation Parameters",
   "sim.paramsSubtitle":
     "Adjust arrival time, service calendar regime, Ciclovia surcharge, reliability tier, or calibration mode to test schedule sensitivity.",
+  "sim.paramsSubtitleForward":
+    "Adjust departure time, service calendar date, Ciclovia surcharge, reliability tier, or calibration mode to estimate your arrival.",
   "sim.targetArrivalLabel": "Target Arrival Time (COT)",
   "sim.calendarDateLabel": "Inspect Calendar Date (Optional)",
   "sim.dateResolvedHoliday": "Resolved {date}: {name} ({source})",
@@ -356,6 +381,9 @@ export const en: Dictionary = {
   "sim.breakdownTitle": "Simulated Per-Leg Breakdown",
   "sim.breakdownSubtitle":
     "Chronological backward-propagated legs, RSS reliability buffer, and safety margin",
+  "sim.breakdownTitleForward": "Chronological Per-Leg ETA Breakdown",
+  "sim.breakdownSubtitleForward":
+    "Chronological forward-propagated legs from departure clock, RSS reliability buffer, and safety margin",
   "sim.syntheticTag": "SYNTHETIC {date}",
 
   // Holidays Page & Manager
@@ -487,5 +515,9 @@ export const en: Dictionary = {
   "tooltip.rollingP85":
     "Rolling 85th percentile of observed travel durations in this time bucket: the duration covering roughly 85 out of 100 trips.",
   "tooltip.observationStatuses":
-    "Accepted: within normal bounds. Clamped: winsorized as a mild outlier. Rejected: extreme outlier discarded to protect calibration."
+    "Accepted: within normal bounds. Clamped: winsorized as a mild outlier. Rejected: extreme outlier discarded to protect calibration.",
+  "tooltip.bufferedArrival":
+    "Estimated arrival clock adding the RSS statistical reliability buffer (combined wait and ride uncertainty scaled by your reliability tier).",
+  "tooltip.safeArrival":
+    "Estimated arrival clock adding both the RSS reliability buffer and your personal safety margin in minutes."
 };

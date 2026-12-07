@@ -1,12 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  ForwardEtaInputSchema,
+  ForwardEtaResultSchema,
   SYSTEM_PRIORS,
   ScheduleResultSchema,
   SchedulerInputSchema,
   buildProfileKey,
   computeBackwardSchedule,
+  computeForwardEta,
   computeOsunaNewellWait,
+  formatClockWithDayOffset,
+  type ForwardEtaInput,
   type LegProfileSnapshot,
   type ProfileLookupKey,
   type SchedulerInput,
@@ -675,5 +680,461 @@ describe("Multi-leg deterministic backward scheduler (Osuna-Newell + RSS)", () =
     assert.equal(result.inactiveReasons.length, 1);
     assert.equal(result.inactiveReasons[0]?.code, "before_first_departure");
     assert.ok(result.inactiveReasons[0]?.message.includes("E01"));
+  });
+});
+
+describe("Multi-leg deterministic forward ETA engine (Osuna-Newell + RSS)", () => {
+  it("propagates walk -> transit -> transfer -> transit -> walk chronologically across hour-bucket transitions", () => {
+    const queriedKeys: ProfileLookupKey[] = [];
+
+    const input: ForwardEtaInput = {
+      departureSec: 7 * 3600 + 25 * 60, // 07:25:00
+      serviceDate: "2026-09-15", // Regular Tuesday (weekday)
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      legs: [
+        {
+          id: "leg-walk-1",
+          seq: 1,
+          legType: "walk",
+          label: "Walk to G536 stop",
+          defaultMinutes: 6
+        },
+        {
+          id: "leg-g536",
+          seq: 2,
+          legType: "transit",
+          label: "Zonal G536",
+          routeId: "route-g536",
+          routeShortName: "G536",
+          system: "zonal_urbano",
+          originStopId: "stop-g536-origin",
+          destStopId: "stop-g536-dest",
+          defaultMinutes: 24,
+          cvHPrior: 0.55,
+          initialBiasMin: 5,
+          travelSigmaOverrideMin: 4.5
+        },
+        {
+          id: "leg-transfer",
+          seq: 3,
+          legType: "transfer",
+          label: "Transfer to B11 station",
+          defaultMinutes: 5
+        },
+        {
+          id: "leg-b11",
+          seq: 4,
+          legType: "transit",
+          label: "Troncal B11",
+          routeId: "route-b11",
+          routeShortName: "B11",
+          system: "troncal",
+          originStopId: "stop-b11-origin",
+          destStopId: "stop-b11-dest",
+          defaultMinutes: 18,
+          cvHPrior: 0.3,
+          initialBiasMin: 2,
+          travelSigmaOverrideMin: 2.2
+        },
+        {
+          id: "leg-walk-2",
+          seq: 5,
+          legType: "walk",
+          label: "Walk to destination",
+          defaultMinutes: 7
+        }
+      ]
+    };
+
+    const result = computeForwardEta(input, (key) => {
+      queriedKeys.push(key);
+      if (key.routeId === "route-g536") {
+        // Leg 1 arrives at stop at 07:31 -> hour bucket 7
+        return {
+          operates: true,
+          schedHeadwayMin: key.hourBucket === 7 ? 12 : 16,
+          schedRuntimeMin: 24,
+          firstDepSec: 4 * 3600 + 30 * 60,
+          lastDepSec: 23 * 3600
+        };
+      }
+      if (key.routeId === "route-b11") {
+        // Leg 2 arrives at station at ~08:12 -> hour bucket 8
+        return {
+          operates: true,
+          schedHeadwayMin: key.hourBucket === 8 ? 5 : 9,
+          schedRuntimeMin: 18,
+          firstDepSec: 4 * 3600 + 30 * 60,
+          lastDepSec: 23 * 3600
+        };
+      }
+      return null;
+    });
+
+    assert.doesNotThrow(() => ForwardEtaResultSchema.parse(result));
+    assert.equal(result.mode, "theoretical");
+    assert.equal(result.departureClock, "07:25");
+    assert.equal(result.inactiveReasons.length, 0);
+    assert.equal(result.expectedArrivalDayOffset, 0);
+    assert.equal(result.bufferedArrivalDayOffset, 0);
+    assert.equal(result.safeArrivalDayOffset, 0);
+    assert.deepEqual(
+      result.legs.map((leg) => leg.seq),
+      [1, 2, 3, 4, 5]
+    );
+
+    const g536 = result.legs[1];
+    const b11 = result.legs[3];
+    assert.ok(g536 && b11);
+
+    // Leg 1 boarded in hour bucket 7 (07:31); leg 2 boarded in hour bucket 8 (~08:12)
+    assert.equal(g536.hourBucket, 7);
+    assert.equal(g536.schedHeadwayMin, 12);
+    assert.equal(g536.startClock, "07:31");
+    assert.equal(b11.hourBucket, 8);
+    assert.equal(b11.schedHeadwayMin, 5);
+    assert.deepEqual(
+      queriedKeys.map((k) => `${k.routeId}:${String(k.hourBucket)}`),
+      ["route-g536:7", "route-b11:8"]
+    );
+
+    // Matches G536 -> B11 benchmark totals symmetrically
+    assertClose(result.totalExpectedMin, 77.54, 0.01, "forward totalExpectedMin");
+    assertClose(result.rssBufferMin, 11.52, 0.02, "forward rssBufferMin");
+    assertClose(result.totalBudgetMin, 94.06, 0.02, "forward totalBudgetMin");
+
+    // 07:25 + 77.54m = 08:42:33 -> 08:42; + 11.52m = 08:54; + 5m = 08:59
+    assert.equal(result.expectedArrivalClock, "08:42");
+    assert.equal(result.bufferedArrivalClock, "08:54");
+    assert.equal(result.safeArrivalClock, "08:59");
+    assert.ok(
+      (result.expectedArrivalSec ?? 0) < (result.bufferedArrivalSec ?? 0) &&
+        (result.bufferedArrivalSec ?? 0) < (result.safeArrivalSec ?? 0)
+    );
+  });
+
+  it("switches calibrated vs theoretical mode, applies Ciclovia surcharge window, and scales 3-tier z_skew RSS buffers", () => {
+    const profileLookup = (): LegProfileSnapshot => ({
+      operates: true,
+      schedHeadwayMin: 10,
+      schedRuntimeMin: 20,
+      firstDepSec: 5 * 3600,
+      lastDepSec: 22 * 3600
+    });
+
+    const baseLegs: ForwardEtaInput["legs"] = [
+      {
+        id: "leg-zonal",
+        seq: 1,
+        legType: "transit",
+        routeId: "route-z1",
+        routeShortName: "Z1",
+        system: "zonal_urbano",
+        originStopId: "s1",
+        destStopId: "s2",
+        defaultMinutes: 20,
+        initialBiasMin: 1,
+        cicloviaSurchargeMin: 7
+      },
+      {
+        id: "leg-troncal",
+        seq: 2,
+        legType: "transit",
+        routeId: "route-t1",
+        routeShortName: "T1",
+        system: "troncal",
+        originStopId: "s2",
+        destStopId: "s3",
+        defaultMinutes: 15,
+        cicloviaSurchargeMin: 7
+      }
+    ];
+
+    // 1. Theoretical vs Calibrated (nValid=3 uses bias only; nValid=5 uses bias + MAD sigma)
+    const theoretical = computeForwardEta(
+      {
+        departureSec: 8 * 3600,
+        serviceDate: "2026-09-15",
+        legs: baseLegs
+      },
+      profileLookup
+    );
+    assert.equal(theoretical.mode, "theoretical");
+    assert.equal(theoretical.legs[0]?.usedCalibrationBias, false);
+    assert.equal(theoretical.legs[0]?.usedCalibrationSigma, false);
+
+    const calibratedWarm = computeForwardEta(
+      {
+        departureSec: 8 * 3600,
+        serviceDate: "2026-09-15",
+        legs: baseLegs
+      },
+      profileLookup,
+      (key) =>
+        key.legId === "leg-zonal"
+          ? { nValid: 3, ewmaBiasMin: 4.5, robustSigmaMin: 2.0, rollingP85Min: 27 }
+          : null
+    );
+    assert.equal(calibratedWarm.mode, "calibrated");
+    assert.equal(calibratedWarm.legs[0]?.usedCalibrationBias, true);
+    assert.equal(calibratedWarm.legs[0]?.usedCalibrationSigma, false);
+    assertClose(calibratedWarm.legs[0]?.travelMeanMin ?? 0, 24.5, 1e-6, "nValid=3 bias");
+
+    const calibratedFull = computeForwardEta(
+      {
+        departureSec: 8 * 3600,
+        serviceDate: "2026-09-15",
+        legs: baseLegs
+      },
+      profileLookup,
+      (key) =>
+        key.legId === "leg-zonal"
+          ? { nValid: 6, ewmaBiasMin: 4.5, robustSigmaMin: 2.1, rollingP85Min: 27 }
+          : null
+    );
+    assert.equal(calibratedFull.mode, "calibrated");
+    assert.equal(calibratedFull.legs[0]?.usedCalibrationBias, true);
+    assert.equal(calibratedFull.legs[0]?.usedCalibrationSigma, true);
+    assertClose(calibratedFull.legs[0]?.travelSigmaMin ?? 0, 2.1, 1e-6, "nValid=6 MAD sigma");
+
+    // 2. Ciclovia surcharge applies only to zonal legs during Sunday/holiday 07:00-14:00
+    const sundayMorning = computeForwardEta(
+      {
+        departureSec: 8 * 3600,
+        serviceDate: "2026-07-12", // Sunday
+        legs: baseLegs
+      },
+      profileLookup
+    );
+    assert.equal(sundayMorning.legs[0]?.cicloviaApplied, true);
+    assert.equal(sundayMorning.legs[0]?.cicloviaSurchargeMin, 7);
+    assertClose(sundayMorning.legs[0]?.travelMeanMin ?? 0, 28, 1e-6, "Sunday morning zonal travel");
+    assert.equal(sundayMorning.legs[1]?.cicloviaApplied, false);
+    assert.equal(sundayMorning.legs[1]?.cicloviaSurchargeMin, 0);
+
+    const sundayAfternoon = computeForwardEta(
+      {
+        departureSec: 14 * 3600 + 30 * 60,
+        serviceDate: "2026-07-12",
+        legs: baseLegs
+      },
+      profileLookup
+    );
+    assert.equal(sundayAfternoon.legs[0]?.cicloviaApplied, false);
+    assert.equal(sundayAfternoon.legs[0]?.cicloviaSurchargeMin, 0);
+
+    // 3. 3-tier z_skew RSS buffer scaling (1.00 < 1.40 < 2.00)
+    const strict = computeForwardEta(
+      { departureSec: 8 * 3600, serviceDate: "2026-09-15", zSkew: 1.0, legs: baseLegs },
+      profileLookup
+    );
+    const recommended = computeForwardEta(
+      { departureSec: 8 * 3600, serviceDate: "2026-09-15", zSkew: 1.4, legs: baseLegs },
+      profileLookup
+    );
+    const safe = computeForwardEta(
+      { departureSec: 8 * 3600, serviceDate: "2026-09-15", zSkew: 2.0, legs: baseLegs },
+      profileLookup
+    );
+
+    assertClose(strict.rssBufferMin, strict.rssSigmaMin * 1.0, 1e-9, "zSkew=1.00 buffer");
+    assertClose(recommended.rssBufferMin, recommended.rssSigmaMin * 1.4, 1e-9, "zSkew=1.40 buffer");
+    assertClose(safe.rssBufferMin, safe.rssSigmaMin * 2.0, 1e-9, "zSkew=2.00 buffer");
+    assert.ok(strict.rssBufferMin < recommended.rssBufferMin);
+    assert.ok(recommended.rssBufferMin < safe.rssBufferMin);
+  });
+
+  it("handles post-midnight rollover cleanly (23:45 -> 00:20 (+1d)) and discrete-dispatch waits", () => {
+    // Walk rollover across midnight
+    const rollover = computeForwardEta(
+      {
+        departureSec: 23 * 3600 + 45 * 60, // 23:45
+        serviceDate: "2026-09-15",
+        safetyMarginMin: 5,
+        legs: [{ seq: 1, legType: "walk", defaultMinutes: 35 }]
+      },
+      () => null
+    );
+
+    assert.equal(rollover.mode, "theoretical");
+    assert.equal(rollover.departureClock, "23:45");
+    assert.equal(rollover.expectedArrivalClock, "00:20");
+    assert.equal(rollover.expectedArrivalDayOffset, 1);
+    assert.equal(rollover.safeArrivalClock, "00:25");
+    assert.equal(rollover.safeArrivalDayOffset, 1);
+    assert.equal(
+      formatClockWithDayOffset(
+        rollover.legs[0]?.startClock ?? "",
+        rollover.legs[0]?.startDayOffset ?? 0
+      ),
+      "23:45"
+    );
+    assert.equal(
+      formatClockWithDayOffset(
+        rollover.legs[0]?.endClock ?? "",
+        rollover.legs[0]?.endDayOffset ?? 0
+      ),
+      "00:20 (+1d)"
+    );
+
+    // Discrete dispatch: arrive at stop at 08:05, next bus at 08:20 -> 15m wait + 20m ride = 08:40
+    const discrete = computeForwardEta(
+      {
+        departureSec: 8 * 3600, // 08:00
+        serviceDate: "2026-09-15",
+        safetyMarginMin: 0,
+        discreteHeadwayThresholdMin: 15,
+        legs: [
+          { seq: 1, legType: "walk", defaultMinutes: 5 },
+          {
+            seq: 2,
+            legType: "transit",
+            routeId: "route-c101",
+            routeShortName: "C101",
+            system: "zonal_complementario",
+            originStopId: "s1",
+            destStopId: "s2",
+            defaultMinutes: 20,
+            travelSigmaOverrideMin: 2.0
+          }
+        ]
+      },
+      () => ({
+        operates: true,
+        schedHeadwayMin: 20,
+        schedRuntimeMin: 20,
+        firstDepSec: 6 * 3600,
+        lastDepSec: 21 * 3600,
+        scheduledDeparturesSec: [8 * 3600, 8 * 3600 + 20 * 60, 8 * 3600 + 40 * 60]
+      })
+    );
+
+    assert.equal(discrete.mode, "theoretical");
+    assert.equal(discrete.legs[1]?.waitRegime, "discrete_dispatch");
+    assert.equal(discrete.legs[1]?.selectedDepartureSec, 8 * 3600 + 20 * 60);
+    assertClose(discrete.legs[1]?.waitMeanMin ?? 0, 15, 1e-6, "discrete forward wait");
+    assert.equal(discrete.expectedArrivalClock, "08:40");
+  });
+
+  it("detects late-night cutoff on downstream rolled-over transit legs with structured diagnostics", () => {
+    const lateShift = computeForwardEta(
+      {
+        departureSec: 23 * 3600 + 35 * 60, // 23:35 on Tuesday 2026-09-15
+        serviceDate: "2026-09-15",
+        safetyMarginMin: 5,
+        legs: [
+          { seq: 1, legType: "walk", defaultMinutes: 5 }, // 23:35 -> 23:40
+          {
+            id: "leg-first",
+            seq: 2,
+            legType: "transit",
+            routeId: "route-b11",
+            routeShortName: "B11",
+            system: "troncal",
+            originStopId: "s1",
+            destStopId: "s2",
+            defaultMinutes: 25
+          },
+          { seq: 3, legType: "transfer", defaultMinutes: 5 }, // crosses midnight into 00:xx (+1d)
+          {
+            id: "leg-cutoff",
+            seq: 4,
+            legType: "transit",
+            routeId: "route-g536",
+            routeShortName: "G536",
+            system: "zonal_urbano",
+            originStopId: "s2",
+            destStopId: "s3",
+            defaultMinutes: 20
+          }
+        ]
+      },
+      (key) => {
+        if (key.routeId === "route-b11" && key.hourBucket === 23) {
+          return {
+            operates: true,
+            schedHeadwayMin: 8,
+            schedRuntimeMin: 25,
+            firstDepSec: 4 * 3600 + 30 * 60,
+            lastDepSec: 23 * 3600 + 55 * 60
+          };
+        }
+        // No service for G536 at rolled-over hour 0 on 2026-09-16
+        return null;
+      }
+    );
+
+    assert.equal(lateShift.mode, "inactive_service");
+    assert.equal(lateShift.expectedArrivalSec, null);
+    assert.equal(lateShift.expectedArrivalClock, null);
+    assert.equal(lateShift.bufferedArrivalClock, null);
+    assert.equal(lateShift.safeArrivalClock, null);
+    assert.equal(lateShift.legs[1]?.operates, true);
+    assert.equal(lateShift.legs[3]?.operates, false);
+    assert.equal(lateShift.legs[3]?.resolvedServiceDate, "2026-09-16");
+    assert.equal(lateShift.legs[3]?.hourBucket, 0);
+
+    assert.equal(lateShift.inactiveReasons.length, 1);
+    const reason = lateShift.inactiveReasons[0];
+    assert.ok(reason);
+    assert.equal(reason.seq, 4);
+    assert.equal(reason.routeShortName, "G536");
+    assert.equal(reason.serviceDate, "2026-09-16");
+    assert.equal(reason.hourBucket, 0);
+    assert.equal(reason.code, "missing_profile");
+    assert.ok(reason.message.includes("G536"));
+    assert.ok(reason.message.includes("2026-09-16"));
+    assert.ok(reason.message.includes("hour 0"));
+
+    // Same-day late-night cutoff after lastDepSec
+    const afterLast = computeForwardEta(
+      {
+        departureSec: 23 * 3600 + 10 * 60, // 23:10
+        serviceDate: "2026-09-15",
+        legs: [
+          {
+            seq: 1,
+            legType: "transit",
+            routeId: "route-late",
+            routeShortName: "L99",
+            system: "troncal",
+            originStopId: "s1",
+            destStopId: "s2",
+            defaultMinutes: 20
+          }
+        ]
+      },
+      () => ({
+        operates: true,
+        schedHeadwayMin: 8,
+        schedRuntimeMin: 20,
+        firstDepSec: 5 * 3600,
+        lastDepSec: 23 * 3600
+      })
+    );
+    assert.equal(afterLast.mode, "inactive_service");
+    assert.equal(afterLast.inactiveReasons[0]?.code, "after_last_departure");
+    assert.ok(afterLast.inactiveReasons[0]?.message.includes("L99"));
+
+    // Rejects invalid inputs via Zod
+    assert.throws(() =>
+      ForwardEtaInputSchema.parse({
+        departureSec: 28800,
+        serviceDate: "2026-09-15",
+        zSkew: -1,
+        legs: [{ seq: 1, legType: "walk", defaultMinutes: 5 }]
+      })
+    );
+    assert.throws(() =>
+      ForwardEtaInputSchema.parse({
+        departureSec: 28800,
+        serviceDate: "2026-09-15",
+        legs: [
+          { seq: 1, legType: "walk", defaultMinutes: 5 },
+          { seq: 1, legType: "walk", defaultMinutes: 5 }
+        ]
+      })
+    );
   });
 });

@@ -1,22 +1,40 @@
 "use client";
 
-import type { LegBreakdown, ScheduleResult } from "@transmitracker/core";
+import type {
+  ForwardEtaResult,
+  ForwardLegBreakdown,
+  LegBreakdown,
+  ScheduleResult
+} from "@transmitracker/core";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { TRANSIT_SYSTEM_LABELS } from "@/lib/commutes";
 import type { Translator } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
 import {
+  formatClockWithDayOffset,
   formatMinutesDecimal,
   formatNormalizedClockHHMM,
   formatSignedMinutes
 } from "@/lib/plans";
 
+type AnyLegBreakdown = LegBreakdown | ForwardLegBreakdown;
+
 interface ScheduleBreakdownProps {
-  schedule: ScheduleResult;
+  schedule: ScheduleResult | ForwardEtaResult;
   stopNamesById?: Readonly<Record<string, string>>;
 }
 
-function legTypeBadge(leg: LegBreakdown, t: Translator): { label: string; classes: string } {
+function isForwardEtaResult(
+  schedule: ScheduleResult | ForwardEtaResult
+): schedule is ForwardEtaResult {
+  return "departureSec" in schedule;
+}
+
+function isForwardLeg(leg: AnyLegBreakdown): leg is ForwardLegBreakdown {
+  return "startClock" in leg;
+}
+
+function legTypeBadge(leg: AnyLegBreakdown, t: Translator): { label: string; classes: string } {
   if (leg.legType === "walk") {
     return {
       label: t("common.walkBadge"),
@@ -43,7 +61,7 @@ function legTypeBadge(leg: LegBreakdown, t: Translator): { label: string; classe
 }
 
 function resolveLegTitle(
-  leg: LegBreakdown,
+  leg: AnyLegBreakdown,
   t: Translator,
   stopNamesById?: Readonly<Record<string, string>>
 ): string {
@@ -63,6 +81,12 @@ function resolveLegTitle(
 
 export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdownProps) {
   const { t } = useLocale();
+  const isForward = isForwardEtaResult(schedule);
+
+  const totalMeanMin = isForward ? schedule.totalExpectedMin : schedule.totalMeanMin;
+  const rssBufferMin = isForward ? schedule.rssBufferMin : schedule.reliabilityBufferMin;
+  const totalBudgetMin = isForward ? schedule.totalBudgetMin : schedule.totalBudgetedMin;
+
   return (
     <div className="space-y-3">
       {/* Per-Leg Chronological Breakdown */}
@@ -73,6 +97,13 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
           const hasBias = leg.biasMin !== null && Math.abs(leg.biasMin) >= 0.05;
           const hasCiclovia =
             leg.cicloviaApplied && (leg.cicloviaSurchargeMin ?? 0) > 0;
+
+          const startClockDisplay = isForwardLeg(leg)
+            ? formatClockWithDayOffset(leg.startClock, leg.startDayOffset)
+            : formatNormalizedClockHHMM(leg.requiredStartSec);
+          const endClockDisplay = isForwardLeg(leg)
+            ? formatClockWithDayOffset(leg.endClock, leg.endDayOffset)
+            : formatNormalizedClockHHMM(leg.requiredArrivalSec);
 
           return (
             <div
@@ -103,8 +134,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                   {leg.operates ? (
                     <>
                       <span className="text-faint">
-                        {formatNormalizedClockHHMM(leg.requiredStartSec)} -&gt;{" "}
-                        {formatNormalizedClockHHMM(leg.requiredArrivalSec)}
+                        {startClockDisplay} -&gt; {endClockDisplay}
                       </span>
                       <span className="font-semibold text-ink">
                         {formatMinutesDecimal(leg.totalLegMeanMin)}
@@ -222,7 +252,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
               />
             </div>
             <p className="mt-0.5 text-xs font-medium text-ink-strong">
-              {formatMinutesDecimal(schedule.totalMeanMin)}
+              {formatMinutesDecimal(totalMeanMin)}
             </p>
           </div>
           <div>
@@ -237,7 +267,7 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
               />
             </div>
             <p className="mt-0.5 text-xs font-medium text-ink">
-              +{formatMinutesDecimal(schedule.reliabilityBufferMin)}
+              +{formatMinutesDecimal(rssBufferMin)}
             </p>
           </div>
           <div>
@@ -256,12 +286,23 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
           </div>
           <div>
             <p className="text-[10px] uppercase tracking-wider text-faint">
-              {t("breakdown.totalBudgetLeave")}
+              {isForward
+                ? t("breakdown.totalBudgetArrival")
+                : t("breakdown.totalBudgetLeave")}
             </p>
             <p className="mt-0.5 text-xs font-semibold text-emerald-ink">
-              {formatMinutesDecimal(schedule.totalBudgetedMin)} -&gt;{" "}
-              {schedule.recommendedLeaveClock ?? "--:--"} COT
-              {schedule.previousDayOffset < 0 ? " (-1d)" : ""}
+              {isForward
+                ? `${formatMinutesDecimal(totalBudgetMin)} -> ${
+                    schedule.safeArrivalClock
+                      ? formatClockWithDayOffset(
+                          schedule.safeArrivalClock,
+                          schedule.safeArrivalDayOffset
+                        )
+                      : "--:--"
+                  } COT`
+                : `${formatMinutesDecimal(totalBudgetMin)} -> ${
+                    schedule.recommendedLeaveClock ?? "--:--"
+                  } COT${schedule.previousDayOffset < 0 ? " (-1d)" : ""}`}
             </p>
           </div>
         </div>

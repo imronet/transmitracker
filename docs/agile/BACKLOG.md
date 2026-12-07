@@ -35,8 +35,12 @@
 - **US-015** `[Done]`: Interactive Telegram bot commands (`/hoy`, `/rutas`, `/hora`, `/ayuda`), bot command menu registration (`setMyCommands`), and compact inline commute controls (pause/resume, `+/-15m` arrival nudges, plan inspection).
 - **US-016** `[Done]`: Interactive `/notif` Telegram command and inline controls (`-5m`, `+5m`, `Auto`) to configure per-commute alert lead time (`alert_lead_min`) or fixed alert clock (`alert_fixed_sec`), backed by idempotent migration `0007_commute_alert_timing.sql` and safe pending outbox rescheduling.
 
+## Sprint 6 - Forward ETA Engine & Alpha Stage Formalization
+
+- **US-019** `[Done]`: Deterministic Forward ETA engine (`computeForwardEta()`) in `@transmitracker/core`, interactive PWA arrival-time calculator with "Leave now" Bogota clock snap and non-scheduled baseline delta fix, and formal `0.5.0-alpha.1` SemVer Alpha stage declaration.
+
 ## Future / Icebox (Out of Current Scope)
 
 - **US-017** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
 - **US-018** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
-- **US-019** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).
+- **US-020** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).

@@ -272,6 +272,7 @@ export const InactiveLegReasonSchema = z.object({
   routeShortName: z.string().nullable(),
   originStopId: z.string().min(1),
   destStopId: z.string().min(1),
+  serviceDate: z.string().regex(ISO_DATE_PATTERN).optional(),
   dayGroup: DayGroupSchema,
   hourBucket: z.number().int().min(0).max(23),
   code: InactiveLegReasonCodeSchema,
@@ -334,6 +335,122 @@ export const ScheduleResultSchema = z.object({
   inactiveReasons: z.array(InactiveLegReasonSchema)
 });
 export type ScheduleResult = z.infer<typeof ScheduleResultSchema>;
+
+export const ForwardEtaModeSchema = z.enum([
+  "calibrated",
+  "theoretical",
+  "inactive_service"
+]);
+export type ForwardEtaMode = z.infer<typeof ForwardEtaModeSchema>;
+
+export const ForwardEtaInputSchema = z
+  .object({
+    departureSec: z.number().int().min(0).max(SECONDS_PER_DAY - 1),
+    serviceDate: z.string().regex(ISO_DATE_PATTERN, "Expected YYYY-MM-DD date"),
+    holidayOverrides: z.array(HolidayOverrideSchema).optional(),
+    legs: z.array(CommuteLegInputSchema).min(1),
+    safetyMarginMin: z.number().finite().min(0).default(0),
+    zSkew: z.number().finite().positive().default(DEFAULT_Z_SKEW),
+    discreteHeadwayThresholdMin: z
+      .number()
+      .finite()
+      .positive()
+      .default(DEFAULT_DISCRETE_HEADWAY_THRESHOLD_MIN),
+    discreteEarlinessMin: z
+      .number()
+      .finite()
+      .min(0)
+      .default(DEFAULT_DISCRETE_EARLINESS_MIN)
+  })
+  .superRefine((data, ctx) => {
+    const seenSeq = new Set<number>();
+    for (let index = 0; index < data.legs.length; index += 1) {
+      const leg = data.legs[index];
+      if (!leg) {
+        continue;
+      }
+      if (seenSeq.has(leg.seq)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate leg seq value: ${String(leg.seq)}`,
+          path: ["legs", index, "seq"]
+        });
+      }
+      seenSeq.add(leg.seq);
+    }
+  });
+
+export type ForwardEtaInput = z.input<typeof ForwardEtaInputSchema>;
+export type ParsedForwardEtaInput = z.output<typeof ForwardEtaInputSchema>;
+
+export const ForwardLegBreakdownSchema = z.object({
+  seq: z.number().int().min(1),
+  legId: z.string().nullable(),
+  legType: LegTypeSchema,
+  label: z.string().nullable(),
+  operates: z.boolean(),
+  startSec: z.number().finite(),
+  endSec: z.number().finite(),
+  startClock: z.string(),
+  endClock: z.string(),
+  startDayOffset: z.number().int().min(0),
+  endDayOffset: z.number().int().min(0),
+  travelMeanMin: z.number().finite().min(0),
+  travelSigmaMin: z.number().finite().min(0),
+  travelVarianceMin2: z.number().finite().min(0),
+  waitRegime: WaitRegimeSchema,
+  waitMeanMin: z.number().finite().min(0),
+  waitSigmaMin: z.number().finite().min(0),
+  waitVarianceMin2: z.number().finite().min(0),
+  earlinessBufferMin: z.number().finite().min(0),
+  scheduleSlackMin: z.number().finite().min(0),
+  totalLegMeanMin: z.number().finite().min(0),
+  routeId: z.string().nullable(),
+  routeShortName: z.string().nullable(),
+  system: TransitSystemSchema.nullable(),
+  originStopId: z.string().nullable(),
+  destStopId: z.string().nullable(),
+  resolvedServiceDate: z.string().regex(ISO_DATE_PATTERN).nullable(),
+  resolvedDayGroup: DayGroupSchema.nullable(),
+  hourBucket: z.number().int().min(0).max(23).nullable(),
+  schedHeadwayMin: z.number().finite().positive().nullable(),
+  cancellationRate: z.number().finite().min(0).max(1).nullable(),
+  effectiveHeadwayMin: z.number().finite().positive().nullable(),
+  cvHUsed: z.number().finite().positive().nullable(),
+  baseTravelMin: z.number().finite().min(0).nullable(),
+  biasMin: z.number().finite().nullable(),
+  cicloviaSurchargeMin: z.number().finite().min(0).nullable(),
+  cicloviaApplied: z.boolean(),
+  usedCalibrationBias: z.boolean(),
+  usedCalibrationSigma: z.boolean(),
+  selectedDepartureSec: z.number().finite().nullable()
+});
+export type ForwardLegBreakdown = z.infer<typeof ForwardLegBreakdownSchema>;
+
+export const ForwardEtaResultSchema = z.object({
+  mode: ForwardEtaModeSchema,
+  serviceDay: ServiceDayInfoSchema,
+  departureSec: z.number().int().min(0).max(SECONDS_PER_DAY - 1),
+  departureClock: z.string(),
+  expectedArrivalSec: z.number().int().min(0).max(SECONDS_PER_DAY - 1).nullable(),
+  expectedArrivalClock: z.string().nullable(),
+  expectedArrivalDayOffset: z.number().int().min(0),
+  bufferedArrivalSec: z.number().int().min(0).max(SECONDS_PER_DAY - 1).nullable(),
+  bufferedArrivalClock: z.string().nullable(),
+  bufferedArrivalDayOffset: z.number().int().min(0),
+  safeArrivalSec: z.number().int().min(0).max(SECONDS_PER_DAY - 1).nullable(),
+  safeArrivalClock: z.string().nullable(),
+  safeArrivalDayOffset: z.number().int().min(0),
+  totalExpectedMin: z.number().finite().min(0),
+  rssSigmaMin: z.number().finite().min(0),
+  rssBufferMin: z.number().finite().min(0),
+  safetyMarginMin: z.number().finite().min(0),
+  totalBudgetMin: z.number().finite().min(0),
+  zSkew: z.number().finite().positive(),
+  legs: z.array(ForwardLegBreakdownSchema),
+  inactiveReasons: z.array(InactiveLegReasonSchema)
+});
+export type ForwardEtaResult = z.infer<typeof ForwardEtaResultSchema>;
 
 export interface ProfileLookupKey {
   readonly routeId: string;
@@ -412,6 +529,50 @@ function normalizeSecondsOfDay(seconds: number): number {
   return mod < 0 ? mod + SECONDS_PER_DAY : mod;
 }
 
+/**
+ * Formats an HH:MM clock string with an optional day-offset suffix
+ * (e.g., "00:20 (+1d)" or "23:40 (-1d)").
+ */
+export function formatClockWithDayOffset(clock: string, dayOffset: number): string {
+  if (dayOffset > 0) {
+    return `${clock} (+${String(dayOffset)}d)`;
+  }
+  if (dayOffset < 0) {
+    return `${clock} (${String(dayOffset)}d)`;
+  }
+  return clock;
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const match = ISO_DATE_PATTERN.exec(isoDate);
+  if (!match) {
+    throw new Error(`Invalid ISO date format: "${isoDate}". Expected "YYYY-MM-DD".`);
+  }
+  const date = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  );
+  date.setUTCDate(date.getUTCDate() + days);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function toForwardClockParts(rawSec: number): {
+  normalizedSec: number;
+  clock: string;
+  dayOffset: number;
+} {
+  const floored = Math.floor(rawSec + 1e-6);
+  const dayOffset = Math.max(0, Math.floor(floored / SECONDS_PER_DAY));
+  const normalizedSec = normalizeSecondsOfDay(floored);
+  return {
+    normalizedSec,
+    clock: formatLocalClock(normalizedSec),
+    dayOffset
+  };
+}
+
 function resolveProfile(
   lookup: ProfileLookup,
   key: ProfileLookupKey
@@ -476,6 +637,7 @@ function buildInactiveReason(
     routeShortName: leg.routeShortName ?? null,
     originStopId: leg.originStopId,
     destStopId: leg.destStopId,
+    serviceDate: serviceDay.serviceDate,
     dayGroup: serviceDay.dayGroup,
     hourBucket,
     code,
@@ -1007,6 +1169,562 @@ export function computeBackwardSchedule(
     totalBudgetedMin,
     zSkew: parsed.zSkew,
     legs: forwardLegs,
+    inactiveReasons: []
+  });
+}
+
+function buildInactiveForwardTransitBreakdown(
+  leg: TransitLegInput,
+  legServiceDay: ServiceDayInfo,
+  hourBucket: number,
+  cursorSec: number
+): ForwardLegBreakdown {
+  const fallbackEndSec = cursorSec + leg.defaultMinutes * 60;
+  const startParts = toForwardClockParts(cursorSec);
+  const endParts = toForwardClockParts(fallbackEndSec);
+
+  return {
+    seq: leg.seq,
+    legId: leg.id ?? null,
+    legType: "transit",
+    label: leg.label ?? null,
+    operates: false,
+    startSec: cursorSec,
+    endSec: fallbackEndSec,
+    startClock: startParts.clock,
+    endClock: endParts.clock,
+    startDayOffset: startParts.dayOffset,
+    endDayOffset: endParts.dayOffset,
+    travelMeanMin: 0,
+    travelSigmaMin: 0,
+    travelVarianceMin2: 0,
+    waitRegime: "none",
+    waitMeanMin: 0,
+    waitSigmaMin: 0,
+    waitVarianceMin2: 0,
+    earlinessBufferMin: 0,
+    scheduleSlackMin: 0,
+    totalLegMeanMin: 0,
+    routeId: leg.routeId,
+    routeShortName: leg.routeShortName ?? null,
+    system: leg.system,
+    originStopId: leg.originStopId,
+    destStopId: leg.destStopId,
+    resolvedServiceDate: legServiceDay.serviceDate,
+    resolvedDayGroup: legServiceDay.dayGroup,
+    hourBucket,
+    schedHeadwayMin: null,
+    cancellationRate: null,
+    effectiveHeadwayMin: null,
+    cvHUsed: null,
+    baseTravelMin: null,
+    biasMin: null,
+    cicloviaSurchargeMin: null,
+    cicloviaApplied: false,
+    usedCalibrationBias: false,
+    usedCalibrationSigma: false,
+    selectedDepartureSec: null
+  };
+}
+
+function selectForwardDiscreteDeparture(
+  stopArrivalSec: number,
+  profile: LegProfileSnapshot,
+  effectiveHeadwayMin: number
+): number | null {
+  const minDepSec = profile.firstDepSec ?? 0;
+  const maxDepSec = profile.lastDepSec ?? Number.POSITIVE_INFINITY;
+
+  if (profile.scheduledDeparturesSec !== undefined) {
+    let earliest: number | null = null;
+    for (const dep of profile.scheduledDeparturesSec) {
+      if (dep < minDepSec || dep > maxDepSec) {
+        continue;
+      }
+      if (dep >= stopArrivalSec && (earliest === null || dep < earliest)) {
+        earliest = dep;
+      }
+    }
+    return earliest;
+  }
+
+  if (stopArrivalSec > maxDepSec) {
+    return null;
+  }
+
+  const stepSec = effectiveHeadwayMin * 60;
+  if (profile.firstDepSec !== null && profile.firstDepSec !== undefined) {
+    const baseSec = Math.max(stopArrivalSec, profile.firstDepSec);
+    const stepIndex = Math.max(
+      0,
+      Math.ceil((baseSec - profile.firstDepSec) / stepSec - 1e-9)
+    );
+    const candidate = profile.firstDepSec + stepIndex * stepSec;
+    if (candidate > maxDepSec) {
+      return null;
+    }
+    return candidate;
+  }
+
+  // No explicit firstDepSec: synthesize regular grid anchored at midnight (00:00:00).
+  const stepIndex = Math.max(0, Math.ceil(stopArrivalSec / stepSec - 1e-9));
+  const candidate = stepIndex * stepSec;
+  if (candidate > maxDepSec) {
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * Computes a deterministic multi-leg forward ETA starting from `departureSec`,
+ * propagating chronologically across walk, transfer, and transit legs with
+ * hour-bucket transitions, Ciclovia surcharges, Osuna-Newell wait dynamics,
+ * discrete-dispatch synchronization, EWMA/MAD calibration, and RSS uncertainty
+ * combination.
+ *
+ * Pure function with zero network or database I/O.
+ */
+export function computeForwardEta(
+  input: ForwardEtaInput,
+  profileLookup: ProfileLookup,
+  calibrationLookup?: CalibrationLookup
+): ForwardEtaResult {
+  const parsed = ForwardEtaInputSchema.parse(input);
+  const serviceDay = resolveServiceDay(parsed.serviceDate, parsed.holidayOverrides);
+  const departureClock = formatLocalClock(parsed.departureSec);
+
+  const orderedLegs = [...parsed.legs].sort((a, b) => a.seq - b.seq);
+
+  let cursorSec: number = parsed.departureSec;
+  let totalExpectedMin = 0;
+  let totalVarianceMin2 = 0;
+  let anyLegUsedCalibration = false;
+
+  const serviceDayCache = new Map<number, ServiceDayInfo>([[0, serviceDay]]);
+  const resolveDayForOffset = (dayOffset: number): ServiceDayInfo => {
+    const cached = serviceDayCache.get(dayOffset);
+    if (cached) {
+      return cached;
+    }
+    const rolledDate = addDaysToIsoDate(parsed.serviceDate, dayOffset);
+    const resolved = resolveServiceDay(rolledDate, parsed.holidayOverrides);
+    serviceDayCache.set(dayOffset, resolved);
+    return resolved;
+  };
+
+  const breakdowns: ForwardLegBreakdown[] = [];
+  const inactiveReasons: InactiveLegReason[] = [];
+
+  for (const leg of orderedLegs) {
+    if (leg.legType !== "transit") {
+      const meanMinutes = leg.defaultMinutes;
+      const startSec = cursorSec;
+      const endSec = cursorSec + meanMinutes * 60;
+      const startParts = toForwardClockParts(startSec);
+      const endParts = toForwardClockParts(endSec);
+
+      breakdowns.push({
+        seq: leg.seq,
+        legId: leg.id ?? null,
+        legType: leg.legType,
+        label: leg.label ?? null,
+        operates: true,
+        startSec,
+        endSec,
+        startClock: startParts.clock,
+        endClock: endParts.clock,
+        startDayOffset: startParts.dayOffset,
+        endDayOffset: endParts.dayOffset,
+        travelMeanMin: meanMinutes,
+        travelSigmaMin: 0,
+        travelVarianceMin2: 0,
+        waitRegime: "none",
+        waitMeanMin: 0,
+        waitSigmaMin: 0,
+        waitVarianceMin2: 0,
+        earlinessBufferMin: 0,
+        scheduleSlackMin: 0,
+        totalLegMeanMin: meanMinutes,
+        routeId: null,
+        routeShortName: null,
+        system: null,
+        originStopId: null,
+        destStopId: null,
+        resolvedServiceDate: null,
+        resolvedDayGroup: null,
+        hourBucket: null,
+        schedHeadwayMin: null,
+        cancellationRate: null,
+        effectiveHeadwayMin: null,
+        cvHUsed: null,
+        baseTravelMin: null,
+        biasMin: null,
+        cicloviaSurchargeMin: null,
+        cicloviaApplied: false,
+        usedCalibrationBias: false,
+        usedCalibrationSigma: false,
+        selectedDepartureSec: null
+      });
+
+      totalExpectedMin += meanMinutes;
+      cursorSec = endSec;
+      continue;
+    }
+
+    const startSec = cursorSec;
+    const startParts = toForwardClockParts(startSec);
+    const legServiceDay = resolveDayForOffset(startParts.dayOffset);
+    const localStopArrivalSec = normalizeSecondsOfDay(startSec);
+    const activeBucket = secondsToHourBucket(localStopArrivalSec);
+
+    const activeProfile = resolveProfile(profileLookup, {
+      routeId: leg.routeId,
+      originStopId: leg.originStopId,
+      destStopId: leg.destStopId,
+      dayGroup: legServiceDay.dayGroup,
+      hourBucket: activeBucket
+    });
+
+    if (activeProfile === null) {
+      inactiveReasons.push(
+        buildInactiveReason(
+          leg,
+          legServiceDay,
+          activeBucket,
+          "missing_profile",
+          "No route leg profile found for the resolved service day and hour bucket."
+        )
+      );
+      const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+        leg,
+        legServiceDay,
+        activeBucket,
+        startSec
+      );
+      breakdowns.push(inactiveBreakdown);
+      cursorSec = inactiveBreakdown.endSec;
+      continue;
+    }
+
+    if (!activeProfile.operates) {
+      inactiveReasons.push(
+        buildInactiveReason(
+          leg,
+          legServiceDay,
+          activeBucket,
+          "route_not_operating",
+          "Service does not operate on the resolved service day."
+        )
+      );
+      const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+        leg,
+        legServiceDay,
+        activeBucket,
+        startSec
+      );
+      breakdowns.push(inactiveBreakdown);
+      cursorSec = inactiveBreakdown.endSec;
+      continue;
+    }
+
+    const schedHeadwayMin = activeProfile.schedHeadwayMin ?? null;
+    if (schedHeadwayMin === null || schedHeadwayMin <= 0) {
+      inactiveReasons.push(
+        buildInactiveReason(
+          leg,
+          legServiceDay,
+          activeBucket,
+          "missing_headway",
+          "Route leg profile is missing a positive scheduled headway."
+        )
+      );
+      const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+        leg,
+        legServiceDay,
+        activeBucket,
+        startSec
+      );
+      breakdowns.push(inactiveBreakdown);
+      cursorSec = inactiveBreakdown.endSec;
+      continue;
+    }
+
+    // Validate operating window [firstDepSec, lastDepSec] at the stop-arrival clock
+    if (
+      activeProfile.firstDepSec !== null &&
+      activeProfile.firstDepSec !== undefined &&
+      localStopArrivalSec < activeProfile.firstDepSec
+    ) {
+      inactiveReasons.push(
+        buildInactiveReason(
+          leg,
+          legServiceDay,
+          activeBucket,
+          "before_first_departure",
+          `Stop arrival (${formatLocalClock(Math.floor(localStopArrivalSec))}) precedes first scheduled departure (${formatLocalClock(activeProfile.firstDepSec)}).`
+        )
+      );
+      const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+        leg,
+        legServiceDay,
+        activeBucket,
+        startSec
+      );
+      breakdowns.push(inactiveBreakdown);
+      cursorSec = inactiveBreakdown.endSec;
+      continue;
+    }
+
+    if (
+      activeProfile.lastDepSec !== null &&
+      activeProfile.lastDepSec !== undefined &&
+      localStopArrivalSec > activeProfile.lastDepSec
+    ) {
+      inactiveReasons.push(
+        buildInactiveReason(
+          leg,
+          legServiceDay,
+          activeBucket,
+          "after_last_departure",
+          `Stop arrival (${formatLocalClock(Math.floor(localStopArrivalSec))}) is after last scheduled departure (${formatLocalClock(activeProfile.lastDepSec)}).`
+        )
+      );
+      const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+        leg,
+        legServiceDay,
+        activeBucket,
+        startSec
+      );
+      breakdowns.push(inactiveBreakdown);
+      cursorSec = inactiveBreakdown.endSec;
+      continue;
+    }
+
+    const prior = SYSTEM_PRIORS[leg.system];
+    const cancellationRate = leg.cancellationRate ?? activeProfile.cancellationRate ?? 0;
+    const cancellationDivisor = Math.max(CANCELLATION_DIVISOR_FLOOR, 1 - cancellationRate);
+    const effectiveHeadwayMin = schedHeadwayMin / cancellationDivisor;
+
+    let waitRegime: WaitRegime;
+    let waitMeanMin: number;
+    let waitSigmaMin: number;
+    let waitVarianceMin2: number;
+    let earlinessBufferMin: number;
+    let scheduleSlackMin: number;
+    let cvHUsed: number | null;
+    let selectedDepartureSec: number | null;
+    let boardingSec: number;
+
+    if (effectiveHeadwayMin <= parsed.discreteHeadwayThresholdMin) {
+      const cvH = leg.cvHPrior ?? prior.defaultCvH;
+      const wait = computeOsunaNewellWait(effectiveHeadwayMin, cvH);
+      waitRegime = "frequency";
+      waitMeanMin = wait.meanMin;
+      waitSigmaMin = wait.sigmaMin;
+      waitVarianceMin2 = wait.varianceMin2;
+      earlinessBufferMin = 0;
+      scheduleSlackMin = 0;
+      cvHUsed = cvH;
+      selectedDepartureSec = null;
+      boardingSec = startSec + wait.meanMin * 60;
+    } else {
+      const nextDepSec = selectForwardDiscreteDeparture(
+        localStopArrivalSec,
+        activeProfile,
+        effectiveHeadwayMin
+      );
+
+      if (nextDepSec === null) {
+        inactiveReasons.push(
+          buildInactiveReason(
+            leg,
+            legServiceDay,
+            activeBucket,
+            "no_feasible_departure",
+            "No feasible discrete departure exists at or after the stop arrival time."
+          )
+        );
+        const inactiveBreakdown = buildInactiveForwardTransitBreakdown(
+          leg,
+          legServiceDay,
+          activeBucket,
+          startSec
+        );
+        breakdowns.push(inactiveBreakdown);
+        cursorSec = inactiveBreakdown.endSec;
+        continue;
+      }
+
+      waitRegime = "discrete_dispatch";
+      scheduleSlackMin = Math.max(0, (nextDepSec - localStopArrivalSec) / 60);
+      earlinessBufferMin = 0;
+      waitMeanMin = scheduleSlackMin;
+      waitSigmaMin = 0;
+      waitVarianceMin2 = 0;
+      cvHUsed = null;
+      selectedDepartureSec = nextDepSec;
+      boardingSec = startParts.dayOffset * SECONDS_PER_DAY + nextDepSec;
+    }
+
+    const calibration = resolveCalibration(
+      leg,
+      legServiceDay.dayGroup,
+      activeBucket,
+      calibrationLookup
+    );
+    const hasActiveCalibration = calibration !== null && calibration.nValid > 0;
+    if (hasActiveCalibration) {
+      anyLegUsedCalibration = true;
+    }
+
+    const baseTravelMin = activeProfile.schedRuntimeMin ?? leg.defaultMinutes;
+    const biasMin = hasActiveCalibration
+      ? calibration.ewmaBiasMin
+      : (leg.initialBiasMin ?? 0);
+
+    const boardingParts = toForwardClockParts(boardingSec);
+    const boardingServiceDay = resolveDayForOffset(boardingParts.dayOffset);
+    const cicloviaApplied =
+      prior.isZonal &&
+      isCicloviaWindowActive(boardingServiceDay, normalizeSecondsOfDay(boardingSec));
+    const cicloviaSurchargeMin = cicloviaApplied ? (leg.cicloviaSurchargeMin ?? 0) : 0;
+
+    const travelMeanMin = Math.max(
+      MIN_TRAVEL_MEAN_MIN,
+      baseTravelMin + biasMin + cicloviaSurchargeMin
+    );
+
+    let travelSigmaMin: number;
+    let usedCalibrationSigma = false;
+    if (
+      calibration !== null &&
+      calibration.nValid >= CALIBRATION_SIGMA_MIN_SAMPLES &&
+      calibration.robustSigmaMin > 0
+    ) {
+      travelSigmaMin = calibration.robustSigmaMin;
+      usedCalibrationSigma = true;
+    } else if (leg.travelSigmaOverrideMin !== undefined) {
+      travelSigmaMin = leg.travelSigmaOverrideMin;
+    } else {
+      travelSigmaMin = travelMeanMin * prior.defaultTravelSigmaRatio;
+    }
+    const travelVarianceMin2 = travelSigmaMin * travelSigmaMin;
+
+    const totalLegMeanMin = waitMeanMin + travelMeanMin;
+    const endSec = startSec + totalLegMeanMin * 60;
+    const endParts = toForwardClockParts(endSec);
+
+    breakdowns.push({
+      seq: leg.seq,
+      legId: leg.id ?? null,
+      legType: "transit",
+      label: leg.label ?? null,
+      operates: true,
+      startSec,
+      endSec,
+      startClock: startParts.clock,
+      endClock: endParts.clock,
+      startDayOffset: startParts.dayOffset,
+      endDayOffset: endParts.dayOffset,
+      travelMeanMin,
+      travelSigmaMin,
+      travelVarianceMin2,
+      waitRegime,
+      waitMeanMin,
+      waitSigmaMin,
+      waitVarianceMin2,
+      earlinessBufferMin,
+      scheduleSlackMin,
+      totalLegMeanMin,
+      routeId: leg.routeId,
+      routeShortName: leg.routeShortName ?? null,
+      system: leg.system,
+      originStopId: leg.originStopId,
+      destStopId: leg.destStopId,
+      resolvedServiceDate: legServiceDay.serviceDate,
+      resolvedDayGroup: legServiceDay.dayGroup,
+      hourBucket: activeBucket,
+      schedHeadwayMin,
+      cancellationRate,
+      effectiveHeadwayMin,
+      cvHUsed,
+      baseTravelMin,
+      biasMin,
+      cicloviaSurchargeMin,
+      cicloviaApplied,
+      usedCalibrationBias: hasActiveCalibration,
+      usedCalibrationSigma,
+      selectedDepartureSec
+    });
+
+    totalExpectedMin += totalLegMeanMin;
+    totalVarianceMin2 += waitVarianceMin2 + travelVarianceMin2;
+    cursorSec = endSec;
+  }
+
+  if (inactiveReasons.length > 0) {
+    return ForwardEtaResultSchema.parse({
+      mode: "inactive_service",
+      serviceDay,
+      departureSec: parsed.departureSec,
+      departureClock,
+      expectedArrivalSec: null,
+      expectedArrivalClock: null,
+      expectedArrivalDayOffset: 0,
+      bufferedArrivalSec: null,
+      bufferedArrivalClock: null,
+      bufferedArrivalDayOffset: 0,
+      safeArrivalSec: null,
+      safeArrivalClock: null,
+      safeArrivalDayOffset: 0,
+      totalExpectedMin: 0,
+      rssSigmaMin: 0,
+      rssBufferMin: 0,
+      safetyMarginMin: parsed.safetyMarginMin,
+      totalBudgetMin: 0,
+      zSkew: parsed.zSkew,
+      legs: breakdowns,
+      inactiveReasons
+    });
+  }
+
+  const rssSigmaMin = Math.sqrt(totalVarianceMin2);
+  const rssBufferMin = parsed.zSkew * rssSigmaMin;
+  const totalBudgetMin = totalExpectedMin + rssBufferMin + parsed.safetyMarginMin;
+
+  const rawExpectedArrivalSec = Math.ceil(cursorSec - 1e-9);
+  const rawBufferedArrivalSec = Math.ceil(cursorSec + rssBufferMin * 60 - 1e-9);
+  const rawSafeArrivalSec = Math.ceil(
+    cursorSec + (rssBufferMin + parsed.safetyMarginMin) * 60 - 1e-9
+  );
+
+  const expectedParts = toForwardClockParts(rawExpectedArrivalSec);
+  const bufferedParts = toForwardClockParts(rawBufferedArrivalSec);
+  const safeParts = toForwardClockParts(rawSafeArrivalSec);
+
+  const mode: ForwardEtaMode = anyLegUsedCalibration ? "calibrated" : "theoretical";
+
+  return ForwardEtaResultSchema.parse({
+    mode,
+    serviceDay,
+    departureSec: parsed.departureSec,
+    departureClock,
+    expectedArrivalSec: expectedParts.normalizedSec,
+    expectedArrivalClock: expectedParts.clock,
+    expectedArrivalDayOffset: expectedParts.dayOffset,
+    bufferedArrivalSec: bufferedParts.normalizedSec,
+    bufferedArrivalClock: bufferedParts.clock,
+    bufferedArrivalDayOffset: bufferedParts.dayOffset,
+    safeArrivalSec: safeParts.normalizedSec,
+    safeArrivalClock: safeParts.clock,
+    safeArrivalDayOffset: safeParts.dayOffset,
+    totalExpectedMin,
+    rssSigmaMin,
+    rssBufferMin,
+    safetyMarginMin: parsed.safetyMarginMin,
+    totalBudgetMin,
+    zSkew: parsed.zSkew,
+    legs: breakdowns,
     inactiveReasons: []
   });
 }
