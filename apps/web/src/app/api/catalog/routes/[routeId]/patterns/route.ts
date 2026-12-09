@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireAuthorizedOwnerApi } from "@/lib/auth";
+import { requireAuthorizedUserApi } from "@/lib/auth";
 import type {
   CatalogRouteItem,
   PatternStopItem,
@@ -37,7 +37,7 @@ export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ routeId: string }> }
 ) {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return NextResponse.json(
       { error: auth.error },

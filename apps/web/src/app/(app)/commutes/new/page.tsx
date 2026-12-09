@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CommuteBuilderForm } from "@/components/commute-builder-form";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import { createTranslator } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
 
@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function NewCommutePage() {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 

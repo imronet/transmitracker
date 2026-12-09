@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,7 @@ export default async function AuthenticatedAppLayout({
 }: {
   children: ReactNode;
 }) {
-  const { user } = await requireAuthorizedOwner();
+  const { user } = await requireAuthorizedUser();
 
-  return <AppShell userEmail={user.email ?? "authorized-owner"}>{children}</AppShell>;
+  return <AppShell userEmail={user.email ?? "authorized-user"}>{children}</AppShell>;
 }

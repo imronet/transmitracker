@@ -6,7 +6,7 @@ import {
   type CalibrationObservationRowView
 } from "@/components/calibration-observations-table";
 import { InfoTooltip } from "@/components/info-tooltip";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import { TRANSIT_SYSTEM_LABELS } from "@/lib/commutes";
 import { createTranslator, type Translator } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
@@ -46,7 +46,7 @@ function formatHourBucket(hour: number): string {
 }
 
 export default async function CalibrationPage() {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 

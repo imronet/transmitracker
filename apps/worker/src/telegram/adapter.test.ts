@@ -7,7 +7,7 @@ import type {
   NotificationOutboxRow
 } from "@transmitracker/db";
 import type { NotificationAlertPayload } from "../evaluator.js";
-import { createWorkerTestDb } from "../testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import { TelegramChannelAdapter, formatDepartureAlertMessage } from "./adapter.js";
 import { TelegramApiError, TelegramBotClient } from "./api.js";
 
@@ -95,6 +95,7 @@ function makeOutboxRow(
 ): NotificationOutboxRow {
   return {
     id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    user_id: DEFAULT_TEST_OWNER_ID,
     dedupe_key: "commute:2026-07-14:t30:ch1",
     channel_id: channelId,
     payload_json: payload,
@@ -200,9 +201,10 @@ describe("Telegram ChannelAdapter & Message Formatting (US-008)", () => {
 
   it("verifies active/verified DB channel before sending, attaches initial keyboard, and blocks revoked channels", async () => {
     const chRes = await db.query<NotificationChannelRow>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"424242"}'::jsonb, true, true)
-       RETURNING *`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"424242"}'::jsonb, true, true)
+       RETURNING *`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const channel = chRes.rows[0]!;
 
@@ -264,9 +266,10 @@ describe("Telegram ChannelAdapter & Message Formatting (US-008)", () => {
   it("classifies HTTP 400/403 as permanent, HTTP 429/500/network as transient, HTTP 409 as conflict, and never leaks token", async () => {
     const secretToken = "123456:SUPER_SECRET_BOT_TOKEN_XYZ";
     const chRes = await db.query<NotificationChannelRow>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"555111"}'::jsonb, true, true)
-       RETURNING *`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"555111"}'::jsonb, true, true)
+       RETURNING *`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const channel = chRes.rows[0]!;
     const outboxItem = makeOutboxRow(

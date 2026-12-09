@@ -193,6 +193,7 @@ test("formatTodayPlansMessage (/hoy) includes fresh live telemetry and omits it 
 
   const commute: CommuteRow = {
     id: "commute-1",
+    user_id: "11111111-1111-4111-8111-111111111111",
     name: "Oficina",
     target_arrival_sec: 9 * 3600,
     active_days_mask: 62,
@@ -207,6 +208,7 @@ test("formatTodayPlansMessage (/hoy) includes fresh live telemetry and omits it 
 
   const makePlan = (liveTelemetry?: PlanLiveTelemetrySummary): CommutePlanTodayRow => ({
     id: "plan-1",
+    user_id: "11111111-1111-4111-8111-111111111111",
     commute_id: "commute-1",
     service_date: serviceDate,
     mode: "live_adjusted",

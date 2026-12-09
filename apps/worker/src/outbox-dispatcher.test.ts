@@ -9,7 +9,7 @@ import {
   runOutboxTick,
   type ChannelAdapter
 } from "./outbox-dispatcher.js";
-import { createWorkerTestDb } from "./testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "./testDbHelper.js";
 
 describe("Channel-Agnostic Outbox Dispatcher (US-007)", () => {
   let db: PGlite;
@@ -38,19 +38,22 @@ describe("Channel-Agnostic Outbox Dispatcher (US-007)", () => {
   it("claims via SKIP LOCKED, dispatches with fallback adapter, handles transient retry, permanent failure, exhausted attempts, stale recovery, and inactive/unverified channel guards", async () => {
     // Seed verified active channel, inactive channel, unverified channel
     const verifiedRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"7771"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"7771"}'::jsonb, true, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const inactiveRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"7772"}'::jsonb, true, false)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"7772"}'::jsonb, true, false)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const unverifiedRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('webpush', '{"endpoint":"https://push.test/sub"}'::jsonb, false, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'webpush', '{"endpoint":"https://push.test/sub"}'::jsonb, false, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const verifiedId = verifiedRes.rows[0]!.id;
     const inactiveId = inactiveRes.rows[0]!.id;
@@ -269,9 +272,10 @@ describe("Channel-Agnostic Outbox Dispatcher (US-007)", () => {
     // 6. Stale processing row recovery via requeueStaleOutbox + subsequent delivery
     await db.query(
       `INSERT INTO public.notification_outbox (
-         dedupe_key, channel_id, payload_json, scheduled_for, status, attempts, max_attempts, locked_at
+         user_id, dedupe_key, channel_id, payload_json, scheduled_for, status, attempts, max_attempts, locked_at
        )
        VALUES (
+         $2::uuid,
          'dispatch-stale-recovery',
          $1::uuid,
          '{"stage":"t0"}'::jsonb,
@@ -281,7 +285,7 @@ describe("Channel-Agnostic Outbox Dispatcher (US-007)", () => {
          3,
          now() - interval '300 seconds'
        )`,
-      [verifiedId]
+      [verifiedId, DEFAULT_TEST_OWNER_ID]
     );
 
     const recoveryTick = await runOutboxTick({
@@ -309,5 +313,48 @@ describe("Channel-Agnostic Outbox Dispatcher (US-007)", () => {
     assert.equal(hbRes.rows.length, 1);
     assert.equal(hbRes.rows[0]?.meta_json.stale_requeued, 1);
     assert.equal(hbRes.rows[0]?.meta_json.sent, 1);
+  });
+
+  it("US-021: dead-letters cross-tenant outbox item when item.user_id does not match channel.user_id", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+    const userB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const chBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"888021"}'::jsonb, true, true)
+       RETURNING id`,
+      [userB]
+    );
+    const chBId = chBRes.rows[0]!.id;
+
+    // Intentionally insert mismatched outbox row: user_id = OWNER, channel_id = User B's channel
+    await db.query(
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for)
+       VALUES ($1::uuid, 'cross-tenant-mismatch', $2::uuid, '{"stage":"t30"}'::jsonb, now() - interval '1 minute')`,
+      [DEFAULT_TEST_OWNER_ID, chBId]
+    );
+
+    let adapterCalled = false;
+    const spyAdapter: ChannelAdapter = {
+      channelType: "telegram",
+      async send() {
+        adapterCalled = true;
+        return { ok: true };
+      }
+    };
+
+    const tick = await runOutboxTick({
+      sql,
+      adapters: { telegram: spyAdapter }
+    });
+    assert.equal(tick.claimedCount, 1);
+    assert.equal(tick.deadLetteredCount, 1);
+    assert.equal(tick.sentCount, 0);
+    assert.equal(adapterCalled, false);
+
+    const row = await db.query<{ status: string; last_error: string }>(
+      `SELECT status, last_error FROM public.notification_outbox WHERE dedupe_key = 'cross-tenant-mismatch'`
+    );
+    assert.equal(row.rows[0]?.status, "dead_letter");
+    assert.equal(row.rows[0]?.last_error, "cross_tenant_channel_mismatch");
   });
 });

@@ -13,7 +13,7 @@ import {
   type NotificationAlertPayload,
   type PlanLiveTelemetrySummary
 } from "./evaluator.js";
-import { createWorkerTestDb } from "./testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "./testDbHelper.js";
 
 describe("Schedule Evaluator (US-007)", () => {
   let db: PGlite;
@@ -85,44 +85,48 @@ describe("Schedule Evaluator (US-007)", () => {
 
     // Channels: 1 active+verified, 1 inactive, 1 unverified
     const verifiedCh = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"555001"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"555001"}'::jsonb, true, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     await db.query(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
        VALUES
-         ('telegram', '{"chat_id":"555002"}'::jsonb, true, false),
-         ('webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)`
+         ($1::uuid, 'telegram', '{"chat_id":"555002"}'::jsonb, true, false),
+         ($1::uuid, 'webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const channelId = verifiedCh.rows[0]?.id;
     assert.ok(channelId);
 
     // Weekday commute (Mon-Fri = 62), target arrival 08:00 (28800s)
     const weekdayCommute = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Morning Office B11', 28800, 62, 5, 1.40, true)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Morning Office B11', 28800, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const commuteId = weekdayCommute.rows[0]?.id;
     assert.ok(commuteId);
 
     // Saturday-only commute (Saturday bit 6 = 64) should be skipped on Tuesday 2026-07-14
     const saturdayCommute = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Saturday Gym', 32400, 64, 5, 1.40, true)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Saturday Gym', 32400, 64, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const saturdayCommuteId = saturdayCommute.rows[0]?.id;
     assert.ok(saturdayCommuteId);
 
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
        VALUES
-         ($1, 1, 'walk', NULL, NULL, NULL, 5.0),
-         ($1, 2, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0),
-         ($2, 1, 'walk', NULL, NULL, NULL, 10.0)`,
-      [commuteId, saturdayCommuteId]
+         ($3::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($3::uuid, $1, 2, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0),
+         ($3::uuid, $2, 1, 'walk', NULL, NULL, NULL, 10.0)`,
+      [commuteId, saturdayCommuteId, DEFAULT_TEST_OWNER_ID]
     );
 
     // Tuesday 2026-07-14 (regular weekday). First run early at 05:00 Bogota (10:00Z) to compute plan.
@@ -716,5 +720,146 @@ describe("Schedule Evaluator (US-007)", () => {
       baselineLeaveAt.getTime()
     );
     assert.equal(staleFallbackPlan.rows[0]!.breakdown_json.liveTelemetry, undefined);
+  });
+
+  it("US-021: isolates multi-user evaluation, holiday_overrides, leg_calibration_state, and Telegram channels while sharing global GTFS profiles", async () => {
+    const userA = DEFAULT_TEST_OWNER_ID;
+    const userB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const userCSuspended = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    await db.query("DELETE FROM public.notification_outbox");
+    await db.query("DELETE FROM public.trip_checkins");
+    await db.query("DELETE FROM public.commute_plans_today");
+    await db.query("DELETE FROM public.leg_calibration_state");
+    await db.query("DELETE FROM public.commute_legs");
+    await db.query("DELETE FROM public.commutes");
+    await db.query("DELETE FROM public.holiday_overrides");
+    await db.query("DELETE FROM public.notification_channels");
+
+    await db.query(
+      `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+       VALUES
+         ($1::uuid, 'member-b@example.test', 'member', 'active', 5),
+         ($2::uuid, 'suspended-c@example.test', 'member', 'suspended', 5)
+       ON CONFLICT (user_id) DO UPDATE SET status = EXCLUDED.status`,
+      [userB, userCSuspended]
+    );
+
+    // Distinct verified Telegram channels per user
+    const chARes = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"910001"}'::jsonb, true, true) RETURNING id`,
+      [userA]
+    );
+    const chBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"910002"}'::jsonb, true, true) RETURNING id`,
+      [userB]
+    );
+    await db.query(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"910003"}'::jsonb, true, true)`,
+      [userCSuspended]
+    );
+    const chAId = chARes.rows[0]!.id;
+    const chBId = chBRes.rows[0]!.id;
+
+    // All 3 users ride the SAME shared global route R-B11 (S-PORTAL -> S-OFFICE)
+    const commARes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'User A Office', 28800, 62, 5, 1.40, true) RETURNING id`,
+      [userA]
+    );
+    const commBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'User B Office', 28800, 62, 5, 1.40, true) RETURNING id`,
+      [userB]
+    );
+    const commCRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Suspended C Office', 28800, 62, 5, 1.40, true) RETURNING id`,
+      [userCSuspended]
+    );
+    const commAId = commARes.rows[0]!.id;
+    const commBId = commBRes.rows[0]!.id;
+    const commCId = commCRes.rows[0]!.id;
+
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1::uuid, $2::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1::uuid, $2::uuid, 2, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0)`,
+      [userA, commAId]
+    );
+    const legBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1::uuid, $2::uuid, 1, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0) RETURNING id`,
+      [userB, commBId]
+    );
+    const legBId = legBRes.rows[0]!.id;
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1::uuid, $2::uuid, 1, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0)`,
+      [userCSuspended, commCId]
+    );
+
+    // User A marks Tuesday 2026-07-14 as a personal holiday (sunday_holiday where R-B11 is inactive).
+    // User B has NO override (regular weekday) + EWMA calibration state on their own leg.
+    await db.query(
+      `INSERT INTO public.holiday_overrides (user_id, holiday_date, is_holiday, reason, ciclovia_override)
+       VALUES ($1::uuid, '2026-07-14', true, 'User A Local Holiday', false)`,
+      [userA]
+    );
+    await db.query(
+      `INSERT INTO public.leg_calibration_state (user_id, leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min)
+       VALUES ($1::uuid, $2::uuid, 'weekday', 7, 8, 5.00, 2.00)`,
+      [userB, legBId]
+    );
+
+    // Evaluate at 07:05 Bogota (12:05Z) on Tuesday 2026-07-14 (inside both alert windows)
+    const tick = await runEvaluatorTick({ sql }, new Date("2026-07-14T12:05:00.000Z"));
+    assert.equal(tick.enabledCommutesCount, 2); // User C suspended excluded
+    assert.equal(tick.plansUpsertedCount, 2);
+
+    const plans = await db.query<{
+      user_id: string;
+      commute_id: string;
+      mode: string;
+    }>(
+      `SELECT user_id, commute_id, mode
+       FROM public.commute_plans_today
+       WHERE service_date = '2026-07-14'::date`
+    );
+    assert.equal(plans.rows.length, 2);
+    const planA = plans.rows.find((p) => p.commute_id === commAId);
+    const planB = plans.rows.find((p) => p.commute_id === commBId);
+    assert.ok(planA);
+    assert.ok(planB);
+    assert.equal(planA.user_id, userA);
+    assert.equal(planA.mode, "inactive_service"); // User A holiday override applied strictly to A
+    assert.equal(planB.user_id, userB);
+    assert.equal(planB.mode, "calibrated_schedule"); // User B weekday + own calibration applied strictly to B
+
+    // Verify strict channel & user_id isolation in notification_outbox
+    const outbox = await db.query<{
+      user_id: string;
+      channel_id: string;
+      payload_json: { commuteId: string; stage: string };
+    }>(
+      `SELECT user_id, channel_id, payload_json
+       FROM public.notification_outbox`
+    );
+    assert.ok(outbox.rows.length >= 2);
+    for (const row of outbox.rows) {
+      if (row.payload_json.commuteId === commAId) {
+        assert.equal(row.user_id, userA);
+        assert.equal(row.channel_id, chAId);
+      } else if (row.payload_json.commuteId === commBId) {
+        assert.equal(row.user_id, userB);
+        assert.equal(row.channel_id, chBId);
+      } else {
+        assert.fail(`Unexpected commute in outbox: ${row.payload_json.commuteId}`);
+      }
+    }
   });
 });

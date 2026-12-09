@@ -1,3 +1,17 @@
+export type UserRole = "owner" | "member";
+
+export type UserStatus = "active" | "suspended";
+
+export interface AuthorizedUserRow {
+  user_id: string;
+  email: string;
+  role: UserRole;
+  status: UserStatus;
+  max_commutes: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
 export type TransitSystem =
   | "troncal"
   | "zonal_urbano"
@@ -91,6 +105,7 @@ export interface RouteLegProfileRow {
 
 export interface CommuteRow {
   id: string;
+  user_id: string;
   name: string;
   target_arrival_sec: number;
   active_days_mask: number;
@@ -105,6 +120,7 @@ export interface CommuteRow {
 
 export interface CommuteLegRow {
   id: string;
+  user_id: string;
   commute_id: string;
   seq: number;
   leg_type: LegType;
@@ -118,6 +134,7 @@ export interface CommuteLegRow {
 }
 
 export interface HolidayOverrideRow {
+  user_id: string;
   holiday_date: string;
   is_holiday: boolean;
   reason: string;
@@ -126,6 +143,7 @@ export interface HolidayOverrideRow {
 
 export interface CommutePlanTodayRow {
   id: string;
+  user_id: string;
   commute_id: string;
   service_date: string;
   computed_leave_at: Date;
@@ -136,6 +154,7 @@ export interface CommutePlanTodayRow {
 
 export interface TripCheckinRow {
   id: string;
+  user_id: string;
   plan_id: string;
   event_key: string;
   leg_id: string | null;
@@ -145,6 +164,7 @@ export interface TripCheckinRow {
 
 export interface LegObservationRow {
   id: string;
+  user_id: string;
   plan_id: string | null;
   leg_id: string;
   day_group: DayGroup;
@@ -156,6 +176,7 @@ export interface LegObservationRow {
 }
 
 export interface LegCalibrationStateRow {
+  user_id: string;
   leg_id: string;
   day_group: DayGroup;
   hour_bucket: number;
@@ -168,6 +189,7 @@ export interface LegCalibrationStateRow {
 
 export interface NotificationChannelRow {
   id: string;
+  user_id: string;
   type: NotificationChannelType;
   destination_json: JsonObject;
   pairing_code_hash: string | null;
@@ -180,6 +202,7 @@ export interface NotificationChannelRow {
 
 export interface NotificationOutboxRow {
   id: string;
+  user_id: string;
   dedupe_key: string;
   channel_id: string;
   payload_json: JsonObject;

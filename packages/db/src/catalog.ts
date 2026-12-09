@@ -131,7 +131,7 @@ export async function getActiveGtfsSnapshot(sql: DbSql): Promise<GtfsSnapshotRow
 
 /**
  * Returns distinct (routeId, originStopId, destStopId) tuples actively referenced by
- * transit legs in `public.commute_legs`.
+ * transit legs in `public.commute_legs` across all non-suspended users.
  */
 export async function getActiveTransitLegTargets(sql: DbSql): Promise<TransitLegTarget[]> {
   const rows = await sql<
@@ -142,15 +142,23 @@ export async function getActiveTransitLegTargets(sql: DbSql): Promise<TransitLeg
     }[]
   >`
     SELECT DISTINCT
-      route_id,
-      origin_stop_id,
-      dest_stop_id
-    FROM public.commute_legs
-    WHERE leg_type = 'transit'
-      AND route_id IS NOT NULL
-      AND origin_stop_id IS NOT NULL
-      AND dest_stop_id IS NOT NULL
-    ORDER BY route_id ASC, origin_stop_id ASC, dest_stop_id ASC
+      cl.route_id,
+      cl.origin_stop_id,
+      cl.dest_stop_id
+    FROM public.commute_legs AS cl
+    INNER JOIN public.commutes AS c
+      ON c.id = cl.commute_id
+    WHERE cl.leg_type = 'transit'
+      AND cl.route_id IS NOT NULL
+      AND cl.origin_stop_id IS NOT NULL
+      AND cl.dest_stop_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.authorized_users AS u
+        WHERE u.user_id = c.user_id
+          AND u.status <> 'active'
+      )
+    ORDER BY cl.route_id ASC, cl.origin_stop_id ASC, cl.dest_stop_id ASC
   `;
 
   return rows.map((row) => ({
@@ -162,8 +170,9 @@ export async function getActiveTransitLegTargets(sql: DbSql): Promise<TransitLeg
 
 /**
  * Returns distinct enabled transit leg tuples `(routeId, originStopId, destStopId)`
- * from `public.commute_legs` joined with enabled `public.commutes` that currently
- * have zero rows in `public.route_leg_profiles` for the specified active `snapshotId`.
+ * from `public.commute_legs` joined with enabled `public.commutes` across all active
+ * (non-suspended) users that currently have zero rows in `public.route_leg_profiles`
+ * for the specified active `snapshotId`.
  */
 export async function getMissingTransitLegTargets(
   sql: DbSql,
@@ -188,6 +197,12 @@ export async function getMissingTransitLegTargets(
       AND cl.route_id IS NOT NULL
       AND cl.origin_stop_id IS NOT NULL
       AND cl.dest_stop_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.authorized_users AS u
+        WHERE u.user_id = c.user_id
+          AND u.status <> 'active'
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM public.route_leg_profiles AS rlp

@@ -7,7 +7,7 @@ import {
   type InitialCommuteData,
   type InitialCommuteLegData
 } from "@/components/commute-builder-form";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import type {
   CatalogRouteItem,
   LegType,
@@ -104,7 +104,7 @@ export default async function EditCommutePage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 

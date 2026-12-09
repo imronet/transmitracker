@@ -11,7 +11,7 @@ import {
   type CommuteRow,
   type DbSql
 } from "@transmitracker/db";
-import { createWorkerTestDb } from "../testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import { TelegramBotClient, type TelegramUpdate } from "./api.js";
 import {
   MAX_CALLBACK_DATA_BYTES,
@@ -90,6 +90,7 @@ function createMockTelegramServer(queuedBatches: TelegramUpdate[][]): {
 function makeSampleCommute(overrides: Partial<CommuteRow> = {}): CommuteRow {
   return {
     id: "11111111-1111-4111-8111-111111111111",
+    user_id: DEFAULT_TEST_OWNER_ID,
     name: "Morning Office",
     target_arrival_sec: 8 * 3600,
     active_days_mask: 62, // L M X J V
@@ -395,6 +396,7 @@ describe("Telegram Interactive Commands, Parsing & Formatting (US-015)", () => {
 
     const planA: CommutePlanTodayRow = {
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      user_id: DEFAULT_TEST_OWNER_ID,
       commute_id: commuteA.id,
       service_date: "2026-07-14",
       computed_leave_at: new Date("2026-07-14T12:15:00.000Z"),
@@ -644,24 +646,26 @@ describe("Telegram Poller End-to-End Interactive Commands, Security & Callbacks 
     }
 
     const morningRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Morning Office', 28800, 62, 5, 1.40, true)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Morning Office', 28800, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const morningId = morningRes.rows[0]!.id;
 
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
        VALUES
-         ($1, 1, 'walk', NULL, NULL, NULL, 5.0),
-         ($1, 2, 'transit', 'R-H15', 'S-A', 'S-B', 25.0)`,
-      [morningId]
+         ($2::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($2::uuid, $1, 2, 'transit', 'R-H15', 'S-A', 'S-B', 25.0)`,
+      [morningId, DEFAULT_TEST_OWNER_ID]
     );
 
     const eveningRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Evening Office', 64800, 62, 5, 1.40, false)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Evening Office', 64800, 62, 5, 1.40, false)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const eveningId = eveningRes.rows[0]!.id;
 
@@ -1046,9 +1050,9 @@ describe("Telegram Poller End-to-End Interactive Commands, Security & Callbacks 
     );
     const channelId = channelRes.rows[0]!.id;
     await db.query(
-      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
-       VALUES ($1, $2::uuid, '{"stage":"t30"}'::jsonb, '2026-07-14T11:30:00.000Z'::timestamptz)`,
-      [`${morningId}:2026-07-14:t30:${channelId}`, channelId]
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for)
+       VALUES ($3::uuid, $1, $2::uuid, '{"stage":"t30"}'::jsonb, '2026-07-14T11:30:00.000Z'::timestamptz)`,
+      [`${morningId}:2026-07-14:t30:${channelId}`, channelId, DEFAULT_TEST_OWNER_ID]
     );
 
     const fixedNow = new Date("2026-07-14T11:00:00.000Z"); // Tue 06:00 COT
@@ -1510,8 +1514,8 @@ describe("Telegram /llegada Forward ETA Command & Callbacks (US-020)", () => {
 
     // Seed verified Telegram channel, tracked route, commute, legs, and profile
     await db.exec(`
-      INSERT INTO public.notification_channels (type, active, verified, destination_json)
-      VALUES ('telegram', true, true, '{"chat_id": "${verifiedChatId}"}'::jsonb);
+      INSERT INTO public.notification_channels (user_id, type, active, verified, destination_json)
+      VALUES ('${DEFAULT_TEST_OWNER_ID}'::uuid, 'telegram', true, true, '{"chat_id": "${verifiedChatId}"}'::jsonb);
 
       INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
       VALUES ('R-US020', 'GG536', ARRAY['GG536'], 'zonal_urbano');
@@ -1521,25 +1525,25 @@ describe("Telegram /llegada Forward ETA Command & Callbacks (US-020)", () => {
     `);
 
     const commuteRes = await db.query<{ id: string }>(`
-      INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-      VALUES ('Morning Office', 28800, 62, 5, 1.40, true)
+      INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+      VALUES ('${DEFAULT_TEST_OWNER_ID}'::uuid, 'Morning Office', 28800, 62, 5, 1.40, true)
       RETURNING id
     `);
     const commuteId = commuteRes.rows[0]!.id;
 
     await db.query(
       `
-      INSERT INTO public.commute_legs (commute_id, seq, leg_type, default_minutes)
-      VALUES ($1, 1, 'walk', 5)
+      INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, default_minutes)
+      VALUES ($2::uuid, $1, 1, 'walk', 5)
     `,
-      [commuteId]
+      [commuteId, DEFAULT_TEST_OWNER_ID]
     );
     await db.query(
       `
-      INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-      VALUES ($1, 2, 'transit', 'R-US020', 'S-A', 'S-B', 15)
+      INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+      VALUES ($2::uuid, $1, 2, 'transit', 'R-US020', 'S-A', 'S-B', 15)
     `,
-      [commuteId]
+      [commuteId, DEFAULT_TEST_OWNER_ID]
     );
 
     await db.exec(`
@@ -1703,5 +1707,315 @@ describe("Telegram /llegada Forward ETA Command & Callbacks (US-020)", () => {
 
     const answers = ownerServer.calls.filter((c) => c.method === "answerCallbackQuery");
     assert.equal(answers.length, 3);
+  });
+});
+
+describe("US-021 Multi-Tenant Telegram chat_id -> user_id Isolation", () => {
+  let db: PGlite;
+  let sql: DbSql;
+
+  before(async () => {
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  it("strictly scopes /hoy, /rutas, /hora, /notif, /llegada, interactive callbacks, and 1-tap check-ins to chat_id owner and rejects cross-user IDs", async () => {
+    const userA = DEFAULT_TEST_OWNER_ID;
+    const userB = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const fixedNow = new Date("2026-07-14T11:30:00.000Z"); // Tue 06:30 COT
+
+    await db.query(
+      `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+       VALUES ($1::uuid, 'member-telegram@example.test', 'member', 'active', 5)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userB]
+    );
+
+    await db.exec(`
+      INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+      VALUES ('R-MT', 'B11', ARRAY['B11'], 'troncal');
+      INSERT INTO public.tracked_stops (stop_id, name, lat, lon)
+      VALUES ('S-MT1', 'Portal Norte', 4.75, -74.04), ('S-MT2', 'Calle 72', 4.65, -74.06);
+      INSERT INTO public.route_leg_profiles (
+        route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket,
+        operates, sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec
+      ) VALUES
+        ('R-MT', 'S-MT1', 'S-MT2', 'weekday', 6, true, 6, 20, 14400, 82800),
+        ('R-MT', 'S-MT1', 'S-MT2', 'weekday', 7, true, 6, 20, 14400, 82800),
+        ('R-MT', 'S-MT1', 'S-MT2', 'weekday', 8, true, 6, 20, 14400, 82800);
+    `);
+
+    // Distinct verified Telegram chats for User A and User B
+    await db.query(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES
+         ($1::uuid, 'telegram', '{"chat_id":"810001"}'::jsonb, true, true),
+         ($2::uuid, 'telegram', '{"chat_id":"820002"}'::jsonb, true, true)`,
+      [userA, userB]
+    );
+
+    const commARes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'UserA Alpha', 28800, 62, 5, 1.40, true) RETURNING id`,
+      [userA]
+    );
+    const commBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'UserB Secret', 32400, 62, 5, 1.40, true) RETURNING id`,
+      [userB]
+    );
+    const commAId = commARes.rows[0]!.id;
+    const commBId = commBRes.rows[0]!.id;
+
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1::uuid, $2::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1::uuid, $2::uuid, 2, 'transit', 'R-MT', 'S-MT1', 'S-MT2', 20.0),
+         ($3::uuid, $4::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($3::uuid, $4::uuid, 2, 'transit', 'R-MT', 'S-MT1', 'S-MT2', 20.0)`,
+      [userA, commAId, userB, commBId]
+    );
+
+    const planBRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commute_plans_today (user_id, commute_id, service_date, computed_leave_at, mode, breakdown_json)
+       VALUES ($1::uuid, $2::uuid, '2026-07-14', '2026-07-14T13:15:00.000Z'::timestamptz, 'theoretical_schedule', '{"serviceDay":{"dayGroup":"weekday"}}'::jsonb)
+       RETURNING id`,
+      [userB, commBId]
+    );
+    const planBId = planBRes.rows[0]!.id;
+
+    const chatA = { id: 810001, type: "private" };
+    const chatB = { id: 820002, type: "private" };
+
+    // 1. User A runs commands + cross-tenant /hora, /notif, forged interactive callbacks, and forged 1-tap check-in callbacks targeting User B
+    const userAAttackUpdates: TelegramUpdate[] = [
+      {
+        update_id: 5001,
+        message: { message_id: 1, chat: chatA, date: 1700000001, text: "/rutas" }
+      },
+      {
+        update_id: 5002,
+        message: { message_id: 2, chat: chatA, date: 1700000002, text: "/hoy" }
+      },
+      {
+        update_id: 5003,
+        message: { message_id: 3, chat: chatA, date: 1700000003, text: "/notif" }
+      },
+      {
+        update_id: 5004,
+        message: { message_id: 4, chat: chatA, date: 1700000004, text: "/llegada" }
+      },
+      {
+        update_id: 5005,
+        message: { message_id: 5, chat: chatA, date: 1700000005, text: "/hora UserB Secret 07:00" }
+      },
+      {
+        update_id: 5006,
+        message: { message_id: 6, chat: chatA, date: 1700000006, text: "/notif UserB Secret 10" }
+      },
+      {
+        update_id: 5007,
+        callback_query: {
+          id: "cb-cross-tgl",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 10, chat: chatA, date: 1700000007 },
+          data: encodeInteractiveCallbackData({ type: "commute_toggle", commuteId: commBId })
+        }
+      },
+      {
+        update_id: 5008,
+        callback_query: {
+          id: "cb-cross-adj",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 10, chat: chatA, date: 1700000008 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_adjust_arrival",
+            commuteId: commBId,
+            deltaMin: -15
+          })
+        }
+      },
+      {
+        update_id: 5009,
+        callback_query: {
+          id: "cb-cross-plan",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 10, chat: chatA, date: 1700000009 },
+          data: encodeInteractiveCallbackData({ type: "commute_plan", commuteId: commBId })
+        }
+      },
+      {
+        update_id: 5010,
+        callback_query: {
+          id: "cb-cross-nadj",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 10, chat: chatA, date: 1700000010 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_adjust_alert_lead",
+            commuteId: commBId,
+            deltaMin: -5
+          })
+        }
+      },
+      {
+        update_id: 5011,
+        callback_query: {
+          id: "cb-cross-eta",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 10, chat: chatA, date: 1700000011 },
+          data: encodeInteractiveCallbackData({
+            type: "commute_eta",
+            commuteId: commBId,
+            departureSec: null
+          })
+        }
+      },
+      {
+        update_id: 5012,
+        callback_query: {
+          id: "cb-cross-checkin-dep",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 11, chat: chatA, date: 1700000012 },
+          data: encodeCallbackData({ type: "departed", planId: planBId })
+        }
+      },
+      {
+        update_id: 5013,
+        callback_query: {
+          id: "cb-cross-checkin-board",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 11, chat: chatA, date: 1700000013 },
+          data: encodeCallbackData({ type: "boarded", planId: planBId, seq: 2 })
+        }
+      },
+      {
+        update_id: 5014,
+        callback_query: {
+          id: "cb-cross-checkin-alight",
+          from: { id: 810001, is_bot: false, first_name: "UserA" },
+          message: { message_id: 11, chat: chatA, date: 1700000014 },
+          data: encodeCallbackData({ type: "alighted", planId: planBId, seq: 2 })
+        }
+      }
+    ];
+
+    const serverA = createMockTelegramServer([userAAttackUpdates]);
+    const apiA = new TelegramBotClient({ token: "test-token", fetchFn: serverA.fetchFn });
+
+    const resA = await runTelegramPollOnce({
+      sql,
+      api: apiA,
+      workerName: "us021-poller-a",
+      pollTimeoutSec: 1,
+      now: () => fixedNow
+    });
+    assert.equal(resA.commandsHandledCount, 6);
+    assert.equal(resA.calibrationsRecordedCount, 0);
+
+    // None of User A's replies may ever leak User B's commute name (except echoing User A's own invalid query)
+    const readCmdReplies = serverA.calls
+      .filter((c) => c.method === "sendMessage")
+      .slice(0, 4);
+    assert.equal(readCmdReplies.length, 4);
+    for (const msg of readCmdReplies) {
+      const text = String(msg.body.text);
+      assert.match(text, /UserA Alpha/);
+      assert.doesNotMatch(text, /UserB Secret/);
+    }
+
+    // Cross-tenant 1-tap check-in callbacks MUST be rejected with "Trip plan not found."
+    const checkinAnswers = serverA.calls.filter(
+      (c) =>
+        c.method === "answerCallbackQuery" &&
+        String(c.body.callback_query_id).startsWith("cb-cross-checkin-")
+    );
+    assert.equal(checkinAnswers.length, 3);
+    for (const ans of checkinAnswers) {
+      assert.equal(ans.body.text, "Trip plan not found.");
+    }
+
+    // Cross-tenant interactive commute callbacks MUST be rejected with "Viaje no encontrado."
+    const interactiveAnswers = serverA.calls.filter(
+      (c) =>
+        c.method === "answerCallbackQuery" &&
+        !String(c.body.callback_query_id).startsWith("cb-cross-checkin-")
+    );
+    assert.equal(interactiveAnswers.length, 5);
+    for (const ans of interactiveAnswers) {
+      assert.equal(ans.body.text, "Viaje no encontrado.");
+    }
+
+    // Verify User B's commute, check-ins, and observations are 100% untouched
+    const commBAfter = await db.query<{
+      enabled: boolean;
+      target_arrival_sec: number;
+      alert_lead_min: number;
+    }>(
+      `SELECT enabled, target_arrival_sec, alert_lead_min FROM public.commutes WHERE id = $1::uuid`,
+      [commBId]
+    );
+    assert.equal(commBAfter.rows[0]!.enabled, true);
+    assert.equal(commBAfter.rows[0]!.target_arrival_sec, 32400);
+    assert.equal(commBAfter.rows[0]!.alert_lead_min, 30);
+
+    const checkinsB = await db.query(
+      `SELECT id FROM public.trip_checkins WHERE plan_id = $1::uuid`,
+      [planBId]
+    );
+    assert.equal(checkinsB.rows.length, 0);
+
+    const obsB = await db.query(
+      `SELECT id FROM public.leg_observations WHERE user_id = $1::uuid`,
+      [userB]
+    );
+    assert.equal(obsB.rows.length, 0);
+
+    // 2. User B CAN inspect own commutes and record check-ins on own plan
+    const userBUpdates: TelegramUpdate[] = [
+      {
+        update_id: 6001,
+        message: { message_id: 20, chat: chatB, date: 1700000020, text: "/rutas" }
+      },
+      {
+        update_id: 6002,
+        callback_query: {
+          id: "cb-userb-dep",
+          from: { id: 820002, is_bot: false, first_name: "UserB" },
+          message: { message_id: 21, chat: chatB, date: 1700000021 },
+          data: encodeCallbackData({ type: "departed", planId: planBId })
+        }
+      }
+    ];
+    const serverB = createMockTelegramServer([userBUpdates]);
+    const apiB = new TelegramBotClient({ token: "test-token", fetchFn: serverB.fetchFn });
+
+    const resB = await runTelegramPollOnce({
+      sql,
+      api: apiB,
+      workerName: "us021-poller-b",
+      pollTimeoutSec: 1,
+      now: () => fixedNow
+    });
+    assert.equal(resB.commandsHandledCount, 1);
+    assert.equal(resB.callbacksHandledCount, 1);
+
+    const rutasB = serverB.calls.find((c) => c.method === "sendMessage");
+    assert.ok(rutasB);
+    assert.match(String(rutasB.body.text), /UserB Secret/);
+    assert.doesNotMatch(String(rutasB.body.text), /UserA Alpha/);
+
+    const checkinsBAfter = await db.query<{ user_id: string; event_key: string }>(
+      `SELECT user_id, event_key FROM public.trip_checkins WHERE plan_id = $1::uuid`,
+      [planBId]
+    );
+    assert.equal(checkinsBAfter.rows.length, 1);
+    assert.equal(checkinsBAfter.rows[0]!.user_id, userB);
+    assert.equal(checkinsBAfter.rows[0]!.event_key, "departed");
   });
 });

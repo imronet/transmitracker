@@ -43,6 +43,7 @@ export interface TelegramPairingChatInfo {
 }
 
 export interface RecordTripCheckinInput {
+  userId?: string | undefined;
   planId: string;
   eventKey: string;
   legId?: string | null | undefined;
@@ -72,6 +73,7 @@ export interface PlanCheckinContext {
 }
 
 export interface RecordLegObservationInput {
+  userId?: string | undefined;
   planId?: string | null | undefined;
   legId: string;
   dayGroup: DayGroup;
@@ -127,15 +129,36 @@ function roundPositiveMinutes(value: number, fieldName: string): number {
 
 /**
  * Generates a cryptographically random one-time pairing code and persists ONLY
- * its SHA-256 hash and expiration timestamp in `public.notification_channels`.
+ * its SHA-256 hash and expiration timestamp in `public.notification_channels`
+ * bound to `userId` (or the active owner in `public.authorized_users` when omitted).
  */
 export async function createTelegramPairingRequest(
   sql: DbSql,
   ttlMinutes = DEFAULT_PAIRING_TTL_MINUTES,
-  now: Date = new Date()
+  now: Date = new Date(),
+  userId?: string
 ): Promise<TelegramPairingRequest> {
   if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0) {
     throw new RangeError(`ttlMinutes must be a positive finite number, received: ${String(ttlMinutes)}`);
+  }
+
+  let resolvedUserId = userId?.trim() || null;
+  if (resolvedUserId === null) {
+    const ownerRows = await sql<{ user_id: string }[]>`
+      SELECT user_id
+      FROM public.authorized_users
+      WHERE role = 'owner'
+        AND status = 'active'
+      ORDER BY created_at ASC, user_id ASC
+      LIMIT 1
+    `;
+    resolvedUserId = ownerRows[0]?.user_id ?? null;
+  }
+
+  if (resolvedUserId === null) {
+    throw new Error(
+      "Cannot create Telegram pairing request: provide userId or seed an active owner in public.authorized_users."
+    );
   }
 
   const pairingCode = generatePairingCode(PAIRING_CODE_LENGTH);
@@ -145,6 +168,7 @@ export async function createTelegramPairingRequest(
 
   const rows = await sql<{ id: string }[]>`
     INSERT INTO public.notification_channels (
+      user_id,
       type,
       destination_json,
       pairing_code_hash,
@@ -154,6 +178,7 @@ export async function createTelegramPairingRequest(
       updated_at
     )
     VALUES (
+      ${resolvedUserId}::uuid,
       'telegram',
       '{}'::jsonb,
       ${pairingCodeHash},
@@ -180,6 +205,10 @@ export async function createTelegramPairingRequest(
 /**
  * Completes a one-time Telegram pairing request by comparing the SHA-256 hash of
  * `rawCode` against unexpired unverified Telegram channels using `crypto.timingSafeEqual`.
+ * Enforces strict multi-tenant chat ownership:
+ * - Rejects pairing if `chatId` is already verified and active for a DIFFERENT `user_id`.
+ * - Deactivates any prior active verified Telegram channel for the SAME `user_id` and `chatId`
+ *   before activating the new channel so re-pairing never collides on the unique index.
  * Atomically marks the channel verified, stores chat metadata in `destination_json`,
  * and clears `pairing_code_hash` and `pairing_expires_at` so the code cannot be replayed.
  */
@@ -199,67 +228,130 @@ export async function completeTelegramPairing(
   const candidateBuf = Buffer.from(candidateHashHex, "hex");
   const nowIso = now.toISOString();
 
-  const candidates = await sql<NotificationChannelRow[]>`
-    SELECT *
-    FROM public.notification_channels
-    WHERE type = 'telegram'
-      AND verified = false
-      AND active = true
-      AND pairing_code_hash IS NOT NULL
-      AND pairing_expires_at IS NOT NULL
-      AND pairing_expires_at > ${nowIso}::timestamptz
-    ORDER BY updated_at DESC, id ASC
-  `;
+  const execute = async (tx: DbSql): Promise<NotificationChannelRow | null> => {
+    const candidates = await tx<NotificationChannelRow[]>`
+      SELECT nc.*
+      FROM public.notification_channels AS nc
+      WHERE nc.type = 'telegram'
+        AND nc.verified = false
+        AND nc.active = true
+        AND nc.pairing_code_hash IS NOT NULL
+        AND nc.pairing_expires_at IS NOT NULL
+        AND nc.pairing_expires_at > ${nowIso}::timestamptz
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.authorized_users AS u
+          WHERE u.user_id = nc.user_id
+            AND u.status <> 'active'
+        )
+      ORDER BY nc.updated_at DESC, nc.id ASC
+    `;
 
-  let matched: NotificationChannelRow | null = null;
-  for (const row of candidates) {
-    const storedHash = row.pairing_code_hash;
-    if (storedHash === null || !SHA256_HEX_PATTERN.test(storedHash)) {
-      continue;
+    let matched: NotificationChannelRow | null = null;
+    for (const row of candidates) {
+      const storedHash = row.pairing_code_hash;
+      if (storedHash === null || !SHA256_HEX_PATTERN.test(storedHash)) {
+        continue;
+      }
+      const storedBuf = Buffer.from(storedHash, "hex");
+      if (storedBuf.length === candidateBuf.length && timingSafeEqual(storedBuf, candidateBuf)) {
+        matched = row;
+        break;
+      }
     }
-    const storedBuf = Buffer.from(storedHash, "hex");
-    if (storedBuf.length === candidateBuf.length && timingSafeEqual(storedBuf, candidateBuf)) {
-      matched = row;
-      break;
+
+    if (!matched || matched.pairing_code_hash === null) {
+      return null;
     }
+
+    // Prevent cross-tenant Telegram chat hijacking: a verified active chat_id owned
+    // by another user cannot be bound to this user.
+    const existingForChat = await tx<{ id: string; user_id: string }[]>`
+      SELECT id, user_id
+      FROM public.notification_channels
+      WHERE type = 'telegram'
+        AND active = true
+        AND verified = true
+        AND (
+          CASE
+            WHEN jsonb_typeof(destination_json) = 'object'
+              THEN destination_json ->> 'chat_id'
+            WHEN jsonb_typeof(destination_json) = 'string'
+              AND left(btrim(destination_json #>> '{}'), 1) = '{'
+              THEN ((destination_json #>> '{}')::jsonb) ->> 'chat_id'
+            ELSE NULL
+          END
+        ) = ${normalizedChatId}
+    `;
+
+    for (const row of existingForChat) {
+      if (row.user_id !== matched.user_id) {
+        return null;
+      }
+    }
+
+    // Deactivate prior verified rows for the SAME user + chat_id so re-pairing succeeds cleanly
+    if (existingForChat.length > 0) {
+      await tx`
+        UPDATE public.notification_channels
+        SET active = false, updated_at = now()
+        WHERE user_id = ${matched.user_id}::uuid
+          AND id <> ${matched.id}::uuid
+          AND type = 'telegram'
+          AND active = true
+          AND verified = true
+          AND (
+            CASE
+              WHEN jsonb_typeof(destination_json) = 'object'
+                THEN destination_json ->> 'chat_id'
+              WHEN jsonb_typeof(destination_json) = 'string'
+                AND left(btrim(destination_json #>> '{}'), 1) = '{'
+                THEN ((destination_json #>> '{}')::jsonb) ->> 'chat_id'
+              ELSE NULL
+            END
+          ) = ${normalizedChatId}
+      `;
+    }
+
+    const destinationJson = toJsonbText({
+      chat_id: normalizedChatId,
+      username: chatInfo.username ?? null,
+      first_name: chatInfo.firstName ?? null,
+      paired_at: nowIso
+    });
+
+    const updated = await tx<NotificationChannelRow[]>`
+      UPDATE public.notification_channels
+      SET
+        verified = true,
+        active = true,
+        destination_json = (${destinationJson}::text)::jsonb,
+        pairing_code_hash = NULL,
+        pairing_expires_at = NULL,
+        last_error = NULL,
+        updated_at = now()
+      WHERE id = ${matched.id}::uuid
+        AND type = 'telegram'
+        AND verified = false
+        AND active = true
+        AND pairing_code_hash = ${matched.pairing_code_hash}
+        AND pairing_expires_at > ${nowIso}::timestamptz
+      RETURNING *
+    `;
+
+    const row = updated[0];
+    return row ? normalizeChannelRow(row) : null;
+  };
+
+  if (typeof (sql as unknown as { begin?: unknown }).begin === "function") {
+    return sql.begin(async (txSql) => execute(txSql as unknown as DbSql));
   }
-
-  if (!matched || matched.pairing_code_hash === null) {
-    return null;
-  }
-
-  const destinationJson = toJsonbText({
-    chat_id: normalizedChatId,
-    username: chatInfo.username ?? null,
-    first_name: chatInfo.firstName ?? null,
-    paired_at: nowIso
-  });
-
-  const updated = await sql<NotificationChannelRow[]>`
-    UPDATE public.notification_channels
-    SET
-      verified = true,
-      active = true,
-      destination_json = (${destinationJson}::text)::jsonb,
-      pairing_code_hash = NULL,
-      pairing_expires_at = NULL,
-      last_error = NULL,
-      updated_at = now()
-    WHERE id = ${matched.id}::uuid
-      AND type = 'telegram'
-      AND verified = false
-      AND active = true
-      AND pairing_code_hash = ${matched.pairing_code_hash}
-      AND pairing_expires_at > ${nowIso}::timestamptz
-    RETURNING *
-  `;
-
-  const row = updated[0];
-  return row ? normalizeChannelRow(row) : null;
+  return execute(sql);
 }
 
 /**
- * Finds an active and verified Telegram channel matching the given `chatId`.
+ * Finds an active and verified Telegram channel matching the given `chatId`
+ * for a non-suspended user.
  * Supports standard JSONB object rows and defensively tolerates legacy
  * double-serialized JSONB string rows during rollout.
  */
@@ -273,22 +365,28 @@ export async function findVerifiedTelegramChannelByChatId(
   }
 
   const rows = await sql<NotificationChannelRow[]>`
-    SELECT *
-    FROM public.notification_channels
-    WHERE type = 'telegram'
-      AND active = true
-      AND verified = true
+    SELECT nc.*
+    FROM public.notification_channels AS nc
+    WHERE nc.type = 'telegram'
+      AND nc.active = true
+      AND nc.verified = true
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.authorized_users AS u
+        WHERE u.user_id = nc.user_id
+          AND u.status <> 'active'
+      )
       AND (
         CASE
-          WHEN jsonb_typeof(destination_json) = 'object'
-            THEN destination_json ->> 'chat_id'
-          WHEN jsonb_typeof(destination_json) = 'string'
-            AND left(btrim(destination_json #>> '{}'), 1) = '{'
-            THEN ((destination_json #>> '{}')::jsonb) ->> 'chat_id'
+          WHEN jsonb_typeof(nc.destination_json) = 'object'
+            THEN nc.destination_json ->> 'chat_id'
+          WHEN jsonb_typeof(nc.destination_json) = 'string'
+            AND left(btrim(nc.destination_json #>> '{}'), 1) = '{'
+            THEN ((nc.destination_json #>> '{}')::jsonb) ->> 'chat_id'
           ELSE NULL
         END
       ) = ${normalizedChatId}
-    ORDER BY updated_at DESC, id ASC
+    ORDER BY nc.updated_at DESC, nc.id ASC
     LIMIT 1
   `;
   const row = rows[0];
@@ -297,19 +395,26 @@ export async function findVerifiedTelegramChannelByChatId(
 
 /**
  * Re-verifies directly against the database that a Telegram channel is still
- * `active = true` and `verified = true` right before outbound delivery.
+ * `active = true`, `verified = true`, and belongs to a non-suspended user
+ * right before outbound delivery.
  */
 export async function getVerifiedTelegramChannelById(
   sql: DbSql,
   channelId: string
 ): Promise<NotificationChannelRow | null> {
   const rows = await sql<NotificationChannelRow[]>`
-    SELECT *
-    FROM public.notification_channels
-    WHERE id = ${channelId}::uuid
-      AND type = 'telegram'
-      AND active = true
-      AND verified = true
+    SELECT nc.*
+    FROM public.notification_channels AS nc
+    WHERE nc.id = ${channelId}::uuid
+      AND nc.type = 'telegram'
+      AND nc.active = true
+      AND nc.verified = true
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.authorized_users AS u
+        WHERE u.user_id = nc.user_id
+          AND u.status <> 'active'
+      )
     LIMIT 1
   `;
   const row = rows[0];
@@ -328,9 +433,11 @@ export async function recordTripCheckin(
   const legId = input.legId ?? null;
   const recordedAtIso = (input.recordedAt ?? new Date()).toISOString();
   const callbackId = input.telegramCallbackId ?? null;
+  const explicitUserId = input.userId ?? null;
 
   const insertedRows = await sql<TripCheckinRow[]>`
     INSERT INTO public.trip_checkins (
+      user_id,
       plan_id,
       event_key,
       leg_id,
@@ -338,6 +445,10 @@ export async function recordTripCheckin(
       telegram_callback_id
     )
     VALUES (
+      COALESCE(
+        ${explicitUserId}::uuid,
+        (SELECT p.user_id FROM public.commute_plans_today AS p WHERE p.id = ${input.planId}::uuid)
+      ),
       ${input.planId}::uuid,
       ${input.eventKey},
       ${legId}::uuid,
@@ -371,11 +482,23 @@ export async function recordTripCheckin(
 
 /**
  * Lists all recorded check-ins for a daily commute plan ordered chronologically.
+ * When `userId` is provided, strictly scopes results to that user.
  */
 export async function listTripCheckins(
   sql: DbSql,
-  planId: string
+  planId: string,
+  userId?: string
 ): Promise<TripCheckinRow[]> {
+  if (userId !== undefined) {
+    return sql<TripCheckinRow[]>`
+      SELECT *
+      FROM public.trip_checkins
+      WHERE plan_id = ${planId}::uuid
+        AND user_id = ${userId}::uuid
+      ORDER BY recorded_at ASC, id ASC
+    `;
+  }
+
   return sql<TripCheckinRow[]>`
     SELECT *
     FROM public.trip_checkins
@@ -387,31 +510,55 @@ export async function listTripCheckins(
 /**
  * Loads the daily plan, commute name, ordered commute legs, tracked route labels,
  * and matching `route_leg_profiles` for a check-in callback.
+ * When `userId` is provided, strictly verifies the plan and commute belong to `userId`.
  */
 export async function getPlanContextForCheckin(
   sql: DbSql,
-  planId: string
+  planId: string,
+  userId?: string
 ): Promise<PlanCheckinContext | null> {
   interface PlanJoinRow extends CommutePlanTodayRow {
     commute_name: string;
   }
 
-  const planRows = await sql<PlanJoinRow[]>`
-    SELECT
-      p.id,
-      p.commute_id,
-      p.service_date::text AS service_date,
-      p.computed_leave_at,
-      p.mode,
-      p.breakdown_json,
-      p.updated_at,
-      c.name AS commute_name
-    FROM public.commute_plans_today AS p
-    INNER JOIN public.commutes AS c
-      ON c.id = p.commute_id
-    WHERE p.id = ${planId}::uuid
-    LIMIT 1
-  `;
+  const planRows =
+    userId !== undefined
+      ? await sql<PlanJoinRow[]>`
+          SELECT
+            p.id,
+            p.user_id,
+            p.commute_id,
+            p.service_date::text AS service_date,
+            p.computed_leave_at,
+            p.mode,
+            p.breakdown_json,
+            p.updated_at,
+            c.name AS commute_name
+          FROM public.commute_plans_today AS p
+          INNER JOIN public.commutes AS c
+            ON c.id = p.commute_id
+          WHERE p.id = ${planId}::uuid
+            AND p.user_id = ${userId}::uuid
+            AND c.user_id = ${userId}::uuid
+          LIMIT 1
+        `
+      : await sql<PlanJoinRow[]>`
+          SELECT
+            p.id,
+            p.user_id,
+            p.commute_id,
+            p.service_date::text AS service_date,
+            p.computed_leave_at,
+            p.mode,
+            p.breakdown_json,
+            p.updated_at,
+            c.name AS commute_name
+          FROM public.commute_plans_today AS p
+          INNER JOIN public.commutes AS c
+            ON c.id = p.commute_id
+          WHERE p.id = ${planId}::uuid
+          LIMIT 1
+        `;
 
   const planRow = planRows[0];
   if (!planRow) {
@@ -429,7 +576,7 @@ export async function getPlanContextForCheckin(
   if (isDayGroup(embeddedDayGroup)) {
     dayGroup = embeddedDayGroup;
   } else {
-    const rawOverrides = await listHolidayOverrides(sql);
+    const rawOverrides = await listHolidayOverrides(sql, planRow.user_id);
     const overrides: HolidayOverride[] = rawOverrides.map((row) => ({
       holidayDate: row.holiday_date,
       isHoliday: row.is_holiday,
@@ -443,6 +590,7 @@ export async function getPlanContextForCheckin(
     SELECT *
     FROM public.commute_legs
     WHERE commute_id = ${planRow.commute_id}::uuid
+      AND user_id = ${planRow.user_id}::uuid
     ORDER BY seq ASC
   `;
 
@@ -514,6 +662,7 @@ export async function getPlanContextForCheckin(
 
   const plan: CommutePlanTodayRow = {
     id: planRow.id,
+    user_id: planRow.user_id,
     commute_id: planRow.commute_id,
     service_date: planRow.service_date,
     computed_leave_at: planRow.computed_leave_at,
@@ -538,6 +687,7 @@ export async function getPlanContextForCheckin(
  * `recomputeCalibrationFromHistory()` from `@transmitracker/core`, and atomically upserts
  * `public.leg_calibration_state` with exact `n_valid`, `ewma_bias_min`, `robust_sigma_min`,
  * and `rolling_p85_min`.
+ * Enforces `user_id` ownership whenever `input.userId` is provided.
  */
 export async function recordLegObservationAndRecalibrate(
   sql: DbSql,
@@ -553,10 +703,25 @@ export async function recordLegObservationAndRecalibrate(
   const planId = input.planId ?? null;
 
   const execute = async (tx: DbSql): Promise<RecordLegObservationResult> => {
+    const legOwnerRows = await tx<{ user_id: string }[]>`
+      SELECT user_id
+      FROM public.commute_legs
+      WHERE id = ${input.legId}::uuid
+      LIMIT 1
+    `;
+    const legOwnerUserId = legOwnerRows[0]?.user_id;
+    if (!legOwnerUserId) {
+      throw new Error(`Commute leg ${input.legId} not found.`);
+    }
+    if (input.userId !== undefined && legOwnerUserId !== input.userId) {
+      throw new Error(`Unauthorized: commute leg ${input.legId} does not belong to user ${input.userId}.`);
+    }
+
     const historyRows = await tx<LegObservationRow[]>`
       SELECT *
       FROM public.leg_observations
       WHERE leg_id = ${input.legId}::uuid
+        AND user_id = ${legOwnerUserId}::uuid
         AND day_group = ${input.dayGroup}
         AND hour_bucket = ${input.hourBucket}
       ORDER BY recorded_at ASC, id ASC
@@ -580,6 +745,7 @@ export async function recordLegObservationAndRecalibrate(
 
     const insertedObsRows = await tx<LegObservationRow[]>`
       INSERT INTO public.leg_observations (
+        user_id,
         plan_id,
         leg_id,
         day_group,
@@ -590,6 +756,7 @@ export async function recordLegObservationAndRecalibrate(
         recorded_at
       )
       VALUES (
+        ${legOwnerUserId}::uuid,
         ${planId}::uuid,
         ${input.legId}::uuid,
         ${input.dayGroup},
@@ -616,6 +783,7 @@ export async function recordLegObservationAndRecalibrate(
 
     const upsertedStateRows = await tx<LegCalibrationStateRow[]>`
       INSERT INTO public.leg_calibration_state (
+        user_id,
         leg_id,
         day_group,
         hour_bucket,
@@ -626,6 +794,7 @@ export async function recordLegObservationAndRecalibrate(
         updated_at
       )
       VALUES (
+        ${legOwnerUserId}::uuid,
         ${input.legId}::uuid,
         ${input.dayGroup},
         ${input.hourBucket},

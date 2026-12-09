@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { toBogotaDateParts } from "@transmitracker/core";
 import { HolidaysManager } from "@/components/holidays-manager";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import type { HolidayOverrideRecord } from "@/lib/holidays";
 import { createTranslator } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function HolidaysPage() {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 

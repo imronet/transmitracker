@@ -4,7 +4,9 @@ import {
   computeMedian,
   resolveServiceDay,
   toBogotaDateParts,
-  type HolidayOverride
+  type DayGroup,
+  type HolidayOverride,
+  type ServiceDayInfo
 } from "@transmitracker/core";
 import {
   buildGtfsRtTelemetryKey,
@@ -992,15 +994,32 @@ export async function runGtfsRtMonitorTick(
   const serviceDate = bogota.isoDate;
 
   const rawOverrides = await listHolidayOverrides(deps.sql);
-  const holidayOverrides: HolidayOverride[] = rawOverrides.map((row) => ({
-    holidayDate: row.holiday_date,
-    isHoliday: row.is_holiday,
-    reason: row.reason,
-    cicloviaOverride: row.ciclovia_override
-  }));
+  const overridesByUserId = new Map<string, HolidayOverride[]>();
+  for (const row of rawOverrides) {
+    const list = overridesByUserId.get(row.user_id) ?? [];
+    list.push({
+      holidayDate: row.holiday_date,
+      isHoliday: row.is_holiday,
+      reason: row.reason,
+      cicloviaOverride: row.ciclovia_override
+    });
+    overridesByUserId.set(row.user_id, list);
+  }
 
-  const serviceDay = resolveServiceDay(serviceDate, holidayOverrides);
-  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate);
+  const defaultServiceDay = resolveServiceDay(serviceDate, []);
+  const serviceDayByUserId = new Map<string, ServiceDayInfo>();
+  const distinctDayGroups = new Set<DayGroup>([defaultServiceDay.dayGroup]);
+  for (const [userId, userOverrides] of overridesByUserId.entries()) {
+    const userServiceDay = resolveServiceDay(serviceDate, userOverrides);
+    serviceDayByUserId.set(userId, userServiceDay);
+    distinctDayGroups.add(userServiceDay.dayGroup);
+  }
+
+  const ctx = await loadEvaluationContext(
+    deps.sql,
+    Array.from(distinctDayGroups),
+    serviceDate
+  );
   const skippedCommuteIds = new Set<string>(ctx.skippedCommuteIds);
   const profileMap = buildProfileSnapshotMap(ctx.legProfiles);
   const calibrationMap = buildCalibrationSnapshotMap(ctx.calibrationStates);
@@ -1017,7 +1036,10 @@ export async function runGtfsRtMonitorTick(
     if (skippedCommuteIds.has(commute.id)) {
       continue;
     }
-    if (!isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek)) {
+    const userOverrides = overridesByUserId.get(commute.user_id) ?? [];
+    const userServiceDay = serviceDayByUserId.get(commute.user_id) ?? defaultServiceDay;
+
+    if (!isCommuteActiveOnDay(commute.active_days_mask, userServiceDay.dayOfWeek)) {
       continue;
     }
 
@@ -1030,7 +1052,7 @@ export async function runGtfsRtMonitorTick(
       {
         targetArrivalSec: commute.target_arrival_sec,
         serviceDate,
-        holidayOverrides,
+        holidayOverrides: userOverrides,
         legs: mapped.legs,
         safetyMarginMin: commute.safety_margin_min,
         zSkew: Number(commute.z_skew)

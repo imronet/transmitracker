@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireAuthorizedOwnerApi } from "@/lib/auth";
+import { requireAuthorizedUserApi } from "@/lib/auth";
 import {
   buildRouteSearchOrFilter,
   rankCatalogRoutes,
@@ -25,7 +25,7 @@ const MAX_RETURNED_ROUTES = 25;
 const CANDIDATE_FETCH_LIMIT = 100;
 
 export async function GET(request: NextRequest) {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return NextResponse.json(
       { error: auth.error },

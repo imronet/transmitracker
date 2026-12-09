@@ -40,9 +40,19 @@ function parseTtlMinutes(
   return DEFAULT_PAIRING_TTL_MINUTES;
 }
 
+function parseOptionalUserId(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--user-id" && argv[i + 1]) {
+      return argv[i + 1]!.trim();
+    }
+  }
+  return undefined;
+}
+
 /**
- * Generates a one-time Telegram pairing code from the CLI so the single owner
- * can verify their Telegram chat via `/pair <CODE>` before the Sprint 3 PWA exists.
+ * Generates a one-time Telegram pairing code from the CLI so an authorized user
+ * (defaults to the active owner when `--user-id` is omitted) can verify their
+ * Telegram chat via `/pair <CODE>`.
  */
 export async function runPairTelegramCli(
   options: PairTelegramCliOptions = {}
@@ -52,6 +62,7 @@ export async function runPairTelegramCli(
   const write = options.write ?? ((line: string) => process.stdout.write(`${line}\n`));
 
   const ttlMinutes = parseTtlMinutes(argv, env);
+  const userId = parseOptionalUserId(argv);
   let ownedSql: DbSql | null = null;
   let sql = options.sql;
 
@@ -68,7 +79,7 @@ export async function runPairTelegramCli(
   }
 
   try {
-    const request = await createTelegramPairingRequest(sql, ttlMinutes);
+    const request = await createTelegramPairingRequest(sql, ttlMinutes, new Date(), userId);
     write("Telegram pairing request created.");
     write(`Channel ID: ${request.channelId}`);
     write(`Expires at: ${request.expiresAt.toISOString()}`);

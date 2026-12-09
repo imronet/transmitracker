@@ -23,6 +23,7 @@ function normalizeChannelRow(row: NotificationChannelRow): NotificationChannelRo
 }
 
 export interface EnqueueNotificationInput {
+  userId?: string | undefined;
   dedupeKey: string;
   channelId: string;
   payloadJson: JsonObject;
@@ -41,9 +42,11 @@ export async function enqueueNotification(
   const maxAttempts = Math.max(1, Math.trunc(input.maxAttempts ?? 5));
   const payloadJson = toJsonbText(input.payloadJson);
   const scheduledForIso = input.scheduledFor.toISOString();
+  const explicitUserId = input.userId ?? null;
 
   const rows = await sql<NotificationOutboxRow[]>`
     INSERT INTO public.notification_outbox (
+      user_id,
       dedupe_key,
       channel_id,
       payload_json,
@@ -51,6 +54,10 @@ export async function enqueueNotification(
       max_attempts
     )
     VALUES (
+      COALESCE(
+        ${explicitUserId}::uuid,
+        (SELECT nc.user_id FROM public.notification_channels AS nc WHERE nc.id = ${input.channelId}::uuid)
+      ),
       ${input.dedupeKey},
       ${input.channelId}::uuid,
       (${payloadJson}::text)::jsonb,
@@ -239,17 +246,29 @@ export interface ReschedulePendingOutboxInput {
 export async function listPendingOutboxForCommuteDate(
   sql: DbSql,
   commuteId: string,
-  serviceDate: string
+  serviceDate: string,
+  userId?: string
 ): Promise<NotificationOutboxRow[]> {
   const prefix = `${commuteId}:${serviceDate}:`;
-  const rows = await sql<NotificationOutboxRow[]>`
-    SELECT *
-    FROM public.notification_outbox
-    WHERE status = 'pending'
-      AND sent_at IS NULL
-      AND left(dedupe_key, ${prefix.length}) = ${prefix}
-    ORDER BY scheduled_for ASC, created_at ASC, id ASC
-  `;
+  const rows =
+    userId !== undefined
+      ? await sql<NotificationOutboxRow[]>`
+          SELECT *
+          FROM public.notification_outbox
+          WHERE status = 'pending'
+            AND sent_at IS NULL
+            AND user_id = ${userId}::uuid
+            AND left(dedupe_key, ${prefix.length}) = ${prefix}
+          ORDER BY scheduled_for ASC, created_at ASC, id ASC
+        `
+      : await sql<NotificationOutboxRow[]>`
+          SELECT *
+          FROM public.notification_outbox
+          WHERE status = 'pending'
+            AND sent_at IS NULL
+            AND left(dedupe_key, ${prefix.length}) = ${prefix}
+          ORDER BY scheduled_for ASC, created_at ASC, id ASC
+        `;
   return rows.map(normalizeOutboxRow);
 }
 
@@ -321,15 +340,26 @@ export async function deletePendingOutboxRowsByIds(
 export async function deletePendingOutboxForCommuteDate(
   sql: DbSql,
   commuteId: string,
-  serviceDate: string
+  serviceDate: string,
+  userId?: string
 ): Promise<number> {
   const prefix = `${commuteId}:${serviceDate}:`;
-  const rows = await sql<{ id: string }[]>`
-    DELETE FROM public.notification_outbox
-    WHERE status = 'pending'
-      AND sent_at IS NULL
-      AND left(dedupe_key, ${prefix.length}) = ${prefix}
-    RETURNING id
-  `;
+  const rows =
+    userId !== undefined
+      ? await sql<{ id: string }[]>`
+          DELETE FROM public.notification_outbox
+          WHERE status = 'pending'
+            AND sent_at IS NULL
+            AND user_id = ${userId}::uuid
+            AND left(dedupe_key, ${prefix.length}) = ${prefix}
+          RETURNING id
+        `
+      : await sql<{ id: string }[]>`
+          DELETE FROM public.notification_outbox
+          WHERE status = 'pending'
+            AND sent_at IS NULL
+            AND left(dedupe_key, ${prefix.length}) = ${prefix}
+          RETURNING id
+        `;
   return rows.length;
 }

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CommuteCardActions } from "@/components/commute-card-actions";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import {
   DAY_OF_WEEK_SPECS,
   secondsToClock,
@@ -78,7 +78,7 @@ function profileTupleKey(routeId: string, originStopId: string, destStopId: stri
 }
 
 export default async function CommutesPage() {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 
