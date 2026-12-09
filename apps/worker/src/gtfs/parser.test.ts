@@ -10,6 +10,8 @@ import {
 } from "@transmitracker/core";
 import {
   classifyTransitSystem,
+  comparePatternCandidates,
+  extractLegProfilesFromGtfsZip,
   extractRiderCodes,
   parseCsvLine,
   parseGtfsZip
@@ -369,6 +371,280 @@ describe("GTFS streaming parser and profile aggregator (US-006)", () => {
       assert.equal(cableH6.schedRuntimeMin, 13);
       assert.equal(cableH6.firstDepSec, 21600); // 06:00:00
       assert.equal(cableH6.lastDepSec, 24900); // 06:55:00
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("BUG-002: selects full canonical stop pattern over early short-turn trips and aggregates both patterns into leg profiles", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-bug002-"));
+    try {
+      const zipPath = path.join(tmpDir, "multi-pattern-gtfs.zip");
+
+      const routesCsv = [
+        "route_id,route_short_name,route_long_name,route_desc,route_type,route_color",
+        '11853,4,"Portal Sur",Troncal,3,E30613'
+      ].join("\n");
+
+      const stopsCsv = [
+        "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station",
+        "S1,61215,Heroes,4.6682,-74.0603,",
+        "S2,61220,Calle 72,4.6584,-74.0628,",
+        "S3,61558,Campin-UAN,4.6458,-74.0785,",
+        "S4,61578,Paloquemao,4.6169,-74.0897,",
+        "S5,73814,Ricaurte,4.6130,-74.0928,",
+        "S6,61765,Santa Isabel,4.6024,-74.1038,",
+        "S7,61740,Madelena,4.5961,-74.1548,",
+        "S8,62011,Portal Sur,4.5962,-74.1695,"
+      ].join("\n");
+
+      const calendarCsv = [
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+        "SVC-WK,1,1,1,1,1,0,0,20260101,20261231"
+      ].join("\n");
+
+      // Trip A (short-turn from Ricaurte -> Portal Sur) deliberately appears FIRST in trips.txt
+      // and stop_times.txt with empty direction_id (normalized to 0), mirroring Bogota Ruta 4.
+      const tripsCsv = [
+        "route_id,service_id,trip_id,trip_headsign,direction_id,shape_id",
+        "11853,SVC-WK,T-A-SHORT,Portal Sur,,11853",
+        "11853,SVC-WK,T-B-FULL,Portal Sur,,11853",
+        "11853,SVC-WK,T-C-FULL,Portal Sur,,11853"
+      ].join("\n");
+
+      const stopTimesCsv = [
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+        // Trip A: early morning 4-stop short-turn (Ricaurte 06:00 -> Portal Sur 06:15, 15 min)
+        "T-A-SHORT,06:00:00,06:00:00,S5,1",
+        "T-A-SHORT,06:05:00,06:05:00,S6,2",
+        "T-A-SHORT,06:10:00,06:10:00,S7,3",
+        "T-A-SHORT,06:15:00,06:15:00,S8,4",
+        // Trip B: full 8-stop corridor (Heroes 06:00 -> Ricaurte 06:10 -> Portal Sur 06:25)
+        // Deliberately scramble two stop_sequence entries to confirm canonical ordering.
+        "T-B-FULL,06:03:00,06:03:00,S2,2",
+        "T-B-FULL,06:00:00,06:00:00,S1,1",
+        "T-B-FULL,06:06:00,06:06:00,S3,3",
+        "T-B-FULL,06:08:00,06:08:00,S4,4",
+        "T-B-FULL,06:10:00,06:10:00,S5,5",
+        "T-B-FULL,06:15:00,06:15:00,S6,6",
+        "T-B-FULL,06:20:00,06:20:00,S7,7",
+        "T-B-FULL,06:25:00,06:25:00,S8,8",
+        // Trip C: full 8-stop corridor (Heroes 06:12 -> Ricaurte 06:22 -> Portal Sur 06:37)
+        "T-C-FULL,06:12:00,06:12:00,S1,1",
+        "T-C-FULL,06:15:00,06:15:00,S2,2",
+        "T-C-FULL,06:18:00,06:18:00,S3,3",
+        "T-C-FULL,06:20:00,06:20:00,S4,4",
+        "T-C-FULL,06:22:00,06:22:00,S5,5",
+        "T-C-FULL,06:27:00,06:27:00,S6,6",
+        "T-C-FULL,06:32:00,06:32:00,S7,7",
+        "T-C-FULL,06:37:00,06:37:00,S8,8"
+      ].join("\n");
+
+      await writeTestZipFile(zipPath, [
+        { name: "routes.txt", content: routesCsv },
+        { name: "stops.txt", content: stopsCsv },
+        { name: "calendar.txt", content: calendarCsv },
+        { name: "trips.txt", content: tripsCsv },
+        { name: "stop_times.txt", content: stopTimesCsv }
+      ]);
+
+      const targets = [
+        { routeId: "11853", originStopId: "S1", destStopId: "S8" },
+        { routeId: "11853", originStopId: "S5", destStopId: "S8" }
+      ];
+
+      const catalog = await parseGtfsZip({ zipPath, targets });
+
+      // 1. Canonical pattern must be the full 8-stop sequence (#01 Heroes .. #08 Portal Sur)
+      assert.equal(catalog.routePatterns.length, 1);
+      assert.deepEqual(catalog.routePatterns[0], {
+        routeId: "11853",
+        directionId: 0,
+        headsign: "Portal Sur",
+        stopIds: ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"]
+      });
+
+      // 2. Full-corridor pair (Heroes S1 -> Portal Sur S8): Trips B (06:00) & C (06:12)
+      const fullCorridorH6 = catalog.legProfiles.find(
+        (p) =>
+          p.routeId === "11853" &&
+          p.originStopId === "S1" &&
+          p.destStopId === "S8" &&
+          p.dayGroup === "weekday" &&
+          p.hourBucket === 6
+      );
+      assert.ok(fullCorridorH6);
+      assert.equal(fullCorridorH6.operates, true);
+      assert.equal(fullCorridorH6.schedHeadwayMin, 12);
+      assert.equal(fullCorridorH6.schedRuntimeMin, 25);
+      assert.equal(fullCorridorH6.firstDepSec, 21600); // 06:00:00
+      assert.equal(fullCorridorH6.lastDepSec, 22320); // 06:12:00
+
+      // 3. Shared sub-corridor pair (Ricaurte S5 -> Portal Sur S8):
+      //    ALL 3 trips contribute (Trip A short-turn 06:00, Trip B full 06:10, Trip C full 06:22)
+      //    Headway deltas: 10 min, 12 min -> median = 11 min; runtime = 15 min.
+      const subCorridorH6 = catalog.legProfiles.find(
+        (p) =>
+          p.routeId === "11853" &&
+          p.originStopId === "S5" &&
+          p.destStopId === "S8" &&
+          p.dayGroup === "weekday" &&
+          p.hourBucket === 6
+      );
+      assert.ok(subCorridorH6);
+      assert.equal(subCorridorH6.operates, true);
+      assert.equal(subCorridorH6.schedHeadwayMin, 11);
+      assert.equal(subCorridorH6.schedRuntimeMin, 15);
+      assert.equal(subCorridorH6.firstDepSec, 21600); // 06:00:00 (Trip A)
+      assert.equal(subCorridorH6.lastDepSec, 22920); // 06:22:00 (Trip C)
+
+      // 4. US-012 on-demand leg profile extraction matches parseGtfsZip across both full & short-turn trips
+      const extracted = await extractLegProfilesFromGtfsZip({ zipPath, targets });
+      assert.equal(extracted.matchedTargetsCount, 2);
+      assert.deepEqual(extracted.legProfiles, catalog.legProfiles);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("BUG-002: breaks pattern ties deterministically by frequency then trip_id/shape_id, handles interleaved stop_times, and ignores unknown/repeated stops", async () => {
+    // Unit-check deterministic comparator ordering
+    assert.ok(
+      comparePatternCandidates(
+        { distinctStopCount: 8, tripCount: 1, bestTripId: "T-Z", bestShapeId: "SH-Z" },
+        { distinctStopCount: 4, tripCount: 100, bestTripId: "T-A", bestShapeId: "SH-A" }
+      ) < 0
+    );
+    assert.ok(
+      comparePatternCandidates(
+        { distinctStopCount: 8, tripCount: 5, bestTripId: "T-Z", bestShapeId: "SH-Z" },
+        { distinctStopCount: 8, tripCount: 2, bestTripId: "T-A", bestShapeId: "SH-A" }
+      ) < 0
+    );
+    assert.ok(
+      comparePatternCandidates(
+        { distinctStopCount: 8, tripCount: 2, bestTripId: "T-A", bestShapeId: "SH-Z" },
+        { distinctStopCount: 8, tripCount: 2, bestTripId: "T-B", bestShapeId: "SH-A" }
+      ) < 0
+    );
+    assert.ok(
+      comparePatternCandidates(
+        { distinctStopCount: 8, tripCount: 2, bestTripId: "T-A", bestShapeId: "SH-1" },
+        { distinctStopCount: 8, tripCount: 2, bestTripId: "T-A", bestShapeId: "SH-2" }
+      ) < 0
+    );
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-bug002-ties-"));
+    try {
+      const zipPath = path.join(tmpDir, "ties-and-interleaved.zip");
+
+      const routesCsv = [
+        "route_id,route_short_name,route_long_name,route_desc,route_type,route_color",
+        'R-FREQ,F1,"Frequency Tiebreak",Troncal,3,E30613',
+        'R-LEX,L1,"Lex Tiebreak",Troncal,3,E30613',
+        'R-INTER,I1,"Interleaved StopTimes",Troncal,3,E30613'
+      ].join("\n");
+
+      const stopsCsv = [
+        "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station",
+        "S1,1,Stop 1,4.60,-74.10,",
+        "S2,2,Stop 2,4.61,-74.10,",
+        "S3,3,Stop 3,4.62,-74.10,",
+        "S4,4,Stop 4,4.63,-74.10,",
+        "S5,5,Stop 5,4.64,-74.10,"
+      ].join("\n");
+
+      const calendarCsv = [
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+        "SVC-WK,1,1,1,1,1,0,0,20260101,20261231"
+      ].join("\n");
+
+      const tripsCsv = [
+        "route_id,service_id,trip_id,trip_headsign,direction_id,shape_id",
+        // R-FREQ:
+        //   T-F-LOOP has 5 rows but only 2 distinct valid stops (plus 1 unknown stop S999) -> must lose
+        //   T-F-RARE has 3 distinct stops (S1,S2,S4) with 1 trip (appears first, smaller trip_id)
+        //   T-F-DOM-1 & T-F-DOM-2 have 3 distinct stops (S1,S2,S3) with 2 trips -> must win by frequency
+        "R-FREQ,SVC-WK,T-F-LOOP,Loop Bad,0,SH-0",
+        "R-FREQ,SVC-WK,T-F-RARE,Rare Detour,0,SH-1",
+        "R-FREQ,SVC-WK,T-F-DOM-1,Dominant Main,0,SH-2",
+        "R-FREQ,SVC-WK,T-F-DOM-2,Dominant Main,0,SH-2",
+        // R-LEX:
+        //   Two 3-stop patterns with 1 trip each; T-L-2 appears first in file, T-L-1 appears second
+        //   -> T-L-1 must win deterministically via lexicographical trip_id tie-break
+        "R-LEX,SVC-WK,T-L-2,Pattern Two,0,SH-B",
+        "R-LEX,SVC-WK,T-L-1,Pattern One,0,SH-A",
+        // R-INTER:
+        //   Non-contiguous interleaved stop_times rows across short-turn and full trips
+        "R-INTER,SVC-WK,T-I-SHORT,Short,0,SH-I",
+        "R-INTER,SVC-WK,T-I-FULL,Full Corridor,0,SH-I"
+      ].join("\n");
+
+      const stopTimesCsv = [
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+        // R-FREQ trips
+        "T-F-LOOP,05:00:00,05:00:00,S1,1",
+        "T-F-LOOP,05:02:00,05:02:00,S2,2",
+        "T-F-LOOP,05:04:00,05:04:00,S1,3",
+        "T-F-LOOP,05:06:00,05:06:00,S2,4",
+        "T-F-LOOP,05:08:00,05:08:00,S999,5",
+        "T-F-RARE,06:00:00,06:00:00,S1,1",
+        "T-F-RARE,06:05:00,06:05:00,S2,2",
+        "T-F-RARE,06:10:00,06:10:00,S4,3",
+        "T-F-DOM-1,06:15:00,06:15:00,S1,1",
+        "T-F-DOM-1,06:20:00,06:20:00,S2,2",
+        "T-F-DOM-1,06:25:00,06:25:00,S3,3",
+        "T-F-DOM-2,06:30:00,06:30:00,S1,1",
+        "T-F-DOM-2,06:35:00,06:35:00,S2,2",
+        "T-F-DOM-2,06:40:00,06:40:00,S3,3",
+        // R-LEX trips (T-L-2 listed first, T-L-1 listed second)
+        "T-L-2,07:00:00,07:00:00,S1,1",
+        "T-L-2,07:05:00,07:05:00,S2,2",
+        "T-L-2,07:10:00,07:10:00,S5,3",
+        "T-L-1,07:15:00,07:15:00,S1,1",
+        "T-L-1,07:20:00,07:20:00,S2,2",
+        "T-L-1,07:25:00,07:25:00,S4,3",
+        // R-INTER trips: deliberately interleaved non-contiguous rows and out-of-order sequences
+        "T-I-SHORT,08:00:00,08:00:00,S4,1",
+        "T-I-FULL,08:15:00,08:15:00,S4,4",
+        "T-I-SHORT,08:05:00,08:05:00,S5,2",
+        "T-I-FULL,08:00:00,08:00:00,S1,1",
+        "T-I-FULL,08:10:00,08:10:00,S3,3",
+        "T-I-FULL,08:20:00,08:20:00,S5,5",
+        "T-I-FULL,08:05:00,08:05:00,S2,2"
+      ].join("\n");
+
+      await writeTestZipFile(zipPath, [
+        { name: "routes.txt", content: routesCsv },
+        { name: "stops.txt", content: stopsCsv },
+        { name: "calendar.txt", content: calendarCsv },
+        { name: "trips.txt", content: tripsCsv },
+        { name: "stop_times.txt", content: stopTimesCsv }
+      ]);
+
+      const catalog = await parseGtfsZip({ zipPath });
+      const byRoute = new Map(catalog.routePatterns.map((p) => [p.routeId, p]));
+
+      assert.deepEqual(byRoute.get("R-FREQ"), {
+        routeId: "R-FREQ",
+        directionId: 0,
+        headsign: "Dominant Main",
+        stopIds: ["S1", "S2", "S3"]
+      });
+
+      assert.deepEqual(byRoute.get("R-LEX"), {
+        routeId: "R-LEX",
+        directionId: 0,
+        headsign: "Pattern One",
+        stopIds: ["S1", "S2", "S4"]
+      });
+
+      assert.deepEqual(byRoute.get("R-INTER"), {
+        routeId: "R-INTER",
+        directionId: 0,
+        headsign: "Full Corridor",
+        stopIds: ["S1", "S2", "S3", "S4", "S5"]
+      });
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

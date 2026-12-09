@@ -692,4 +692,180 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
       "/custom/explicit.zip"
     );
   });
+
+  it("BUG-002: gtfs-sync persists full 8-stop canonical sequence over early short-turn trip and builds full & sub-corridor leg profiles", async () => {
+    const setup = await createWorkerTestDb();
+    const localTmpDir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-bug002-sync-"));
+    try {
+      const zipPath = path.join(localTmpDir, "GTFS.zip");
+
+      const multiPatternFeed = buildTestZipBuffer([
+        {
+          name: "routes.txt",
+          content: [
+            "route_id,route_short_name,route_long_name,route_desc,route_type,route_color",
+            '11853,4,"Portal Sur",Troncal,3,E30613'
+          ].join("\n")
+        },
+        {
+          name: "stops.txt",
+          content: [
+            "stop_id,stop_code,stop_name,stop_lat,stop_lon,parent_station",
+            "S1,61215,Heroes,4.6682,-74.0603,",
+            "S2,61220,Calle 72,4.6584,-74.0628,",
+            "S3,61558,Campin-UAN,4.6458,-74.0785,",
+            "S4,61578,Paloquemao,4.6169,-74.0897,",
+            "S5,73814,Ricaurte,4.6130,-74.0928,",
+            "S6,61765,Santa Isabel,4.6024,-74.1038,",
+            "S7,61740,Madelena,4.5961,-74.1548,",
+            "S8,62011,Portal Sur,4.5962,-74.1695,"
+          ].join("\n")
+        },
+        {
+          name: "calendar.txt",
+          content: [
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+            "SVC-WK,1,1,1,1,1,0,0,20260101,20261231"
+          ].join("\n")
+        },
+        {
+          name: "trips.txt",
+          content: [
+            "route_id,service_id,trip_id,trip_headsign,direction_id,shape_id",
+            "11853,SVC-WK,TD2830141.1.11853,Portal Sur,,11853",
+            "11853,SVC-WK,TD2830010.1.11853,Portal Sur,,11853",
+            "11853,SVC-WK,TD2830011.1.11853,Portal Sur,,11853"
+          ].join("\n")
+        },
+        {
+          name: "stop_times.txt",
+          content: [
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+            // Trip A (short-turn, appears first): 4 stops Ricaurte -> Portal Sur
+            "TD2830141.1.11853,06:00:00,06:00:00,S5,1",
+            "TD2830141.1.11853,06:05:00,06:05:00,S6,2",
+            "TD2830141.1.11853,06:10:00,06:10:00,S7,3",
+            "TD2830141.1.11853,06:15:00,06:15:00,S8,4",
+            // Trip B (full service): 8 stops Heroes -> ... -> Ricaurte -> Portal Sur
+            "TD2830010.1.11853,06:00:00,06:00:00,S1,1",
+            "TD2830010.1.11853,06:03:00,06:03:00,S2,2",
+            "TD2830010.1.11853,06:06:00,06:06:00,S3,3",
+            "TD2830010.1.11853,06:08:00,06:08:00,S4,4",
+            "TD2830010.1.11853,06:10:00,06:10:00,S5,5",
+            "TD2830010.1.11853,06:15:00,06:15:00,S6,6",
+            "TD2830010.1.11853,06:20:00,06:20:00,S7,7",
+            "TD2830010.1.11853,06:25:00,06:25:00,S8,8",
+            // Trip C (full service): 8 stops Heroes -> ... -> Ricaurte -> Portal Sur
+            "TD2830011.1.11853,06:12:00,06:12:00,S1,1",
+            "TD2830011.1.11853,06:15:00,06:15:00,S2,2",
+            "TD2830011.1.11853,06:18:00,06:18:00,S3,3",
+            "TD2830011.1.11853,06:20:00,06:20:00,S4,4",
+            "TD2830011.1.11853,06:22:00,06:22:00,S5,5",
+            "TD2830011.1.11853,06:27:00,06:27:00,S6,6",
+            "TD2830011.1.11853,06:32:00,06:32:00,S7,7",
+            "TD2830011.1.11853,06:37:00,06:37:00,S8,8"
+          ].join("\n")
+        }
+      ]);
+
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url === DEFAULT_MANIFEST_URL) {
+          return new Response(
+            JSON.stringify({
+              static_url: "https://gtfs.transmilenio.gov.co/GTFS_20261208.zip",
+              version_date: "2026-12-08"
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(multiPatternFeed));
+            controller.close();
+          }
+        });
+        return new Response(stream, { status: 200 });
+      };
+
+      const result = await runGtfsSync({
+        sql: setup.sql,
+        zipPath,
+        extraTargets: [
+          { routeId: "11853", originStopId: "S1", destStopId: "S8" },
+          { routeId: "11853", originStopId: "S5", destStopId: "S8" }
+        ],
+        now: () => new Date("2026-12-08T13:00:00Z"),
+        downloadOptions: { fetchFn: mockFetch, sleepFn: async () => undefined },
+        mutex: createAsyncMutex()
+      });
+
+      assert.equal(result.skippedCatalogSync, false);
+      assert.equal(result.routePatternsUpserted, 1);
+
+      const patternRows = await setup.db.query<{
+        route_id: string;
+        direction_id: number;
+        headsign: string | null;
+        stop_ids: string[];
+      }>(
+        `SELECT route_id, direction_id, headsign, stop_ids
+         FROM public.tracked_route_patterns
+         WHERE route_id = '11853' AND direction_id = 0`
+      );
+      assert.equal(patternRows.rows.length, 1);
+      assert.equal(patternRows.rows[0]?.headsign, "Portal Sur");
+      assert.deepEqual(patternRows.rows[0]?.stop_ids, [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7",
+        "S8"
+      ]);
+
+      const fullProfileRows = await setup.db.query<{
+        sched_headway_min: string;
+        sched_runtime_min: string;
+        first_dep_sec: number;
+        last_dep_sec: number;
+      }>(
+        `SELECT sched_headway_min::text, sched_runtime_min::text, first_dep_sec, last_dep_sec
+         FROM public.route_leg_profiles
+         WHERE route_id = '11853'
+           AND origin_stop_id = 'S1'
+           AND dest_stop_id = 'S8'
+           AND day_group = 'weekday'
+           AND hour_bucket = 6`
+      );
+      assert.equal(fullProfileRows.rows[0]?.sched_headway_min, "12.00");
+      assert.equal(fullProfileRows.rows[0]?.sched_runtime_min, "25.00");
+      assert.equal(fullProfileRows.rows[0]?.first_dep_sec, 21600);
+      assert.equal(fullProfileRows.rows[0]?.last_dep_sec, 22320);
+
+      const subProfileRows = await setup.db.query<{
+        sched_headway_min: string;
+        sched_runtime_min: string;
+        first_dep_sec: number;
+        last_dep_sec: number;
+      }>(
+        `SELECT sched_headway_min::text, sched_runtime_min::text, first_dep_sec, last_dep_sec
+         FROM public.route_leg_profiles
+         WHERE route_id = '11853'
+           AND origin_stop_id = 'S5'
+           AND dest_stop_id = 'S8'
+           AND day_group = 'weekday'
+           AND hour_bucket = 6`
+      );
+      assert.equal(subProfileRows.rows[0]?.sched_headway_min, "11.00");
+      assert.equal(subProfileRows.rows[0]?.sched_runtime_min, "15.00");
+      assert.equal(subProfileRows.rows[0]?.first_dep_sec, 21600);
+      assert.equal(subProfileRows.rows[0]?.last_dep_sec, 22920);
+    } finally {
+      await setup.db.close();
+      await rm(localTmpDir, { recursive: true, force: true });
+    }
+  });
 });
