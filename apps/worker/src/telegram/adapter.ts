@@ -14,6 +14,7 @@ import {
   buildNextInlineKeyboard,
   type TransitLegButtonDescriptor
 } from "./callbacks.js";
+import { formatTelegramLiveTelemetryLines } from "./live-telemetry.js";
 
 export interface TelegramChannelAdapterOptions {
   sql: DbSql;
@@ -58,7 +59,10 @@ function formatMinutes(value: number): string {
  * Formats a terminal-clean, zero-emoji plain-text Telegram departure alert
  * from an evaluated `NotificationAlertPayload`.
  */
-export function formatDepartureAlertMessage(payload: NotificationAlertPayload): string {
+export function formatDepartureAlertMessage(
+  payload: NotificationAlertPayload,
+  now: Date = new Date()
+): string {
   let stageTag = STAGE_HEADERS[payload.stage];
   if (payload.stage === "scheduled") {
     if (typeof payload.alertFixedSec === "number") {
@@ -122,6 +126,11 @@ export function formatDepartureAlertMessage(payload: NotificationAlertPayload): 
       `Buffer: ${formatMinutes(payload.breakdown.reliabilityBufferMin)} min | ` +
       `Safety margin: ${formatMinutes(payload.breakdown.safetyMarginMin)} min`
   );
+
+  const liveLines = formatTelegramLiveTelemetryLines(payload.liveTelemetry, now);
+  if (liveLines.length > 0) {
+    lines.push(...liveLines);
+  }
 
   return lines.join("\n");
 }

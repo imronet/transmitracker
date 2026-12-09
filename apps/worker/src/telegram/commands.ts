@@ -51,6 +51,10 @@ import {
   encodeInteractiveCallbackData,
   type InteractiveCallbackAction
 } from "./callbacks.js";
+import {
+  extractPlanLiveTelemetry,
+  formatTelegramLiveTelemetryLines
+} from "./live-telemetry.js";
 
 export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
   { command: "hoy", description: "Ver hora recomendada de salida de hoy" },
@@ -196,6 +200,7 @@ export interface TodayPlansViewInput {
   activeTodayCommutes: readonly CommuteRow[];
   plansByCommuteId: ReadonlyMap<string, CommutePlanTodayRow>;
   skippedCommuteIds: ReadonlySet<string>;
+  now?: Date | undefined;
 }
 
 export interface SingleCommutePlanViewInput {
@@ -204,6 +209,7 @@ export interface SingleCommutePlanViewInput {
   commute: CommuteRow;
   plan: CommutePlanTodayRow | null;
   skippedToday: boolean;
+  now?: Date | undefined;
 }
 
 export interface NotifOverviewViewInput {
@@ -706,7 +712,8 @@ function appendCommutePlanLines(
   serviceDate: string,
   commute: CommuteRow,
   plan: CommutePlanTodayRow | null,
-  skippedToday: boolean
+  skippedToday: boolean,
+  now: Date = new Date()
 ): void {
   const safeName = escapeTelegramHtml(commute.name);
   const arrivalClock = formatClockHHMM(commute.target_arrival_sec);
@@ -754,6 +761,12 @@ function appendCommutePlanLines(
   if (summary.legSummaries.length > 0) {
     const joined = summary.legSummaries.map(escapeTelegramHtml).join(" -> ");
     lines.push(`  Tramos: ${joined}`);
+  }
+
+  const liveTelemetry = extractPlanLiveTelemetry(plan.breakdown_json);
+  const liveLines = formatTelegramLiveTelemetryLines(liveTelemetry, now);
+  for (const liveLine of liveLines) {
+    lines.push(`  ${escapeTelegramHtml(liveLine)}`);
   }
 }
 
@@ -1002,7 +1015,8 @@ export function formatTodayPlansMessage(
         input.serviceDate,
         commute,
         input.plansByCommuteId.get(commute.id) ?? null,
-        input.skippedCommuteIds.has(commute.id)
+        input.skippedCommuteIds.has(commute.id),
+        input.now
       );
     }
   }
@@ -1289,7 +1303,8 @@ export function formatSingleCommutePlanMessage(
       input.serviceDate,
       input.commute,
       input.plan,
-      input.skippedToday
+      input.skippedToday,
+      input.now
     );
   }
 

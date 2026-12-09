@@ -11,7 +11,7 @@
     "backfill-profiles": "node dist/gtfs/sync.js --backfill-profiles",
     "pair-telegram": "node dist/telegram/pair-cli.js",
     "gtfsrt:audit": "node dist/gtfs-rt/cli.js",
-    "test": "tsc && node --test dist/index.test.js dist/evaluator.test.js dist/outbox-dispatcher.test.js dist/runtime.test.js dist/gtfs/downloader.test.js dist/gtfs/parser.test.js dist/gtfs/sync.test.js dist/gtfs-rt/audit.test.js dist/gtfs-rt/monitor.test.js dist/telegram/callbacks.test.js dist/telegram/adapter.test.js dist/telegram/commands.test.js dist/telegram/poller.test.js"
+    "test": "tsc && node --test dist/index.test.js dist/evaluator.test.js dist/outbox-dispatcher.test.js dist/runtime.test.js dist/gtfs/downloader.test.js dist/gtfs/parser.test.js dist/gtfs/sync.test.js dist/gtfs-rt/audit.test.js dist/gtfs-rt/monitor.test.js dist/telegram/callbacks.test.js dist/telegram/adapter.test.js dist/telegram/commands.test.js dist/telegram/poller.test.js dist/telegram/live-telemetry.test.js"
   },
   "dependencies": {
     "@transmitracker/core": "workspace:*",
