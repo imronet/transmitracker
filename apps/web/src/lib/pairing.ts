@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
-export const DEFAULT_PAIRING_TTL_MINUTES = 15;
-export const PAIRING_CODE_LENGTH = 8;
+export const DEFAULT_PAIRING_TTL_MINUTES = 10;
+export const PAIRING_CODE_LENGTH = 6;
 
 // Identical 32-character unambiguous uppercase alphabet used by packages/db (excludes 0/O and 1/I).
 // Because 256 is an exact multiple of 32, (byte & 31) is strictly uniform.
@@ -24,7 +24,7 @@ export function hashPairingCode(code: string): string {
 }
 
 /**
- * Generates a cryptographically random 8-character uppercase pairing code.
+ * Generates a cryptographically random 6-character uppercase self-service linking code.
  */
 export function generatePairingCode(length: number = PAIRING_CODE_LENGTH): string {
   if (!Number.isInteger(length) || length <= 0) {
@@ -41,17 +41,20 @@ export function generatePairingCode(length: number = PAIRING_CODE_LENGTH): strin
 }
 
 /**
- * Formats the Telegram bot pairing command for a raw pairing code.
+ * Formats the Telegram bot self-service linking command for a raw code.
  */
 export function formatPairingCommand(code: string): string {
-  return `/pair ${code.trim().toUpperCase()}`;
+  return `/vincular ${code.trim().toUpperCase()}`;
 }
 
 /**
- * Formats an 8-character pairing code into a visually scannable 4+4 group (e.g. "ABCD EFGH").
+ * Formats a pairing code into visually scannable groups (3+3 for 6-char, 4+4 for 8-char).
  */
 export function formatPairingDisplayCode(code: string): string {
   const normalized = code.trim().toUpperCase();
+  if (normalized.length === 6) {
+    return `${normalized.slice(0, 3)} ${normalized.slice(3)}`;
+  }
   if (normalized.length === 8) {
     return `${normalized.slice(0, 4)} ${normalized.slice(4)}`;
   }
@@ -59,8 +62,8 @@ export function formatPairingDisplayCode(code: string): string {
 }
 
 /**
- * Builds a complete one-time Telegram pairing payload ready to insert into
- * public.notification_channels under the owner's RLS session.
+ * Builds a complete one-time Telegram linking payload ready to insert into
+ * public.telegram_pair_tokens under the user's RLS session.
  */
 export function createTelegramPairingPayload(
   ttlMinutes: number = DEFAULT_PAIRING_TTL_MINUTES,

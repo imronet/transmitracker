@@ -18,12 +18,15 @@ import type {
   LegObservationRow,
   NotificationChannelRow,
   RouteLegProfileRow,
+  TelegramPairTokenRow,
   TransitSystem,
   TripCheckinRow
 } from "./schema.js";
 
 export const DEFAULT_PAIRING_TTL_MINUTES = 15;
 export const PAIRING_CODE_LENGTH = 8;
+export const SELF_SERVICE_PAIRING_TTL_MINUTES = 10;
+export const SELF_SERVICE_PAIRING_CODE_LENGTH = 6;
 
 // 32-character unambiguous uppercase alphabet (excludes 0/O and 1/I).
 // Because 256 is an exact multiple of 32, `(byte & 31)` is strictly uniform.
@@ -33,6 +36,12 @@ const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 export interface TelegramPairingRequest {
   channelId: string;
   pairingCode: string;
+  expiresAt: Date;
+}
+
+export interface TelegramPairTokenResult {
+  code: string;
+  tokenHash: string;
   expiresAt: Date;
 }
 
@@ -340,6 +349,221 @@ export async function completeTelegramPairing(
     `;
 
     const row = updated[0];
+    return row ? normalizeChannelRow(row) : null;
+  };
+
+  if (typeof (sql as unknown as { begin?: unknown }).begin === "function") {
+    return sql.begin(async (txSql) => execute(txSql as unknown as DbSql));
+  }
+  return execute(sql);
+}
+
+/**
+ * Generates a cryptographically random 6-character self-service Telegram linking code
+ * (10-minute default TTL) and persists ONLY its SHA-256 hash into `public.telegram_pair_tokens`.
+ */
+export async function createTelegramPairToken(
+  sql: DbSql,
+  userId: string,
+  ttlMinutes = SELF_SERVICE_PAIRING_TTL_MINUTES,
+  now: Date = new Date()
+): Promise<TelegramPairTokenResult> {
+  const normalizedUserId = userId.trim();
+  if (normalizedUserId.length === 0) {
+    throw new RangeError("userId must be a non-empty UUID string.");
+  }
+  if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0) {
+    throw new RangeError(
+      `ttlMinutes must be a positive finite number, received: ${String(ttlMinutes)}`
+    );
+  }
+
+  const code = generatePairingCode(SELF_SERVICE_PAIRING_CODE_LENGTH);
+  const tokenHash = hashPairingCode(code);
+  const expiresAt = new Date(now.getTime() + ttlMinutes * 60_000);
+  const expiresAtIso = expiresAt.toISOString();
+
+  await sql`
+    INSERT INTO public.telegram_pair_tokens (
+      token_hash,
+      user_id,
+      expires_at
+    )
+    VALUES (
+      ${tokenHash},
+      ${normalizedUserId}::uuid,
+      ${expiresAtIso}::timestamptz
+    )
+  `;
+
+  return {
+    code,
+    tokenHash,
+    expiresAt
+  };
+}
+
+/**
+ * Atomically consumes a one-time self-service code from `public.telegram_pair_tokens`
+ * (via `/vincular <CODE>`), marks it used, and upserts a verified active Telegram channel
+ * for the token's owning `user_id` into `public.notification_channels`.
+ *
+ * Security invariants:
+ * - Constant-time SHA-256 comparison (`crypto.timingSafeEqual`).
+ * - Rejects expired, already-used, unknown, or suspended-user tokens.
+ * - Rejects cross-user `chat_id` hijacking without leaking account details.
+ */
+export async function consumeTelegramPairToken(
+  sql: DbSql,
+  rawCode: string,
+  chatInfo: TelegramPairingChatInfo,
+  now: Date = new Date()
+): Promise<NotificationChannelRow | null> {
+  const normalizedCode = rawCode.trim().toUpperCase();
+  const normalizedChatId = chatInfo.chatId.trim();
+  if (normalizedCode.length === 0 || normalizedChatId.length === 0) {
+    return null;
+  }
+
+  const candidateHashHex = hashPairingCode(normalizedCode);
+  const candidateBuf = Buffer.from(candidateHashHex, "hex");
+  const nowIso = now.toISOString();
+
+  const execute = async (tx: DbSql): Promise<NotificationChannelRow | null> => {
+    const candidates = await tx<TelegramPairTokenRow[]>`
+      SELECT t.*
+      FROM public.telegram_pair_tokens AS t
+      INNER JOIN public.authorized_users AS u
+        ON u.user_id = t.user_id
+       AND u.status = 'active'
+      WHERE t.used_at IS NULL
+        AND t.expires_at > ${nowIso}::timestamptz
+      ORDER BY t.created_at DESC
+    `;
+
+    let matched: TelegramPairTokenRow | null = null;
+    for (const row of candidates) {
+      const storedHash = row.token_hash;
+      if (!SHA256_HEX_PATTERN.test(storedHash)) {
+        continue;
+      }
+      const storedBuf = Buffer.from(storedHash, "hex");
+      if (storedBuf.length === candidateBuf.length && timingSafeEqual(storedBuf, candidateBuf)) {
+        matched = row;
+        break;
+      }
+    }
+
+    if (!matched) {
+      return null;
+    }
+
+    // Prevent cross-user Telegram chat hijacking
+    const existingForChat = await tx<{ id: string; user_id: string }[]>`
+      SELECT id, user_id
+      FROM public.notification_channels
+      WHERE type = 'telegram'
+        AND active = true
+        AND verified = true
+        AND (
+          CASE
+            WHEN jsonb_typeof(destination_json) = 'object'
+              THEN destination_json ->> 'chat_id'
+            WHEN jsonb_typeof(destination_json) = 'string'
+              AND left(btrim(destination_json #>> '{}'), 1) = '{'
+              THEN ((destination_json #>> '{}')::jsonb) ->> 'chat_id'
+            ELSE NULL
+          END
+        ) = ${normalizedChatId}
+    `;
+
+    for (const row of existingForChat) {
+      if (row.user_id !== matched.user_id) {
+        return null;
+      }
+    }
+
+    // Atomically mark the one-time token used so concurrent/replay attempts fail
+    const consumed = await tx<{ token_hash: string }[]>`
+      UPDATE public.telegram_pair_tokens
+      SET used_at = ${nowIso}::timestamptz
+      WHERE token_hash = ${matched.token_hash}
+        AND used_at IS NULL
+        AND expires_at > ${nowIso}::timestamptz
+      RETURNING token_hash
+    `;
+    if (consumed.length === 0) {
+      return null;
+    }
+
+    const destinationJson = toJsonbText({
+      chat_id: normalizedChatId,
+      username: chatInfo.username ?? null,
+      first_name: chatInfo.firstName ?? null,
+      paired_at: nowIso
+    });
+
+    const existingUserChannels = await tx<{ id: string }[]>`
+      SELECT id
+      FROM public.notification_channels
+      WHERE user_id = ${matched.user_id}::uuid
+        AND type = 'telegram'
+      ORDER BY verified DESC, active DESC, updated_at DESC, id ASC
+    `;
+
+    const primaryChannelId = existingUserChannels[0]?.id ?? null;
+
+    if (primaryChannelId !== null) {
+      if (existingUserChannels.length > 1) {
+        await tx`
+          UPDATE public.notification_channels
+          SET active = false, updated_at = now()
+          WHERE user_id = ${matched.user_id}::uuid
+            AND type = 'telegram'
+            AND id <> ${primaryChannelId}::uuid
+            AND active = true
+        `;
+      }
+
+      const updated = await tx<NotificationChannelRow[]>`
+        UPDATE public.notification_channels
+        SET
+          destination_json = (${destinationJson}::text)::jsonb,
+          verified = true,
+          active = true,
+          pairing_code_hash = NULL,
+          pairing_expires_at = NULL,
+          last_error = NULL,
+          updated_at = now()
+        WHERE id = ${primaryChannelId}::uuid
+          AND user_id = ${matched.user_id}::uuid
+        RETURNING *
+      `;
+      const row = updated[0];
+      return row ? normalizeChannelRow(row) : null;
+    }
+
+    const inserted = await tx<NotificationChannelRow[]>`
+      INSERT INTO public.notification_channels (
+        user_id,
+        type,
+        destination_json,
+        verified,
+        active,
+        updated_at
+      )
+      VALUES (
+        ${matched.user_id}::uuid,
+        'telegram',
+        (${destinationJson}::text)::jsonb,
+        true,
+        true,
+        now()
+      )
+      RETURNING *
+    `;
+
+    const row = inserted[0];
     return row ? normalizeChannelRow(row) : null;
   };
 

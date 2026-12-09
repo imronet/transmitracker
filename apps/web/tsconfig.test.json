@@ -9,6 +9,7 @@
     "sourceMap": false
   },
   "include": [
+    "src/lib/access-portal.ts",
     "src/lib/redirect.ts",
     "src/lib/status.ts",
     "src/lib/pairing.ts",

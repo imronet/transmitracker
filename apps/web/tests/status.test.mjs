@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   classifyWorkerHeartbeat,
+  EXPECTED_WORKERS,
   formatBogotaTimestamp,
   formatChannelDestination,
   formatRelativeAge,
@@ -11,6 +12,7 @@ import {
 } from "../dist/lib/status.js";
 import {
   createTelegramPairingPayload,
+  DEFAULT_PAIRING_TTL_MINUTES,
   formatPairingCommand,
   formatPairingDisplayCode,
   generatePairingCode,
@@ -106,22 +108,30 @@ describe("@transmitracker/web worker heartbeat classifier and formatting helpers
     assert.equal(legacyChannel.maskedTarget, "chat ***1222");
   });
 
-  it("generates unambiguous 8-char Telegram pairing codes and exact SHA-256 hashes", () => {
+  it("generates unambiguous 6-char Telegram linking codes and exact SHA-256 hashes", () => {
+    assert.deepEqual(
+      EXPECTED_WORKERS.map((w) => w.workerName),
+      ["evaluator", "outbox-dispatcher", "telegram-poller", "gtfs-sync", "gtfsrt-monitor"]
+    );
+
     const code = generatePairingCode();
     assert.equal(code.length, PAIRING_CODE_LENGTH);
-    assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+    assert.equal(PAIRING_CODE_LENGTH, 6);
+    assert.equal(DEFAULT_PAIRING_TTL_MINUTES, 10);
+    assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/);
 
     // Verify exact hash parity with trimmed uppercase SHA-256 hex digest
-    const expectedHash = createHash("sha256").update("AB23CD45", "utf8").digest("hex");
-    assert.equal(hashPairingCode("  ab23cd45  "), expectedHash);
+    const expectedHash = createHash("sha256").update("AB23CD", "utf8").digest("hex");
+    assert.equal(hashPairingCode("  ab23cd  "), expectedHash);
 
-    assert.equal(formatPairingCommand(" ab23cd45 "), "/pair AB23CD45");
+    assert.equal(formatPairingCommand(" ab23cd "), "/vincular AB23CD");
+    assert.equal(formatPairingDisplayCode("ab23cd"), "AB2 3CD");
     assert.equal(formatPairingDisplayCode("ab23cd45"), "AB23 CD45");
 
-    const payload = createTelegramPairingPayload(15, fixedNow);
-    assert.equal(payload.pairingCode.length, 8);
+    const payload = createTelegramPairingPayload(10, fixedNow);
+    assert.equal(payload.pairingCode.length, 6);
     assert.equal(payload.pairingCodeHash, hashPairingCode(payload.pairingCode));
-    assert.equal(payload.command, `/pair ${payload.pairingCode}`);
-    assert.equal(payload.expiresAtIso, "2026-12-06T15:15:00.000Z");
+    assert.equal(payload.command, `/vincular ${payload.pairingCode}`);
+    assert.equal(payload.expiresAtIso, "2026-12-06T15:10:00.000Z");
   });
 });

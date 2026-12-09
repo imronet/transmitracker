@@ -14,6 +14,7 @@ import {
 import {
   MAX_ALERT_LEAD_MIN,
   MIN_ALERT_LEAD_MIN,
+  consumeTelegramPairToken,
   deletePendingOutboxForCommuteDate,
   getCommuteById,
   listAllCommutes,
@@ -27,7 +28,8 @@ import {
   type CommutePlanTodayRow,
   type CommuteRow,
   type DbSql,
-  type PlanMode
+  type PlanMode,
+  type TelegramPairingChatInfo
 } from "@transmitracker/db";
 import {
   DEPARTURE_ALERT_GRACE_MIN,
@@ -71,11 +73,21 @@ export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
     command: "notif",
     description: "Ajustar hora o anticipación de la alerta (ej: /notif 20 o /notif 07:15)"
   },
+  { command: "vincular", description: "Vincular tu chat con un código de la web" },
   { command: "ayuda", description: "Mostrar comandos disponibles" }
 ] as const;
 
 export const UNAUTHORIZED_CHAT_REPLY =
-  "Acceso no autorizado. Este chat no está vinculado a TransMiTracker. Vincula tu cuenta con /pair <CÓDIGO> o /start <CÓDIGO>.";
+  "Acceso no autorizado. Este chat no está vinculado a TransMiTracker. Genera un código en la web y envía /vincular <CÓDIGO>.";
+
+export const VINCULAR_USAGE_REPLY =
+  "Uso: /vincular <CÓDIGO>. Genera un código de 6 caracteres en la web de TransMiTracker.";
+
+export const VINCULAR_SUCCESS_REPLY =
+  "Cuenta vinculada correctamente. Este chat ya está verificado para recibir alertas de salida y usar comandos como /hoy, /llegada y /rutas.";
+
+export const VINCULAR_INVALID_REPLY =
+  "Código inválido o expirado. Genera un nuevo código en la web de TransMiTracker e intenta nuevamente.";
 
 const COMMAND_PATTERN = /^\/([a-zA-Z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/;
 const STRICT_HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -105,6 +117,7 @@ const DAY_OF_WEEK_LABELS_ES: readonly string[] = [
 
 export type ParsedTelegramCommand =
   | { kind: "pair"; code: string }
+  | { kind: "link"; code: string }
   | { kind: "start"; code: string }
   | { kind: "help" }
   | { kind: "today" }
@@ -254,6 +267,9 @@ export function parseTelegramCommand(text: string): ParsedTelegramCommand | null
 
   if (command === "pair") {
     return { kind: "pair", code: rawArgs.split(/\s+/)[0] ?? "" };
+  }
+  if (command === "vincular") {
+    return { kind: "link", code: rawArgs.split(/\s+/)[0] ?? "" };
   }
   if (command === "start") {
     return { kind: "start", code: rawArgs.split(/\s+/)[0] ?? "" };
@@ -2161,6 +2177,52 @@ async function computeAndFormatCommuteEta(
   };
 }
 
+export interface VincularCommandResult {
+  linked: boolean;
+  channelId: string | null;
+}
+
+/**
+ * Handles the self-service `/vincular <CODE>` command, allowed even for not-yet-linked
+ * chats ONLY when the code matches an active, unexpired, unused hash in
+ * `public.telegram_pair_tokens`. Rejects invalid, expired, reused, or cross-user
+ * attempts with a generic Colombian Spanish reply without leaking account details.
+ */
+export async function handleVincularCommand(
+  deps: Pick<InteractiveCommandDependencies, "sql" | "api" | "logger">,
+  chatInfo: TelegramPairingChatInfo,
+  rawCode: string,
+  now: Date = new Date()
+): Promise<VincularCommandResult> {
+  const code = rawCode.trim();
+  if (code.length === 0) {
+    await deps.api.sendMessage({
+      chatId: chatInfo.chatId,
+      text: VINCULAR_USAGE_REPLY
+    });
+    return { linked: false, channelId: null };
+  }
+
+  const linked = await consumeTelegramPairToken(deps.sql, code, chatInfo, now);
+  if (linked) {
+    deps.logger?.info("telegram-poller", "Completed self-service Telegram linking", {
+      channelId: linked.id
+    });
+    await deps.api.sendMessage({
+      chatId: chatInfo.chatId,
+      text: VINCULAR_SUCCESS_REPLY
+    });
+    return { linked: true, channelId: linked.id };
+  }
+
+  deps.logger?.warn("telegram-poller", "Rejected invalid or expired Telegram /vincular attempt");
+  await deps.api.sendMessage({
+    chatId: chatInfo.chatId,
+    text: VINCULAR_INVALID_REPLY
+  });
+  return { linked: false, channelId: null };
+}
+
 /**
  * Handles a verified user's interactive slash command (`/ayuda`, `/hoy`, `/llegada`, `/rutas`, `/hora`, `/notif`),
  * strictly scoped to `userId` resolved from `public.notification_channels`.
@@ -2169,7 +2231,7 @@ export async function handleVerifiedInteractiveCommand(
   deps: InteractiveCommandDependencies,
   chatId: string,
   userId: string,
-  command: Exclude<ParsedTelegramCommand, { kind: "pair" } | { kind: "start" }>,
+  command: Exclude<ParsedTelegramCommand, { kind: "pair" } | { kind: "link" } | { kind: "start" }>,
   now: Date
 ): Promise<void> {
   switch (command.kind) {

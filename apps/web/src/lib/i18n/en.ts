@@ -12,8 +12,11 @@ export const en: Dictionary = {
   "nav.holidaysShort": "Holidays",
   "nav.calibration": "Calibration",
   "nav.calibrationShort": "Calibrate",
+  "nav.admin": "Admin",
+  "nav.adminShort": "Admin",
   "shell.timezone": "Bogota / UTC-5",
   "shell.authorizedOwner": "Authorized Owner",
+  "shell.authorizedMember": "Beta Member",
   "shell.signOut": "Sign out",
   "shell.themeSwitchToLight": "Switch to light theme",
   "shell.themeSwitchToDark": "Switch to dark theme",
@@ -42,6 +45,39 @@ export const en: Dictionary = {
   "unauthorized.rpcError":
     "Owner verification check could not be completed. Confirm database migration 0005_whoami_rpc.sql has been applied.",
   "unauthorized.signOut": "Sign out",
+
+  // Invite-Only Access Request Portal (/request-access)
+  "accessRequest.badge": "Closed Beta",
+  "accessRequest.title": "Request access to TransMiTracker",
+  "accessRequest.description":
+    "TransMiTracker is currently running as an invite-only closed beta. Submit a short request so the owner can review and activate your account.",
+  "accessRequest.signedInAccount": "Signed-in Google account",
+  "accessRequest.displayNameLabel": "Display name",
+  "accessRequest.displayNamePlaceholder": "e.g. Camila Gomez",
+  "accessRequest.noteLabel": "Short note (optional)",
+  "accessRequest.notePlaceholder":
+    "Briefly tell us which Bogota routes or commutes you want to track...",
+  "accessRequest.noteCounter": "{count} / 280",
+  "accessRequest.submit": "Submit Access Request",
+  "accessRequest.submitting": "Submitting request...",
+  "accessRequest.pendingBadge": "Pending Review",
+  "accessRequest.pendingTitle": "Request pending review",
+  "accessRequest.pendingBody":
+    "We received your closed-beta access request. Once the owner approves it, you can sign in directly with this same Google account.",
+  "accessRequest.submittedAt": "Submitted on",
+  "accessRequest.yourNote": "Your note",
+  "accessRequest.checkAgain": "Check status",
+  "accessRequest.rejectedBadge": "Request Not Approved",
+  "accessRequest.rejectedTitle": "Access was not approved at this time",
+  "accessRequest.rejectedBody":
+    "Closed beta capacity is currently limited and your request could not be enabled at this time. Thank you for your interest in TransMiTracker.",
+  "accessRequest.suspendedBadge": "Account Suspended",
+  "accessRequest.suspendedTitle": "Your account is temporarily suspended",
+  "accessRequest.suspendedBody":
+    "Access for this account has been paused by the instance owner. None of your data was deleted; contact the owner if you need it reactivated.",
+  "accessRequest.rpcError":
+    "Could not verify your authorization status right now. Please try again in a few seconds.",
+  "accessRequest.signOut": "Sign out",
 
   // Days of week & Active days
   "day.letter.0": "S",
@@ -129,6 +165,8 @@ export const en: Dictionary = {
 
   // Overview Page
   "overview.eyebrow": "System Status & Departure Plans / Plane 1 + 2 + 3",
+  "overview.consumerEyebrow": "Daily Departure Plans & Alerts / Bogota",
+  "overview.adminShortcut": "Admin Console",
   "overview.title": "Overview",
   "overview.cicloviaBadge": "CICLOVIA 07:00-14:00",
   "overview.todayPlansTitle": "Today's Departure Plans",
@@ -179,13 +217,32 @@ export const en: Dictionary = {
   "overview.lastError": "Last error: {error}",
 
   // Telegram Pairing Panel
+  "telegram.sectionTitle": "Telegram Notifications",
+  "telegram.sectionSubtitle":
+    "Receive departure alerts, live updates, and run commands like /hoy and /llegada from your chat.",
+  "telegram.statusLinked": "LINKED",
+  "telegram.statusUnlinked": "UNLINKED",
+  "telegram.linkedTo": "Linked chat: {label} ({target})",
+  "telegram.linkedUpdated": "Updated {time}",
+  "telegram.unlinkedHint":
+    "Your account is not linked to Telegram yet. Generate a temporary 6-character code and send it to the bot.",
   "telegram.title": "Pair a Telegram chat",
   "telegram.subtitle":
-    "Generates a one-time 8-character code stored only as a SHA-256 hash (15 min TTL).",
-  "telegram.generate": "Generate Telegram Pairing Code",
+    "Generates a one-time 6-character code stored only as a SHA-256 hash (10 min TTL).",
+  "telegram.generate": "Generate Linking Code",
+  "telegram.regenerate": "Generate New Code",
   "telegram.generating": "Generating...",
-  "telegram.codeHeader": "One-Time Pairing Code",
+  "telegram.unlink": "Unlink Telegram",
+  "telegram.unlinkConfirm": "Confirm unlink?",
+  "telegram.unlinking": "Unlinking...",
+  "telegram.unlinkedSuccess": "Telegram chat unlinked successfully.",
+  "telegram.codeHeader": "One-Time Linking Code",
   "telegram.expires": "Expires {time}",
+  "telegram.stepsTitle": "Follow these steps (expires in {count} minutes):",
+  "telegram.step1": "1. Open the TransMiTracker bot in Telegram.",
+  "telegram.step2": "2. Send the exact command below:",
+  "telegram.step3": "3. Once the bot confirms linking, refresh this page.",
+  "telegram.refreshStatus": "Refresh status",
   "telegram.instructionBefore": "Send the following command to your TransMiTracker Telegram bot within",
   "telegram.minutesCount": "{count} minutes",
 
@@ -246,6 +303,11 @@ export const en: Dictionary = {
   "commutes.eyebrow": "Multi-Leg Commute Rules / GTFS Pattern Builder",
   "commutes.title": "Commutes",
   "commutes.countSummary": "{active} active / {total} total",
+  "commutes.quotaSummary": "{used} / {max} commutes",
+  "commutes.quotaReachedTitle": "Commute quota reached ({used} / {max})",
+  "commutes.quotaReachedBody":
+    "You have reached the maximum number of commutes configured for your account. You can edit an existing commute or delete one before creating another.",
+  "commutes.quotaReachedButton": "Quota full ({used}/{max})",
   "commutes.emptyEyebrow": "Empty Schedule",
   "commutes.emptyTitle": "No commutes configured yet",
   "commutes.emptyBody":
@@ -590,5 +652,58 @@ export const en: Dictionary = {
   "privacy.disclaimerTitle": "Non-Affiliation & Open Data Attribution",
   "privacy.disclaimerBody":
     "TransMiTracker is an independent open-source project released under the MIT License. It has no affiliation, sponsorship, or official endorsement from TransMilenio S.A., SITP, TuLlave, or Alcaldia Mayor de Bogota. Public transit routes and schedules are consumed from official Bogota open GTFS / GTFS-RT datasets.",
-  "privacy.repoLinkLabel": "View source code on GitHub (MIT License)"
+  "privacy.repoLinkLabel": "View source code on GitHub (MIT License)",
+
+  // Owner Admin & Ops Dashboard (/admin)
+  "admin.eyebrow": "Owner Console / Access & Operations Telemetry",
+  "admin.title": "Administration & Operations",
+  "admin.accessSectionTitle": "Access & Beta Users",
+  "admin.accessSectionSubtitle":
+    "Approve or reject closed-beta requests, adjust commute quotas, and manage authorized accounts.",
+  "admin.requestsTitle": "Access Requests",
+  "admin.pendingCount": "{count} pending",
+  "admin.requestsEmpty": "No access requests submitted yet.",
+  "admin.statusPending": "PENDING",
+  "admin.statusApproved": "APPROVED",
+  "admin.statusRejected": "REJECTED",
+  "admin.quotaLabel": "Quota",
+  "admin.approve": "Approve",
+  "admin.reject": "Reject",
+  "admin.reviewedAt": "Reviewed: {time}",
+  "admin.usersTitle": "Authorized Users",
+  "admin.usersCount": "{active} active / {total} total",
+  "admin.colUser": "User",
+  "admin.colRole": "Role",
+  "admin.colStatus": "Status",
+  "admin.colQuota": "Commutes / Quota",
+  "admin.colActions": "Actions",
+  "admin.roleOwner": "OWNER",
+  "admin.roleMember": "MEMBER",
+  "admin.userActive": "ACTIVE",
+  "admin.userSuspended": "SUSPENDED",
+  "admin.saveQuota": "Save quota",
+  "admin.suspend": "Suspend",
+  "admin.reactivate": "Reactivate",
+  "admin.selfProtected": "Your account",
+  "admin.opsSectionTitle": "Operations & Debug Telemetry",
+  "admin.opsSectionSubtitle":
+    "Plane 3 worker health, active GTFS snapshot, evaluated plans, and raw GTFS-RT telemetry (visible to owner only).",
+  "admin.rawPlansTitle": "Evaluated Plans Today (commute_plans_today)",
+  "admin.rawPlansEmpty": "No persisted rows in commute_plans_today for {date}.",
+  "admin.colCommute": "Commute",
+  "admin.colMode": "Mode",
+  "admin.colLeaveAt": "Computed Leave",
+  "admin.colUpdatedAt": "Updated (COT)",
+  "admin.gtfsrtTitle": "Raw GTFS-RT Telemetry (gtfsrt_leg_telemetry)",
+  "admin.gtfsrtCount": "{count} row(s)",
+  "admin.gtfsrtEmpty": "No rows in gtfsrt_leg_telemetry yet.",
+  "admin.colRouteStop": "Route / Origin Stop",
+  "admin.colDir": "Dir",
+  "admin.colVehicles": "Vehicles (active/upstream)",
+  "admin.colDelay": "Live Adj.",
+  "admin.colAlerts": "Alerts",
+  "admin.colPolledAt": "Polled (COT)",
+  "admin.actionSuccessApproved": "Request approved and user activated.",
+  "admin.actionSuccessRejected": "Request marked as rejected.",
+  "admin.actionSuccessUpdated": "User updated successfully."
 };

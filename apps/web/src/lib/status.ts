@@ -33,6 +33,12 @@ export const EXPECTED_WORKERS: readonly ExpectedWorkerSpec[] = [
     label: "GTFS Catalog Sync",
     cadenceLabel: "Daily",
     staleAfterSec: 30 * 3600
+  },
+  {
+    workerName: "gtfsrt-monitor",
+    label: "GTFS-RT Live Monitor",
+    cadenceLabel: "Every 60s",
+    staleAfterSec: 300
   }
 ];
 

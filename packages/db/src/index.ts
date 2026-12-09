@@ -59,7 +59,11 @@ export {
 export {
   DEFAULT_PAIRING_TTL_MINUTES,
   PAIRING_CODE_LENGTH,
+  SELF_SERVICE_PAIRING_CODE_LENGTH,
+  SELF_SERVICE_PAIRING_TTL_MINUTES,
   completeTelegramPairing,
+  consumeTelegramPairToken,
+  createTelegramPairToken,
   createTelegramPairingRequest,
   findVerifiedTelegramChannelByChatId,
   getPlanContextForCheckin,
@@ -74,6 +78,7 @@ export {
   type RecordLegObservationResult,
   type RecordTripCheckinInput,
   type RecordTripCheckinResult,
+  type TelegramPairTokenResult,
   type TelegramPairingChatInfo,
   type TelegramPairingRequest
 } from "./telegram.js";
@@ -107,6 +112,8 @@ export {
 } from "./gtfsrt.js";
 
 export type {
+  AccessRequestRow,
+  AccessRequestStatus,
   AuthorizedUserRow,
   CommuteLegRow,
   CommutePlanTodayRow,
@@ -129,6 +136,7 @@ export type {
   OutboxStatus,
   PlanMode,
   RouteLegProfileRow,
+  TelegramPairTokenRow,
   TrackedRoutePatternRow,
   TrackedRouteRow,
   TrackedStopRow,
