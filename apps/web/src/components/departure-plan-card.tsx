@@ -5,7 +5,12 @@ import { useState } from "react";
 import type { ScheduleResult } from "@transmitracker/core";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { ScheduleBreakdown } from "@/components/schedule-breakdown";
-import type { TranslationKey } from "@/lib/i18n";
+import {
+  formatFreshnessAge,
+  type CommuteLiveTelemetryView,
+  type LiveTelemetryBadgeTone
+} from "@/lib/gtfsrt";
+import type { TranslationKey, Translator } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
 import { formatMinutesDecimal } from "@/lib/plans";
 
@@ -21,8 +26,54 @@ export interface DeparturePlanCardProps {
   updatedAtLabel: string | null;
   schedule: ScheduleResult | null;
   stopNamesById: Readonly<Record<string, string>>;
+  liveTelemetry?: CommuteLiveTelemetryView | null;
   errorMessage?: string | null;
   defaultExpanded?: boolean;
+}
+
+function liveToneClasses(tone: LiveTelemetryBadgeTone): { badge: string; dot: string } {
+  switch (tone) {
+    case "emerald":
+      return {
+        badge: "border-emerald-border bg-emerald-bg text-emerald-ink",
+        dot: "bg-emerald-signal"
+      };
+    case "amber":
+      return {
+        badge: "border-amber-border bg-amber-bg text-amber-ink",
+        dot: "bg-amber-signal"
+      };
+    case "crimson":
+      return {
+        badge: "border-crimson-border bg-crimson-bg text-crimson-ink",
+        dot: "bg-crimson"
+      };
+  }
+}
+
+function formatVehicleSummary(live: CommuteLiveTelemetryView, t: Translator): string | null {
+  if (live.upstreamVehicleCount > 0) {
+    const approaching =
+      live.upstreamVehicleCount === 1
+        ? t("plan.liveApproachingOne")
+        : t("plan.liveApproaching", { count: live.upstreamVehicleCount });
+    if (live.nearestUpstreamStopsAway !== null) {
+      const distance =
+        live.nearestUpstreamStopsAway === 0
+          ? t("plan.liveAtStop")
+          : live.nearestUpstreamStopsAway === 1
+            ? t("plan.liveStopsAwayOne")
+            : t("plan.liveStopsAway", { stops: live.nearestUpstreamStopsAway });
+      return `${approaching} · ${distance}`;
+    }
+    return approaching;
+  }
+  if (live.activeVehicleCount > 0) {
+    return live.activeVehicleCount === 1
+      ? t("plan.liveActiveOnlyOne")
+      : t("plan.liveActiveOnly", { count: live.activeVehicleCount });
+  }
+  return null;
 }
 
 function resolveModeBadge(
@@ -74,12 +125,16 @@ export function DeparturePlanCard({
   updatedAtLabel,
   schedule,
   stopNamesById,
+  liveTelemetry,
   errorMessage,
   defaultExpanded = false
 }: DeparturePlanCardProps) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const badge = resolveModeBadge(source, persistedMode, schedule);
+  const activeLive = liveTelemetry?.state === "active" ? liveTelemetry : null;
+  const liveTone = activeLive ? liveToneClasses(activeLive.tone) : null;
+  const vehicleSummary = activeLive ? formatVehicleSummary(activeLive, t) : null;
 
   const leaveClockDisplay =
     source === "not_scheduled"
@@ -118,6 +173,20 @@ export function DeparturePlanCard({
                 {t("plan.livePreviewBadge")}
               </span>
             ) : null}
+
+            {activeLive && liveTone ? (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider tabular-nums ${liveTone.badge}`}
+              >
+                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${liveTone.dot}`} />
+                {t("plan.liveBadge")}
+                {activeLive.ageSec !== null ? (
+                  <span className="opacity-80">
+                    · {formatFreshnessAge(activeLive.ageSec, locale)}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums text-muted">
@@ -147,6 +216,71 @@ export function DeparturePlanCard({
               </span>
             )}
           </div>
+
+          {activeLive ? (
+            <div className="space-y-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                {activeLive.status === "no_vehicles" || activeLive.noVehiclesRoutes.length > 0 ? (
+                  <span className="rounded-md border border-crimson-border bg-crimson-bg px-2 py-0.5 text-crimson-ink">
+                    {activeLive.noVehiclesRoutes.length > 0
+                      ? t("plan.liveNoVehiclesRoutes", {
+                          routes: activeLive.noVehiclesRoutes.join(", ")
+                        })
+                      : t("plan.liveNoVehicles")}
+                  </span>
+                ) : null}
+
+                {activeLive.status !== "no_vehicles" ? (
+                  <span
+                    className={`rounded-md border px-2 py-0.5 ${
+                      activeLive.delayMin >= 10
+                        ? "border-crimson-border bg-crimson-bg text-crimson-ink"
+                        : activeLive.delayMin > 0
+                          ? "border-amber-border bg-amber-bg text-amber-ink"
+                          : "border-emerald-border bg-emerald-bg text-emerald-ink"
+                    }`}
+                  >
+                    {activeLive.delayMin > 0
+                      ? t("plan.liveDelay", { min: activeLive.delayMin })
+                      : t("plan.liveOnTime")}
+                  </span>
+                ) : null}
+
+                {vehicleSummary ? (
+                  <span className="rounded-md border border-line bg-subtle px-2 py-0.5 text-ink">
+                    {vehicleSummary}
+                  </span>
+                ) : null}
+              </div>
+
+              {activeLive.alerts.length > 0 ? (
+                <div
+                  role="status"
+                  className="rounded-lg border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
+                >
+                  <p className="font-mono text-[10px] uppercase tracking-wider">
+                    {t("plan.liveAlertTitle")}
+                  </p>
+                  <ul className="mt-1 space-y-0.5">
+                    {activeLive.alerts.map((header) => (
+                      <li key={header} className="line-clamp-2 leading-snug">
+                        {header}
+                      </li>
+                    ))}
+                  </ul>
+                  {activeLive.extraAlertsCount > 0 ? (
+                    <p className="mt-1 font-mono text-[10px] opacity-80">
+                      {t("plan.liveAlertMore", { count: activeLive.extraAlertsCount })}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : liveTelemetry?.state === "waiting_window" ? (
+            <p className="font-mono text-[11px] text-faint">
+              {t("plan.liveWindowWaiting")}
+            </p>
+          ) : null}
 
           {updatedAtLabel ? (
             <p className="font-mono text-[11px] tabular-nums text-faint">
@@ -229,7 +363,11 @@ export function DeparturePlanCard({
       {/* Expandable Minute-by-Minute Per-Leg Breakdown */}
       {hasBreakdown && expanded ? (
         <div className="mt-4 border-t border-line-subtle pt-4">
-          <ScheduleBreakdown schedule={schedule} stopNamesById={stopNamesById} />
+          <ScheduleBreakdown
+            schedule={schedule}
+            stopNamesById={stopNamesById}
+            liveTelemetryByKey={activeLive?.legTelemetryByKey}
+          />
         </div>
       ) : null}
     </article>

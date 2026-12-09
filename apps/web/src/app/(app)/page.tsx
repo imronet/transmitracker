@@ -15,6 +15,10 @@ import { TelegramPairingPanel } from "@/components/telegram-pairing-panel";
 import { requireAuthorizedOwner } from "@/lib/auth";
 import { secondsToClock } from "@/lib/commutes";
 import {
+  deriveCommuteLiveTelemetry,
+  type GtfsRtLegTelemetryRecord
+} from "@/lib/gtfsrt";
+import {
   mapOverrideRecordsToCore,
   type HolidayOverrideRecord
 } from "@/lib/holidays";
@@ -270,7 +274,7 @@ export default async function OverviewPage() {
   const routeIdList = Array.from(referencedRouteIds);
   const stopIdList = Array.from(referencedStopIds);
 
-  const [routesRes, stopsRes, profilesRes, calibrationsRes] = await Promise.all([
+  const [routesRes, stopsRes, profilesRes, calibrationsRes, telemetryRes] = await Promise.all([
     routeIdList.length > 0
       ? supabase
           .from("tracked_routes")
@@ -300,8 +304,18 @@ export default async function OverviewPage() {
           )
           .eq("day_group", serviceDay.dayGroup)
           .in("leg_id", transitLegIds)
-      : Promise.resolve({ data: [] as LegCalibrationStateRecord[] })
+      : Promise.resolve({ data: [] as LegCalibrationStateRecord[] }),
+    routeIdList.length > 0
+      ? supabase
+          .from("gtfsrt_leg_telemetry")
+          .select(
+            "route_id, direction_id, origin_stop_id, status, feed_timestamp, polled_at, active_vehicle_count, upstream_vehicle_count, nearest_upstream_stop_id, nearest_upstream_stop_name, nearest_upstream_stops_away, median_delay_sec, upstream_median_delay_sec, live_delay_adjustment_sec, active_alerts"
+          )
+          .in("route_id", routeIdList)
+      : Promise.resolve({ data: [] as GtfsRtLegTelemetryRecord[] })
   ]);
+
+  const liveTelemetryRows = (telemetryRes.data ?? []) as GtfsRtLegTelemetryRecord[];
 
   const routesById: Record<string, PlanTrackedRouteRecord> = {};
   for (const route of (routesRes.data ?? []) as PlanTrackedRouteRecord[]) {
@@ -347,6 +361,13 @@ export default async function OverviewPage() {
     if (persistedPlan) {
       const parsedBreakdown = parsePersistedScheduleResult(persistedPlan.breakdown_json);
       if (parsedBreakdown) {
+        const liveTelemetry = deriveCommuteLiveTelemetry({
+          schedule: parsedBreakdown,
+          isScheduledToday: true,
+          now,
+          nowSecOfDay: bogotaNow.secondsOfDay,
+          telemetryRows: liveTelemetryRows
+        });
         return {
           commuteId: commute.id,
           commuteName: commute.name,
@@ -357,6 +378,7 @@ export default async function OverviewPage() {
           updatedAtLabel: formatBogotaTimestamp(persistedPlan.updated_at),
           schedule: parsedBreakdown,
           stopNamesById,
+          liveTelemetry,
           defaultExpanded: idx === 0
         };
       }
@@ -411,6 +433,14 @@ export default async function OverviewPage() {
       };
     }
 
+    const liveTelemetry = deriveCommuteLiveTelemetry({
+      schedule: previewSchedule,
+      isScheduledToday: true,
+      now,
+      nowSecOfDay: bogotaNow.secondsOfDay,
+      telemetryRows: liveTelemetryRows
+    });
+
     return {
       commuteId: commute.id,
       commuteName: commute.name,
@@ -421,6 +451,7 @@ export default async function OverviewPage() {
       updatedAtLabel: null,
       schedule: previewSchedule,
       stopNamesById,
+      liveTelemetry,
       defaultExpanded: idx === 0
     };
   });

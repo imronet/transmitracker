@@ -8,6 +8,7 @@ import type {
 } from "@transmitracker/core";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { TRANSIT_SYSTEM_LABELS } from "@/lib/commutes";
+import { buildLegTelemetryKey, type LegLiveTelemetryChip } from "@/lib/gtfsrt";
 import type { Translator } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
 import {
@@ -21,7 +22,8 @@ type AnyLegBreakdown = LegBreakdown | ForwardLegBreakdown;
 
 interface ScheduleBreakdownProps {
   schedule: ScheduleResult | ForwardEtaResult;
-  stopNamesById?: Readonly<Record<string, string>>;
+  stopNamesById?: Readonly<Record<string, string>> | undefined;
+  liveTelemetryByKey?: Readonly<Record<string, LegLiveTelemetryChip>> | undefined;
 }
 
 function isForwardEtaResult(
@@ -79,7 +81,11 @@ function resolveLegTitle(
   return `${routeName} (${originName} -> ${destName})`;
 }
 
-export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdownProps) {
+export function ScheduleBreakdown({
+  schedule,
+  stopNamesById,
+  liveTelemetryByKey
+}: ScheduleBreakdownProps) {
   const { t } = useLocale();
   const isForward = isForwardEtaResult(schedule);
 
@@ -104,6 +110,14 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
           const endClockDisplay = isForwardLeg(leg)
             ? formatClockWithDayOffset(leg.endClock, leg.endDayOffset)
             : formatNormalizedClockHHMM(leg.requiredArrivalSec);
+
+          const legLive =
+            leg.legType === "transit" &&
+            leg.routeId &&
+            leg.originStopId &&
+            liveTelemetryByKey
+              ? liveTelemetryByKey[buildLegTelemetryKey(leg.routeId, leg.originStopId)]
+              : undefined;
 
           return (
             <div
@@ -198,6 +212,24 @@ export function ScheduleBreakdown({ schedule, stopNamesById }: ScheduleBreakdown
                     {formatMinutesDecimal(leg.travelSigmaMin)}{" "}
                     {leg.usedCalibrationSigma ? t("breakdown.mad") : t("breakdown.priorShort")}
                   </span>
+
+                  {legLive ? (
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                        legLive.status === "no_vehicles" || legLive.alertsCount > 0 || legLive.delayMin >= 10
+                          ? "border-crimson-border bg-crimson-bg text-crimson-ink"
+                          : legLive.delayMin > 0
+                            ? "border-amber-border bg-amber-bg text-amber-ink"
+                            : "border-emerald-border bg-emerald-bg text-emerald-ink"
+                      }`}
+                    >
+                      {legLive.status === "no_vehicles"
+                        ? t("plan.liveNoVehicles")
+                        : legLive.delayMin > 0
+                          ? t("plan.liveDelay", { min: legLive.delayMin })
+                          : t("plan.liveOnTime")}
+                    </span>
+                  ) : null}
                 </div>
               ) : leg.legType !== "transit" ? (
                 <div className="mt-1.5 font-mono text-[11px] tabular-nums text-faint">
