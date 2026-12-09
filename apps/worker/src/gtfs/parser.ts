@@ -86,11 +86,27 @@ export interface ExtractedGtfsLegProfiles {
   stats: ExtractLegProfilesStats;
 }
 
-interface RepresentativeTripMeta {
+const MAX_INTERLEAVED_TRIPS_PER_PASS = 2_000;
+
+export interface RoutePatternCandidateSummary {
+  distinctStopCount: number;
+  tripCount: number;
+  bestTripId: string;
+  bestShapeId: string;
+}
+
+interface RouteDirPatternCandidate extends RoutePatternCandidateSummary {
+  signature: string;
+  stopIds: string[];
+  bestHeadsign: string | null;
+  bestHeadsignTripId: string;
+}
+
+interface RouteDirPatternState {
   routeId: string;
   directionId: 0 | 1;
-  headsign: string | null;
-  hasWeekday: boolean;
+  maxDistinctStopCount: number;
+  topPatterns: Map<string, RouteDirPatternCandidate>;
 }
 
 interface TargetTripMeta {
@@ -115,6 +131,38 @@ interface DepartureSample {
   depSec: number;
   runtimeMin: number;
   frequencyHeadwayMin: number | null;
+}
+
+function compareLex(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * Deterministic total order for selecting the canonical stop sequence candidate
+ * within a `(route_id, direction_id)` group:
+ * 1. Maximum distinct valid stop count (full corridor beats short-turn / pull-out).
+ * 2. Highest trip frequency (dominant service pattern beats rare detours of equal length).
+ * 3. Lexicographically smallest representative `trip_id`, then `shape_id`.
+ *
+ * Returns a negative number when `a` is preferred over `b`.
+ */
+export function comparePatternCandidates(
+  a: RoutePatternCandidateSummary,
+  b: RoutePatternCandidateSummary
+): number {
+  if (a.distinctStopCount !== b.distinctStopCount) {
+    return b.distinctStopCount - a.distinctStopCount;
+  }
+  if (a.tripCount !== b.tripCount) {
+    return b.tripCount - a.tripCount;
+  }
+  const tripCmp = compareLex(a.bestTripId, b.bestTripId);
+  if (tripCmp !== 0) {
+    return tripCmp;
+  }
+  return compareLex(a.bestShapeId, b.bestShapeId);
 }
 
 function round2(value: number): number {
@@ -1045,9 +1093,19 @@ export async function extractLegProfilesFromGtfsZip(
 }
 
 /**
- * Streams a GTFS ZIP archive directly from disk in two memory-bounded passes:
+ * Streams a GTFS ZIP archive directly from disk in memory-bounded passes:
  * - Pass 1: routes.txt, stops.txt, calendar.txt, calendar_dates.txt, trips.txt, frequencies.txt.
- * - Pass 2: line-by-line stop_times.txt scan discarding >95% of rows immediately.
+ *   Trips are indexed compactly (~20-26 MB for ~174k Bogota trips via interned
+ *   route-dir/shape/headsign indices) without storing any stop arrays in RAM.
+ * - Pass 2: line-by-line stop_times.txt scan that:
+ *   (a) evaluates each contiguous trip in a single reusable scratch buffer (~15-120 stops)
+ *       and retains only the maximum-distinct-stop canonical candidate(s) per
+ *       `(route_id, direction_id)`, discarding shorter short-turn/pull-out trips immediately;
+ *   (b) extracts target leg observations across ALL trips of subscribed routes (both full
+ *       and short-turn trips that traverse `origin_stop_id -> dest_stop_id` in order);
+ *   (c) if any `(route_id, direction_id)` has non-contiguous/interleaved rows in
+ *       `stop_times.txt`, re-streams only those affected trips in bounded batches of
+ *       `MAX_INTERLEAVED_TRIPS_PER_PASS` trips so memory remains strictly bounded.
  */
 export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<ParsedGtfsCatalog> {
   const { deduplicatedTargets, targetRouteIds, targetStopsByRoute } = deduplicateTargets(
@@ -1145,10 +1203,24 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     const serviceDayGroups = await loadServiceDayGroups(zipfile, entries);
 
     // =========================================================================
-    // Pass 1d: trips.txt (select representative trips + index target trips only)
+    // Pass 1d: trips.txt (compact trip index for canonical pattern selection +
+    //          target trip indexing across all trips of subscribed routes)
     // =========================================================================
-    const repTripIdByRouteDir = new Map<string, string>();
-    const representativeTrips = new Map<string, RepresentativeTripMeta>();
+    const routeDirIndexByKey = new Map<string, number>();
+    const routeDirs: RouteDirPatternState[] = [];
+
+    const shapeIndexByValue = new Map<string, number>();
+    const shapes: string[] = [];
+
+    const headsignIndexByValue = new Map<string, number>();
+    const headsigns: string[] = [];
+
+    const tripIndexById = new Map<string, number>();
+    const tripIds: string[] = [];
+    const tripRouteDirIdx: number[] = [];
+    const tripShapeIdx: number[] = [];
+    const tripHeadsignIdx: number[] = [];
+
     const targetTripsMap = new Map<string, TargetTripMeta>();
     let tripsScanned = 0;
 
@@ -1163,34 +1235,53 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
 
       const directionId = parseDirectionId(getField(fields, h.get("direction_id")));
       const headsignRaw = getField(fields, h.get("trip_headsign"));
-      const headsign = headsignRaw.length > 0 ? headsignRaw : null;
+      const shapeIdRaw = getField(fields, h.get("shape_id"));
       const dayGroupSet = serviceDayGroups.get(serviceId);
-      const hasWeekday = dayGroupSet?.has("weekday") ?? false;
 
-      if (routesById.has(routeId)) {
+      if (routesById.has(routeId) && !tripIndexById.has(tripId)) {
         const routeDirKey = `${routeId}|${String(directionId)}`;
-        const existingTripId = repTripIdByRouteDir.get(routeDirKey);
-        if (existingTripId === undefined) {
-          repTripIdByRouteDir.set(routeDirKey, tripId);
-          representativeTrips.set(tripId, {
+        let rdIdx = routeDirIndexByKey.get(routeDirKey);
+        if (rdIdx === undefined) {
+          rdIdx = routeDirs.length;
+          routeDirIndexByKey.set(routeDirKey, rdIdx);
+          routeDirs.push({
             routeId,
             directionId,
-            headsign,
-            hasWeekday
+            maxDistinctStopCount: 0,
+            topPatterns: new Map<string, RouteDirPatternCandidate>()
           });
-        } else if (hasWeekday) {
-          const existingMeta = representativeTrips.get(existingTripId);
-          if (existingMeta && !existingMeta.hasWeekday) {
-            representativeTrips.delete(existingTripId);
-            repTripIdByRouteDir.set(routeDirKey, tripId);
-            representativeTrips.set(tripId, {
-              routeId,
-              directionId,
-              headsign,
-              hasWeekday
-            });
+        }
+
+        let shapeIdx = -1;
+        if (shapeIdRaw.length > 0) {
+          const existingShapeIdx = shapeIndexByValue.get(shapeIdRaw);
+          if (existingShapeIdx !== undefined) {
+            shapeIdx = existingShapeIdx;
+          } else {
+            shapeIdx = shapes.length;
+            shapeIndexByValue.set(shapeIdRaw, shapeIdx);
+            shapes.push(shapeIdRaw);
           }
         }
+
+        let headsignIdx = -1;
+        if (headsignRaw.length > 0) {
+          const existingHeadsignIdx = headsignIndexByValue.get(headsignRaw);
+          if (existingHeadsignIdx !== undefined) {
+            headsignIdx = existingHeadsignIdx;
+          } else {
+            headsignIdx = headsigns.length;
+            headsignIndexByValue.set(headsignRaw, headsignIdx);
+            headsigns.push(headsignRaw);
+          }
+        }
+
+        const tripIdx = tripIds.length;
+        tripIndexById.set(tripId, tripIdx);
+        tripIds.push(tripId);
+        tripRouteDirIdx.push(rdIdx);
+        tripShapeIdx.push(shapeIdx);
+        tripHeadsignIdx.push(headsignIdx);
       }
 
       if (targetRouteIds.has(routeId) && dayGroupSet && dayGroupSet.size > 0) {
@@ -1209,12 +1300,102 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     // =========================================================================
     // Pass 2: streaming stop_times.txt line-by-line (bounded memory)
     // =========================================================================
-    const patternStops = new Map<string, Array<{ seq: number; stopId: string }>>();
+    const recordCompletedTripPattern = (
+      tripIdx: number,
+      rawStops: readonly { seq: number; stopId: string }[]
+    ): void => {
+      if (rawStops.length === 0) {
+        return;
+      }
+
+      const rdIdx = tripRouteDirIdx[tripIdx];
+      if (rdIdx === undefined) {
+        return;
+      }
+      const state = routeDirs[rdIdx];
+      if (!state) {
+        return;
+      }
+
+      const distinctValidStops = new Set<string>();
+      for (const item of rawStops) {
+        if (stopsById.has(item.stopId)) {
+          distinctValidStops.add(item.stopId);
+        }
+      }
+
+      const distinctStopCount = distinctValidStops.size;
+      if (distinctStopCount === 0 || distinctStopCount < state.maxDistinctStopCount) {
+        return;
+      }
+
+      const validStops = rawStops.filter((item) => stopsById.has(item.stopId));
+      validStops.sort((a, b) => a.seq - b.seq);
+
+      const stopIds = validStops.map((item) => item.stopId);
+      const signature = stopIds.join("\u001f");
+      const tripId = tripIds[tripIdx] ?? "";
+      const sIdx = tripShapeIdx[tripIdx] ?? -1;
+      const shapeId = sIdx >= 0 ? (shapes[sIdx] ?? "") : "";
+      const hIdx = tripHeadsignIdx[tripIdx] ?? -1;
+      const headsign = hIdx >= 0 ? (headsigns[hIdx] ?? null) : null;
+
+      if (distinctStopCount > state.maxDistinctStopCount) {
+        state.maxDistinctStopCount = distinctStopCount;
+        state.topPatterns.clear();
+        state.topPatterns.set(signature, {
+          signature,
+          stopIds,
+          distinctStopCount,
+          tripCount: 1,
+          bestTripId: tripId,
+          bestShapeId: shapeId,
+          bestHeadsign: headsign,
+          bestHeadsignTripId: headsign !== null ? tripId : ""
+        });
+        return;
+      }
+
+      const existing = state.topPatterns.get(signature);
+      if (existing) {
+        existing.tripCount += 1;
+        const tripCmp = compareLex(tripId, existing.bestTripId);
+        if (tripCmp < 0 || (tripCmp === 0 && compareLex(shapeId, existing.bestShapeId) < 0)) {
+          existing.bestTripId = tripId;
+          existing.bestShapeId = shapeId;
+        }
+        if (
+          headsign !== null &&
+          (existing.bestHeadsign === null || compareLex(tripId, existing.bestHeadsignTripId) < 0)
+        ) {
+          existing.bestHeadsign = headsign;
+          existing.bestHeadsignTripId = tripId;
+        }
+      } else {
+        state.topPatterns.set(signature, {
+          signature,
+          stopIds,
+          distinctStopCount,
+          tripCount: 1,
+          bestTripId: tripId,
+          bestShapeId: shapeId,
+          bestHeadsign: headsign,
+          bestHeadsignTripId: headsign !== null ? tripId : ""
+        });
+      }
+    };
+
     const targetTripStops = new Map<string, TripStopObservation[]>();
     const freqTripFirstStop = new Map<string, { minSeq: number; depSec: number }>();
+    const targetRetainedByTrip = new Map<string, number>();
+
+    // Track whether a trip_id appears across non-contiguous blocks in stop_times.txt:
+    // 0 = unseen, 1 = flushed once, 2 = interleaved (defer route-dir to bounded Pass 2b).
+    const tripSeenState = new Uint8Array(tripIds.length);
+    const interleavedRouteDirs = new Set<number>();
 
     let stopTimesScanned = 0;
-    let stopTimesRetained = 0;
+    let targetStopTimesRetained = 0;
 
     {
       const stream = await openEntryStream(zipfile, stopTimesEntry);
@@ -1229,6 +1410,24 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
       let stopIdIdx = -1;
       let stopSeqIdx = -1;
       let headerParsed = false;
+
+      let activeTripIdx = -1;
+      let activeTripStops: Array<{ seq: number; stopId: string }> = [];
+
+      const flushActiveTrip = (): void => {
+        if (activeTripIdx === -1) {
+          return;
+        }
+        const rdIdx = tripRouteDirIdx[activeTripIdx];
+        if (rdIdx !== undefined && !interleavedRouteDirs.has(rdIdx)) {
+          recordCompletedTripPattern(activeTripIdx, activeTripStops);
+        }
+        if (tripSeenState[activeTripIdx] === 0) {
+          tripSeenState[activeTripIdx] = 1;
+        }
+        activeTripIdx = -1;
+        activeTripStops = [];
+      };
 
       try {
         for await (const rawLine of rl) {
@@ -1274,9 +1473,9 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
             tripId = getField(fields, tripIdIdx);
           }
 
-          const isRepresentative = representativeTrips.has(tripId);
+          const tripIdx = tripIndexById.get(tripId);
           const targetMeta = targetTripsMap.get(tripId);
-          if (!isRepresentative && !targetMeta) {
+          if (tripIdx === undefined && !targetMeta) {
             continue;
           }
 
@@ -1291,15 +1490,22 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
             continue;
           }
 
-          stopTimesRetained += 1;
-
-          if (isRepresentative) {
-            let list = patternStops.get(tripId);
-            if (!list) {
-              list = [];
-              patternStops.set(tripId, list);
+          if (tripIdx !== undefined) {
+            if (tripIdx === activeTripIdx) {
+              activeTripStops.push({ seq, stopId });
+            } else {
+              flushActiveTrip();
+              const rdIdx = tripRouteDirIdx[tripIdx];
+              if (rdIdx !== undefined && !interleavedRouteDirs.has(rdIdx)) {
+                if ((tripSeenState[tripIdx] ?? 0) >= 1) {
+                  tripSeenState[tripIdx] = 2;
+                  interleavedRouteDirs.add(rdIdx);
+                } else {
+                  activeTripIdx = tripIdx;
+                  activeTripStops.push({ seq, stopId });
+                }
+              }
             }
-            list.push({ seq, stopId });
           }
 
           if (targetMeta) {
@@ -1314,6 +1520,9 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
               const arrSec = tryParseGtfsSeconds(rawArr) ?? depSec;
 
               if (depSec !== null && arrSec !== null) {
+                targetStopTimesRetained += 1;
+                targetRetainedByTrip.set(tripId, (targetRetainedByTrip.get(tripId) ?? 0) + 1);
+
                 if (isFreqTrip) {
                   const currentMin = freqTripFirstStop.get(tripId);
                   if (!currentMin || seq < currentMin.minSeq) {
@@ -1333,29 +1542,173 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
             }
           }
         }
+        flushActiveTrip();
       } finally {
         rl.close();
       }
     }
 
     // =========================================================================
-    // Build tracked_route_patterns
+    // Pass 2b (interleaved fallback ONLY): re-stream stop_times.txt in bounded
+    // batches of MAX_INTERLEAVED_TRIPS_PER_PASS trips for any (route, direction)
+    // whose trip rows were non-contiguous in stop_times.txt.
+    // =========================================================================
+    if (interleavedRouteDirs.size > 0) {
+      for (const rdIdx of interleavedRouteDirs) {
+        const state = routeDirs[rdIdx];
+        if (state) {
+          state.maxDistinctStopCount = 0;
+          state.topPatterns.clear();
+        }
+      }
+
+      const interleavedTripIndices: number[] = [];
+      for (let i = 0; i < tripRouteDirIdx.length; i += 1) {
+        const rdIdx = tripRouteDirIdx[i];
+        if (rdIdx !== undefined && interleavedRouteDirs.has(rdIdx)) {
+          interleavedTripIndices.push(i);
+        }
+      }
+
+      for (
+        let offset = 0;
+        offset < interleavedTripIndices.length;
+        offset += MAX_INTERLEAVED_TRIPS_PER_PASS
+      ) {
+        const batchTripIds = new Map<string, number>();
+        const batchEnd = Math.min(
+          offset + MAX_INTERLEAVED_TRIPS_PER_PASS,
+          interleavedTripIndices.length
+        );
+        for (let i = offset; i < batchEnd; i += 1) {
+          const tripIdx = interleavedTripIndices[i];
+          if (tripIdx !== undefined) {
+            const tId = tripIds[tripIdx];
+            if (tId) {
+              batchTripIds.set(tId, tripIdx);
+            }
+          }
+        }
+
+        const batchStops = new Map<number, Array<{ seq: number; stopId: string }>>();
+        const stream = await openEntryStream(zipfile, stopTimesEntry);
+        const rl = readline.createInterface({
+          input: stream,
+          crlfDelay: Infinity
+        });
+
+        let tripIdIdx = -1;
+        let stopIdIdx = -1;
+        let stopSeqIdx = -1;
+        let headerParsed = false;
+
+        try {
+          for await (const rawLine of rl) {
+            if (!headerParsed) {
+              const cleaned = stripBom(rawLine);
+              if (cleaned.trim().length === 0) {
+                continue;
+              }
+              const headers = parseCsvLine(cleaned);
+              for (let i = 0; i < headers.length; i += 1) {
+                const name = (headers[i] ?? "").trim().toLowerCase();
+                if (name === "trip_id") tripIdIdx = i;
+                else if (name === "stop_id") stopIdIdx = i;
+                else if (name === "stop_sequence") stopSeqIdx = i;
+              }
+              headerParsed = true;
+              continue;
+            }
+
+            if (rawLine.length === 0 || (rawLine.length === 1 && rawLine === "\r")) {
+              continue;
+            }
+
+            let fields: string[] | null = null;
+            let tripId: string;
+            if (tripIdIdx === 0 && !rawLine.includes('"')) {
+              const firstComma = rawLine.indexOf(",");
+              if (firstComma <= 0) {
+                continue;
+              }
+              tripId = rawLine.slice(0, firstComma).trim();
+            } else {
+              fields = parseCsvLine(rawLine);
+              tripId = getField(fields, tripIdIdx);
+            }
+
+            const tripIdx = batchTripIds.get(tripId);
+            if (tripIdx === undefined) {
+              continue;
+            }
+
+            if (fields === null) {
+              const cleanedLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+              fields = cleanedLine.split(",");
+            }
+
+            const stopId = getField(fields, stopIdIdx);
+            const seq = Number(getField(fields, stopSeqIdx));
+            if (!stopId || !Number.isFinite(seq)) {
+              continue;
+            }
+
+            let list = batchStops.get(tripIdx);
+            if (!list) {
+              list = [];
+              batchStops.set(tripIdx, list);
+            }
+            list.push({ seq, stopId });
+          }
+        } finally {
+          rl.close();
+        }
+
+        for (const [tripIdx, stops] of batchStops) {
+          recordCompletedTripPattern(tripIdx, stops);
+        }
+      }
+    }
+
+    // =========================================================================
+    // Build canonical tracked_route_patterns (1 deterministic winner per route/dir)
     // =========================================================================
     const routePatterns: TrackedRoutePatternUpsertInput[] = [];
-    for (const [tripId, meta] of representativeTrips) {
-      const stops = patternStops.get(tripId) ?? [];
-      stops.sort((a, b) => a.seq - b.seq);
+    let patternOnlyStopTimesRetained = 0;
+
+    for (const state of routeDirs) {
+      if (state.topPatterns.size === 0) {
+        continue;
+      }
+
+      let winner: RouteDirPatternCandidate | null = null;
+      for (const candidate of state.topPatterns.values()) {
+        if (winner === null || comparePatternCandidates(candidate, winner) < 0) {
+          winner = candidate;
+        }
+      }
+
+      if (!winner) {
+        continue;
+      }
+
       routePatterns.push({
-        routeId: meta.routeId,
-        directionId: meta.directionId,
-        headsign: meta.headsign,
-        stopIds: stops.map((s) => s.stopId)
+        routeId: state.routeId,
+        directionId: state.directionId,
+        headsign: winner.bestHeadsign,
+        stopIds: winner.stopIds
       });
+
+      const alreadyRetained = targetRetainedByTrip.get(winner.bestTripId) ?? 0;
+      patternOnlyStopTimesRetained += Math.max(0, winner.stopIds.length - alreadyRetained);
     }
+
     routePatterns.sort((a, b) => {
       const routeCmp = a.routeId.localeCompare(b.routeId);
       return routeCmp !== 0 ? routeCmp : a.directionId - b.directionId;
     });
+
+    const stopTimesRetained = targetStopTimesRetained + patternOnlyStopTimesRetained;
 
     // =========================================================================
     // Aggregate route_leg_profiles for requested targets
@@ -1384,7 +1737,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
         routesParsed: routes.length,
         stopsParsed: stops.length,
         tripsScanned,
-        representativeTripsSelected: representativeTrips.size,
+        representativeTripsSelected: routePatterns.length,
         targetTripsIndexed: targetTripsMap.size,
         stopTimesScanned,
         stopTimesRetained,

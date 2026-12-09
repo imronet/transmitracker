@@ -32,6 +32,7 @@ export {
 
 export {
   classifyTransitSystem,
+  comparePatternCandidates,
   extractLegProfilesFromGtfsZip,
   extractRiderCodes,
   parseCsvLine,
@@ -42,7 +43,8 @@ export {
   type ParseGtfsStats,
   type ParseGtfsZipOptions,
   type ParsedGtfsCatalog,
-  type RouteClassificationInput
+  type RouteClassificationInput,
+  type RoutePatternCandidateSummary
 } from "./gtfs/parser.js";
 
 export {
