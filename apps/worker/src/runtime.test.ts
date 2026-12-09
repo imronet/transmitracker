@@ -6,6 +6,8 @@ import {
   DEFAULT_GTFS_DATA_DIR,
   DEFAULT_GTFS_SYNC_HOUR_BOGOTA,
   DEFAULT_GTFS_SYNC_MINUTE_BOGOTA,
+  DEFAULT_GTFSRT_FETCH_TIMEOUT_MS,
+  DEFAULT_GTFSRT_POLL_INTERVAL_MS,
   DEFAULT_OUTBOX_POLL_INTERVAL_MS,
   DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC,
   createWorkerRuntime,
@@ -31,6 +33,9 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(defaults.gtfsDataDir, DEFAULT_GTFS_DATA_DIR);
     assert.equal(defaults.telegramBotToken, undefined);
     assert.equal(defaults.telegramPollTimeoutSec, DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC);
+    assert.equal(defaults.enableGtfsRtMonitor, true);
+    assert.equal(defaults.gtfsRtPollIntervalMs, DEFAULT_GTFSRT_POLL_INTERVAL_MS);
+    assert.equal(defaults.gtfsRtFetchTimeoutMs, DEFAULT_GTFSRT_FETCH_TIMEOUT_MS);
 
     const custom = parseWorkerConfig({
       DATABASE_URL_SESSION: "postgresql://user:pass@localhost:5432/postgres",
@@ -41,7 +46,10 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
       GTFS_SYNC_MINUTE_BOGOTA: "15",
       GTFS_DATA_DIR: "/var/tmp/gtfs",
       TELEGRAM_BOT_TOKEN: "  12345:sample-token  ",
-      TELEGRAM_POLL_TIMEOUT_SEC: "25"
+      TELEGRAM_POLL_TIMEOUT_SEC: "25",
+      ENABLE_GTFSRT_MONITOR: "false",
+      GTFSRT_POLL_INTERVAL_MS: "45000",
+      GTFSRT_FETCH_TIMEOUT_MS: "8000"
     });
     assert.equal(custom.evaluatorIntervalMs, 30_000);
     assert.equal(custom.outboxPollIntervalMs, 5_000);
@@ -51,6 +59,9 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(custom.gtfsDataDir, "/var/tmp/gtfs");
     assert.equal(custom.telegramBotToken, "12345:sample-token");
     assert.equal(custom.telegramPollTimeoutSec, 25);
+    assert.equal(custom.enableGtfsRtMonitor, false);
+    assert.equal(custom.gtfsRtPollIntervalMs, 45_000);
+    assert.equal(custom.gtfsRtFetchTimeoutMs, 8_000);
 
     const blankToken = parseWorkerConfig({
       DATABASE_URL_SESSION: "postgresql://user:pass@localhost:5432/postgres",
@@ -414,5 +425,52 @@ describe("Worker Runtime, Logger, and Daily GTFS Scheduler (US-007)", () => {
     assert.equal(events[1], "eval:1");
     assert.equal(events[2], "backfill:2:zip");
     assert.equal(events[3], "eval:2");
+  });
+
+  it("US-017: runs non-overlapping GTFS-RT live monitor loop and stops cleanly on shutdown", async () => {
+    let monitorCalls = 0;
+    let monitorInFlight = 0;
+    let monitorMaxConcurrent = 0;
+    let resolveSecondTick: (() => void) | null = null;
+    const secondTickReached = new Promise<void>((resolve) => {
+      resolveSecondTick = resolve;
+    });
+
+    const runtime = createWorkerRuntime({
+      config: {
+        databaseUrlSession: "postgresql://unused",
+        evaluatorIntervalMs: 5000,
+        outboxPollIntervalMs: 5000,
+        enableGtfsDailySync: false,
+        gtfsSyncHourBogota: 3,
+        gtfsSyncMinuteBogota: 30,
+        gtfsDataDir: "/tmp/gtfs-rt-runtime",
+        enableGtfsRtMonitor: true,
+        gtfsRtPollIntervalMs: 15
+      },
+      logger: createLogger({ write: () => undefined }),
+      closeDb: async () => undefined,
+      evaluatorTickFn: async () => undefined,
+      outboxTickFn: async () => undefined,
+      gtfsRtMonitorTickFn: async () => {
+        monitorInFlight += 1;
+        monitorMaxConcurrent = Math.max(monitorMaxConcurrent, monitorInFlight);
+        monitorCalls += 1;
+        await delay(25);
+        monitorInFlight -= 1;
+        if (monitorCalls >= 2) {
+          resolveSecondTick?.();
+        }
+      }
+    });
+
+    runtime.start();
+    await Promise.race([secondTickReached, delay(2000)]);
+    const stopRes = await runtime.stop("SIGTERM");
+
+    assert.equal(stopRes.timedOut, false);
+    assert.equal(monitorInFlight, 0);
+    assert.equal(monitorMaxConcurrent, 1);
+    assert.ok(monitorCalls >= 2, `Expected >= 2 GTFS-RT monitor ticks, got ${String(monitorCalls)}`);
   });
 });

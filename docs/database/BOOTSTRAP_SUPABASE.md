@@ -19,6 +19,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 5. `supabase/migrations/0005_whoami_rpc.sql`
 6. `supabase/migrations/0006_commute_builder_and_grants.sql`
 7. `supabase/migrations/0007_commute_alert_timing.sql`
+8. `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -38,6 +39,7 @@ supabase db push
 6. Paste and execute the full contents of `supabase/migrations/0005_whoami_rpc.sql`.
 7. Paste and execute the full contents of `supabase/migrations/0006_commute_builder_and_grants.sql`.
 8. Paste and execute the full contents of `supabase/migrations/0007_commute_alert_timing.sql`.
+9. Paste and execute the full contents of `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`.
 
 ## 3. Authorize the Single Owner Account
 
@@ -73,7 +75,7 @@ Configure your runtime environment variables (see `.env.example`):
 Run the following checks in the SQL Editor (as `postgres`) after applying migrations:
 
 ```sql
--- Confirm RLS is enabled on all 15 public tables
+-- Confirm RLS is enabled on all 16 public tables
 SELECT tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'public'
@@ -99,4 +101,17 @@ WHERE table_schema = 'public'
   AND table_name = 'commutes'
   AND column_name IN ('alert_lead_min', 'alert_fixed_sec')
 ORDER BY column_name;
+
+-- Confirm compact GTFS-RT telemetry table and SELECT grant exist (0008)
+SELECT tablename, rowsecurity
+FROM pg_tables
+WHERE schemaname = 'public'
+  AND tablename = 'gtfsrt_leg_telemetry';
+
+SELECT grantee, privilege_type
+FROM information_schema.role_table_grants
+WHERE table_schema = 'public'
+  AND table_name = 'gtfsrt_leg_telemetry'
+  AND grantee IN ('anon', 'authenticated')
+ORDER BY grantee, privilege_type;
 ```

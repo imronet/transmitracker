@@ -23,6 +23,18 @@ export type NotificationChannelType = "telegram" | "webpush";
 
 export type OutboxStatus = "pending" | "processing" | "sent" | "dead_letter";
 
+export type GtfsRtTelemetryStatus = "live" | "stale" | "no_vehicles" | "unavailable";
+
+export type GtfsRtAlertMatchedBy = "route" | "stop" | "route_and_stop";
+
+export interface GtfsRtActiveAlert {
+  id: string;
+  header: string;
+  description: string | null;
+  effect: string;
+  matchedBy: GtfsRtAlertMatchedBy;
+}
+
 export type JsonObject = Record<string, unknown>;
 
 export interface GtfsSnapshotRow {
@@ -187,4 +199,23 @@ export interface WorkerHeartbeatRow {
   gtfs_rt_live: boolean;
   gtfs_version: string | null;
   meta_json: JsonObject;
+}
+
+export interface GtfsRtLegTelemetryRow {
+  route_id: string;
+  direction_id: 0 | 1;
+  origin_stop_id: string;
+  status: GtfsRtTelemetryStatus;
+  feed_timestamp: Date | null;
+  polled_at: Date;
+  active_vehicle_count: number;
+  upstream_vehicle_count: number;
+  nearest_upstream_stop_id: string | null;
+  nearest_upstream_stop_name: string | null;
+  nearest_upstream_stops_away: number | null;
+  median_delay_sec: number | null;
+  upstream_median_delay_sec: number | null;
+  live_delay_adjustment_sec: number;
+  active_alerts: GtfsRtActiveAlert[];
+  updated_at: Date;
 }

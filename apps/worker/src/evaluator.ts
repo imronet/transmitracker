@@ -4,6 +4,7 @@ import {
   buildCalibrationKey,
   buildProfileKey,
   computeBackwardSchedule,
+  formatLocalClock,
   formatSecondsToClock,
   resolveServiceDay,
   toBogotaDateParts,
@@ -18,23 +19,37 @@ import {
 } from "@transmitracker/core";
 import {
   DEFAULT_ALERT_LEAD_MIN,
+  buildGtfsRtTelemetryKey,
   deletePendingOutboxRowsByIds,
   enqueueNotification,
+  listGtfsRtLegTelemetryForKeys,
   listHolidayOverrides,
   listPendingOutboxForCommuteDate,
+  listTrackedRoutePatternsByRouteIds,
   loadEvaluationContext,
   reschedulePendingOutboxRow,
   upsertCommutePlanToday,
   upsertWorkerHeartbeat,
   type CommuteWithLegs,
   type DbSql,
+  type GtfsRtLegTelemetryRow,
+  type GtfsRtTelemetryKey,
+  type GtfsRtTelemetryStatus,
   type JsonObject,
   type LegCalibrationStateRow,
   type NotificationOutboxRow,
   type PlanMode,
   type RouteLegProfileRow,
-  type TrackedRouteInfo
+  type TrackedRouteInfo,
+  type TrackedRoutePatternRow
 } from "@transmitracker/db";
+import {
+  GTFSRT_MAX_ACTIVE_ALERTS,
+  GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+  GTFSRT_MAX_STALENESS_SEC,
+  isInsidePreDepartureWindow,
+  resolveCanonicalPatternForLeg
+} from "./gtfs-rt/window.js";
 import type { WorkerLogger } from "./logger.js";
 
 export { DEFAULT_ALERT_LEAD_MIN };
@@ -68,6 +83,42 @@ export const DEPARTURE_ALERT_GRACE_MIN = 5;
  * warning is enqueued once per commute/serviceDate/channel.
  */
 export const INACTIVE_SERVICE_WARNING_LEAD_MIN = 90;
+
+/**
+ * Minimum live-departure shift (seconds) required before rescheduling an existing
+ * pending outbox alert when commute configuration itself has not changed (3 minutes).
+ */
+export const LIVE_RESCHEDULE_DEBOUNCE_SEC = 180;
+
+export interface PlanLiveTelemetryLegSummary {
+  seq: number;
+  routeId: string;
+  routeShortName: string;
+  directionId: 0 | 1;
+  originStopId: string;
+  status: GtfsRtTelemetryStatus;
+  liveDelayAdjustmentSec: number;
+  activeVehicleCount: number;
+  upstreamVehicleCount: number;
+  nearestUpstreamStopId: string | null;
+  nearestUpstreamStopName: string | null;
+  nearestUpstreamStopsAway: number | null;
+  medianDelaySec: number | null;
+  upstreamMedianDelaySec: number | null;
+  activeAlertsCount: number;
+}
+
+export interface PlanLiveTelemetrySummary {
+  status: GtfsRtTelemetryStatus;
+  feedTimestamp: string;
+  polledAt: string;
+  totalLiveDelayAdjustmentSec: number;
+  approachingVehicleCount: number;
+  activeVehicleCount: number;
+  activeAlertsCount: number;
+  activeAlertHeaders: string[];
+  legs: PlanLiveTelemetryLegSummary[];
+}
 
 export interface AlertBreakdownLegSummary {
   seq: number;
@@ -113,6 +164,7 @@ export interface NotificationAlertPayload {
     legs: AlertBreakdownLegSummary[];
   };
   inactiveReasons: InactiveLegReason[];
+  liveTelemetry?: PlanLiveTelemetrySummary | undefined;
 }
 
 export interface EvaluatorDependencies {
@@ -508,9 +560,11 @@ function buildAlertPayload(
   commuteName: string,
   serviceDate: string,
   stage: AlertStage,
+  planMode: PlanMode,
   schedule: ScheduleResult,
   entry: CommuteWithLegs,
-  routesById: Readonly<Record<string, TrackedRouteInfo>>
+  routesById: Readonly<Record<string, TrackedRouteInfo>>,
+  liveTelemetry: PlanLiveTelemetrySummary | null
 ): NotificationAlertPayload {
   const transitLegs: AlertTransitLegDescriptor[] = [];
   for (const leg of entry.legs) {
@@ -533,7 +587,7 @@ function buildAlertPayload(
     commuteName,
     serviceDate,
     stage,
-    mode: schedule.mode,
+    mode: planMode,
     targetArrivalSec: schedule.targetArrivalSec,
     recommendedLeaveSec: schedule.recommendedLeaveSec,
     recommendedLeaveClock: schedule.recommendedLeaveClock,
@@ -560,8 +614,268 @@ function buildAlertPayload(
         waitRegime: leg.waitRegime
       }))
     },
-    inactiveReasons: schedule.inactiveReasons
+    inactiveReasons: schedule.inactiveReasons,
+    ...(liveTelemetry !== null ? { liveTelemetry } : {})
   };
+}
+
+/**
+ * Checks whether a persisted `public.gtfsrt_leg_telemetry` row is fresh and usable
+ * at `now`: both `polled_at` and `feed_timestamp` must be within 300s and status
+ * must not be `'stale'` or `'unavailable'`.
+ */
+export function isFreshGtfsRtTelemetryRow(
+  row: GtfsRtLegTelemetryRow,
+  now: Date
+): boolean {
+  if (row.status === "stale" || row.status === "unavailable") {
+    return false;
+  }
+  if (row.feed_timestamp === null) {
+    return false;
+  }
+  const nowMs = now.getTime();
+  const polledAtMs = new Date(row.polled_at).getTime();
+  const feedTimestampMs = new Date(row.feed_timestamp).getTime();
+  if (!Number.isFinite(polledAtMs) || !Number.isFinite(feedTimestampMs)) {
+    return false;
+  }
+  const maxStalenessMs = GTFSRT_MAX_STALENESS_SEC * 1000;
+  return (
+    nowMs - polledAtMs <= maxStalenessMs &&
+    nowMs - feedTimestampMs <= maxStalenessMs
+  );
+}
+
+/**
+ * Applies bounded fresh GTFS-RT live delay adjustments to a deterministic baseline
+ * `ScheduleResult` without breaking `ScheduleResultSchema` compatibility.
+ *
+ * - Keeps `schedule.mode` as the deterministic base mode so existing `ScheduleResultSchema`
+ *   parsers continue to succeed without changes.
+ * - Returns `planMode = 'live_adjusted'` when `totalLiveDelayAdjustmentSec > 0`.
+ * - Never pushes departure later than the deterministic baseline.
+ */
+export function applyLiveTelemetryToSchedule(params: {
+  baselineSchedule: ScheduleResult;
+  entry: CommuteWithLegs;
+  routesById: Readonly<Record<string, TrackedRouteInfo>>;
+  freshTelemetryByLegSeq: ReadonlyMap<number, GtfsRtLegTelemetryRow>;
+}): {
+  schedule: ScheduleResult;
+  planMode: PlanMode;
+  liveTelemetry: PlanLiveTelemetrySummary | null;
+} {
+  const { baselineSchedule, entry, routesById, freshTelemetryByLegSeq } = params;
+  if (
+    baselineSchedule.mode === "inactive_service" ||
+    baselineSchedule.recommendedLeaveSec === null ||
+    freshTelemetryByLegSeq.size === 0
+  ) {
+    return {
+      schedule: baselineSchedule,
+      planMode: baselineSchedule.mode,
+      liveTelemetry: null
+    };
+  }
+
+  const legSummaries: PlanLiveTelemetryLegSummary[] = [];
+  const rawLegDelaySecBySeq = new Map<number, number>();
+  const alertHeadersDedup = new Set<string>();
+  const activeAlertHeaders: string[] = [];
+  let approachingVehicleCount = 0;
+  let activeVehicleCount = 0;
+  let hasLiveStatus = false;
+  let newestFeedMs = -1;
+  let newestPolledMs = -1;
+  let rawSumDelaySec = 0;
+
+  for (const leg of entry.legs) {
+    const telemetry = freshTelemetryByLegSeq.get(leg.seq);
+    if (!telemetry || leg.route_id === null || leg.origin_stop_id === null) {
+      continue;
+    }
+
+    const boundedLegDelaySec = Math.min(
+      GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+      Math.max(0, Math.round(telemetry.live_delay_adjustment_sec))
+    );
+    rawLegDelaySecBySeq.set(leg.seq, boundedLegDelaySec);
+    rawSumDelaySec += boundedLegDelaySec;
+
+    approachingVehicleCount += Math.max(0, telemetry.upstream_vehicle_count);
+    activeVehicleCount += Math.max(0, telemetry.active_vehicle_count);
+    if (telemetry.status === "live") {
+      hasLiveStatus = true;
+    }
+
+    if (telemetry.feed_timestamp !== null) {
+      const feedMs = new Date(telemetry.feed_timestamp).getTime();
+      if (feedMs > newestFeedMs) {
+        newestFeedMs = feedMs;
+      }
+    }
+    const polledMs = new Date(telemetry.polled_at).getTime();
+    if (polledMs > newestPolledMs) {
+      newestPolledMs = polledMs;
+    }
+
+    for (const alert of telemetry.active_alerts) {
+      const key = alert.header.toLowerCase();
+      if (!alertHeadersDedup.has(key) && activeAlertHeaders.length < GTFSRT_MAX_ACTIVE_ALERTS) {
+        alertHeadersDedup.add(key);
+        activeAlertHeaders.push(alert.header);
+      }
+    }
+
+    const routeShortName = routesById[leg.route_id]?.short_name ?? leg.route_id;
+    legSummaries.push({
+      seq: leg.seq,
+      routeId: leg.route_id,
+      routeShortName,
+      directionId: telemetry.direction_id,
+      originStopId: leg.origin_stop_id,
+      status: telemetry.status,
+      liveDelayAdjustmentSec: boundedLegDelaySec,
+      activeVehicleCount: telemetry.active_vehicle_count,
+      upstreamVehicleCount: telemetry.upstream_vehicle_count,
+      nearestUpstreamStopId: telemetry.nearest_upstream_stop_id,
+      nearestUpstreamStopName: telemetry.nearest_upstream_stop_name,
+      nearestUpstreamStopsAway: telemetry.nearest_upstream_stops_away,
+      medianDelaySec: telemetry.median_delay_sec,
+      upstreamMedianDelaySec: telemetry.upstream_median_delay_sec,
+      activeAlertsCount: telemetry.active_alerts.length
+    });
+  }
+
+  if (legSummaries.length === 0) {
+    return {
+      schedule: baselineSchedule,
+      planMode: baselineSchedule.mode,
+      liveTelemetry: null
+    };
+  }
+
+  const totalLiveDelayAdjustmentSec = Math.min(
+    GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+    Math.max(0, rawSumDelaySec)
+  );
+
+  const liveTelemetry: PlanLiveTelemetrySummary = {
+    status: hasLiveStatus ? "live" : "no_vehicles",
+    feedTimestamp: new Date(newestFeedMs).toISOString(),
+    polledAt: new Date(newestPolledMs).toISOString(),
+    totalLiveDelayAdjustmentSec,
+    approachingVehicleCount,
+    activeVehicleCount,
+    activeAlertsCount: activeAlertHeaders.length,
+    activeAlertHeaders,
+    legs: legSummaries
+  };
+
+  if (totalLiveDelayAdjustmentSec === 0) {
+    return {
+      schedule: baselineSchedule,
+      planMode: baselineSchedule.mode,
+      liveTelemetry
+    };
+  }
+
+  // Allocate bounded delay per leg summing strictly to totalLiveDelayAdjustmentSec.
+  const scale = rawSumDelaySec > 0 ? totalLiveDelayAdjustmentSec / rawSumDelaySec : 0;
+  let remainingDelaySec = totalLiveDelayAdjustmentSec;
+  const allocatedDelaySecBySeq = new Map<number, number>();
+  const positiveSeqs = Array.from(rawLegDelaySecBySeq.entries()).filter(([, d]) => d > 0);
+  for (let i = 0; i < positiveSeqs.length; i += 1) {
+    const [seq, rawDelay] = positiveSeqs[i]!;
+    const allocated =
+      i === positiveSeqs.length - 1
+        ? remainingDelaySec
+        : Math.min(remainingDelaySec, Math.round(rawDelay * scale));
+    allocatedDelaySecBySeq.set(seq, allocated);
+    remainingDelaySec -= allocated;
+  }
+
+  // Shift affected legs and upstream legs backward consistently.
+  let cumulativeShiftSec = 0;
+  const adjustedLegsReverse = [...baselineSchedule.legs].reverse().map((leg) => {
+    const legDelaySec = allocatedDelaySecBySeq.get(leg.seq) ?? 0;
+    const legDelayMin = legDelaySec / 60;
+    const requiredArrivalSec = leg.requiredArrivalSec - cumulativeShiftSec;
+    cumulativeShiftSec += legDelaySec;
+    const requiredStartSec = leg.requiredStartSec - cumulativeShiftSec;
+
+    if (legDelaySec === 0) {
+      return {
+        ...leg,
+        requiredArrivalSec,
+        requiredStartSec
+      };
+    }
+
+    return {
+      ...leg,
+      requiredArrivalSec,
+      requiredStartSec,
+      waitMeanMin: leg.waitMeanMin + legDelayMin,
+      totalLegMeanMin: leg.totalLegMeanMin + legDelayMin
+    };
+  });
+
+  const totalLiveDelayMin = totalLiveDelayAdjustmentSec / 60;
+  const baselineAbsLeaveSec =
+    baselineSchedule.previousDayOffset * SECONDS_PER_DAY +
+    baselineSchedule.recommendedLeaveSec;
+  const adjustedAbsLeaveSec = baselineAbsLeaveSec - totalLiveDelayAdjustmentSec;
+  const previousDayOffset =
+    adjustedAbsLeaveSec < 0 ? Math.floor(adjustedAbsLeaveSec / SECONDS_PER_DAY) : 0;
+  const mod = adjustedAbsLeaveSec % SECONDS_PER_DAY;
+  const recommendedLeaveSec = mod < 0 ? mod + SECONDS_PER_DAY : mod;
+  const recommendedLeaveClock = formatLocalClock(recommendedLeaveSec);
+
+  const adjustedSchedule: ScheduleResult = {
+    ...baselineSchedule,
+    recommendedLeaveSec,
+    recommendedLeaveClock,
+    previousDayOffset,
+    totalMeanMin: baselineSchedule.totalMeanMin + totalLiveDelayMin,
+    totalBudgetedMin: baselineSchedule.totalBudgetedMin + totalLiveDelayMin,
+    legs: adjustedLegsReverse.reverse()
+  };
+
+  return {
+    schedule: adjustedSchedule,
+    planMode: "live_adjusted",
+    liveTelemetry
+  };
+}
+
+function shouldRescheduleExactPendingRow(params: {
+  existing: NotificationOutboxRow;
+  plannedScheduledFor: Date;
+  commute: CommuteWithLegs["commute"];
+  planMode: PlanMode;
+}): boolean {
+  const prevPayload = params.existing.payload_json as Partial<NotificationAlertPayload>;
+  const prevAlertFixedSec =
+    typeof prevPayload.alertFixedSec === "number" ? prevPayload.alertFixedSec : null;
+  const prevInactive = prevPayload.mode === "inactive_service";
+  const nextInactive = params.planMode === "inactive_service";
+
+  const configOrServiceChanged =
+    prevPayload.targetArrivalSec !== params.commute.target_arrival_sec ||
+    prevPayload.alertLeadMin !== params.commute.alert_lead_min ||
+    prevAlertFixedSec !== params.commute.alert_fixed_sec ||
+    prevInactive !== nextInactive;
+
+  if (configOrServiceChanged) {
+    return true;
+  }
+
+  const prevScheduledMs = new Date(params.existing.scheduled_for).getTime();
+  const nextScheduledMs = params.plannedScheduledFor.getTime();
+  const shiftMs = Math.abs(nextScheduledMs - prevScheduledMs);
+  return shiftMs >= LIVE_RESCHEDULE_DEBOUNCE_SEC * 1000;
 }
 
 /**
@@ -609,8 +923,22 @@ export async function runEvaluatorTick(
   let notificationsDeduplicatedCount = 0;
   let notificationsRescheduledCount = 0;
   let skippedCommutesCount = 0;
+  let liveAdjustedPlansCount = 0;
+  let liveTelemetryAppliedCount = 0;
 
   const nowMs = now.getTime();
+
+  // Pass 1: compute deterministic baseline schedules and identify commutes inside pre-departure window.
+  interface EvaluatedBaselineCommute {
+    entry: CommuteWithLegs;
+    baselineSchedule: ScheduleResult;
+    targetArrivalUtc: Date;
+    baselineLeaveAt: Date;
+    inPreDepartureWindow: boolean;
+  }
+
+  const evaluatedCommutes: EvaluatedBaselineCommute[] = [];
+  const windowRouteIds = new Set<string>();
 
   for (const entry of ctx.commutes) {
     const { commute } = entry;
@@ -630,7 +958,7 @@ export async function runEvaluatorTick(
       continue;
     }
 
-    const schedule = computeBackwardSchedule(
+    const baselineSchedule = computeBackwardSchedule(
       {
         targetArrivalSec: commute.target_arrival_sec,
         serviceDate,
@@ -649,21 +977,171 @@ export async function runEvaluatorTick(
       0
     );
 
-    const computedLeaveAt =
-      schedule.mode === "inactive_service" || schedule.recommendedLeaveSec === null
+    const baselineLeaveAt =
+      baselineSchedule.mode === "inactive_service" ||
+      baselineSchedule.recommendedLeaveSec === null
         ? targetArrivalUtc
         : bogotaServiceDateSecToUtcDate(
             serviceDate,
-            schedule.recommendedLeaveSec,
-            schedule.previousDayOffset
+            baselineSchedule.recommendedLeaveSec,
+            baselineSchedule.previousDayOffset
           );
+
+    const inPreDepartureWindow =
+      baselineSchedule.mode !== "inactive_service" &&
+      baselineSchedule.recommendedLeaveSec !== null &&
+      isInsidePreDepartureWindow(now, baselineLeaveAt);
+
+    if (inPreDepartureWindow) {
+      for (const leg of entry.legs) {
+        if (leg.leg_type === "transit" && leg.route_id !== null) {
+          windowRouteIds.add(leg.route_id);
+        }
+      }
+    }
+
+    evaluatedCommutes.push({
+      entry,
+      baselineSchedule,
+      targetArrivalUtc,
+      baselineLeaveAt,
+      inPreDepartureWindow
+    });
+  }
+
+  // Batch-load canonical route patterns and fresh GTFS-RT telemetry only when commutes are inside window.
+  const patternsByRouteId = new Map<string, TrackedRoutePatternRow[]>();
+  const telemetryByKey = new Map<string, GtfsRtLegTelemetryRow>();
+
+  if (windowRouteIds.size > 0) {
+    const patterns = await listTrackedRoutePatternsByRouteIds(
+      deps.sql,
+      Array.from(windowRouteIds)
+    );
+    for (const pattern of patterns) {
+      const list = patternsByRouteId.get(pattern.route_id) ?? [];
+      list.push(pattern);
+      patternsByRouteId.set(pattern.route_id, list);
+    }
+
+    const telemetryKeys: GtfsRtTelemetryKey[] = [];
+    for (const item of evaluatedCommutes) {
+      if (!item.inPreDepartureWindow) {
+        continue;
+      }
+      for (const leg of item.entry.legs) {
+        if (
+          leg.leg_type !== "transit" ||
+          leg.route_id === null ||
+          leg.origin_stop_id === null ||
+          leg.dest_stop_id === null
+        ) {
+          continue;
+        }
+        const resolved = resolveCanonicalPatternForLeg(
+          patternsByRouteId.get(leg.route_id) ?? [],
+          leg.origin_stop_id,
+          leg.dest_stop_id
+        );
+        telemetryKeys.push({
+          routeId: leg.route_id,
+          directionId: resolved.directionId,
+          originStopId: leg.origin_stop_id
+        });
+      }
+    }
+
+    if (telemetryKeys.length > 0) {
+      const rows = await listGtfsRtLegTelemetryForKeys(deps.sql, telemetryKeys);
+      for (const row of rows) {
+        if (isFreshGtfsRtTelemetryRow(row, now)) {
+          telemetryByKey.set(
+            buildGtfsRtTelemetryKey({
+              routeId: row.route_id,
+              directionId: row.direction_id,
+              originStopId: row.origin_stop_id
+            }),
+            row
+          );
+        }
+      }
+    }
+  }
+
+  // Pass 2: apply live telemetry (if fresh inside window), persist plan, and reconcile outbox.
+  for (const item of evaluatedCommutes) {
+    const { entry, baselineSchedule, targetArrivalUtc, baselineLeaveAt, inPreDepartureWindow } =
+      item;
+    const { commute } = entry;
+
+    const freshTelemetryByLegSeq = new Map<number, GtfsRtLegTelemetryRow>();
+    if (inPreDepartureWindow && telemetryByKey.size > 0) {
+      for (const leg of entry.legs) {
+        if (
+          leg.leg_type !== "transit" ||
+          leg.route_id === null ||
+          leg.origin_stop_id === null ||
+          leg.dest_stop_id === null
+        ) {
+          continue;
+        }
+        const resolved = resolveCanonicalPatternForLeg(
+          patternsByRouteId.get(leg.route_id) ?? [],
+          leg.origin_stop_id,
+          leg.dest_stop_id
+        );
+        const key = buildGtfsRtTelemetryKey({
+          routeId: leg.route_id,
+          directionId: resolved.directionId,
+          originStopId: leg.origin_stop_id
+        });
+        const telemetryRow = telemetryByKey.get(key);
+        if (telemetryRow) {
+          freshTelemetryByLegSeq.set(leg.seq, telemetryRow);
+        }
+      }
+    }
+
+    const applied = applyLiveTelemetryToSchedule({
+      baselineSchedule,
+      entry,
+      routesById: ctx.routesById,
+      freshTelemetryByLegSeq
+    });
+
+    const schedule = applied.schedule;
+    const planMode = applied.planMode;
+    const liveTelemetry = applied.liveTelemetry;
+
+    if (liveTelemetry !== null) {
+      liveTelemetryAppliedCount += 1;
+    }
+    if (planMode === "live_adjusted") {
+      liveAdjustedPlansCount += 1;
+    }
+
+    const computedLeaveAt =
+      schedule.mode === "inactive_service" || schedule.recommendedLeaveSec === null
+        ? targetArrivalUtc
+        : liveTelemetry !== null && liveTelemetry.totalLiveDelayAdjustmentSec > 0
+          ? bogotaServiceDateSecToUtcDate(
+              serviceDate,
+              schedule.recommendedLeaveSec,
+              schedule.previousDayOffset
+            )
+          : baselineLeaveAt;
+
+    const breakdownPayload: JsonObject =
+      liveTelemetry !== null
+        ? ({ ...schedule, liveTelemetry } as unknown as JsonObject)
+        : (schedule as unknown as JsonObject);
 
     const upsertedPlan = await upsertCommutePlanToday(deps.sql, {
       commuteId: commute.id,
       serviceDate,
       computedLeaveAt,
-      mode: schedule.mode,
-      breakdownJson: schedule as unknown as JsonObject
+      mode: planMode,
+      breakdownJson: breakdownPayload
     });
     plansUpsertedCount += 1;
 
@@ -752,9 +1230,11 @@ export async function runEvaluatorTick(
           commute.name,
           serviceDate,
           planned.stage,
+          planMode,
           schedule,
           entry,
-          ctx.routesById
+          ctx.routesById,
+          liveTelemetry
         );
 
         const exactPending = pendingByDedupeKey.get(dedupeKey);
@@ -762,16 +1242,25 @@ export async function runEvaluatorTick(
           consumedChannelPendingIds.add(exactPending.id);
           retainedPendingIds.add(exactPending.id);
 
-          const prevScheduledMs = new Date(exactPending.scheduled_for).getTime();
-          const nextScheduledMs = planned.scheduledFor.getTime();
-          const rescheduled = await reschedulePendingOutboxRow(deps.sql, {
-            id: exactPending.id,
-            dedupeKey,
-            payloadJson: payload as unknown as JsonObject,
-            scheduledFor: planned.scheduledFor
-          });
-          if (rescheduled !== null && prevScheduledMs !== nextScheduledMs) {
-            notificationsRescheduledCount += 1;
+          if (
+            shouldRescheduleExactPendingRow({
+              existing: exactPending,
+              plannedScheduledFor: planned.scheduledFor,
+              commute,
+              planMode
+            })
+          ) {
+            const prevScheduledMs = new Date(exactPending.scheduled_for).getTime();
+            const nextScheduledMs = planned.scheduledFor.getTime();
+            const rescheduled = await reschedulePendingOutboxRow(deps.sql, {
+              id: exactPending.id,
+              dedupeKey,
+              payloadJson: payload as unknown as JsonObject,
+              scheduledFor: planned.scheduledFor
+            });
+            if (rescheduled !== null && prevScheduledMs !== nextScheduledMs) {
+              notificationsRescheduledCount += 1;
+            }
           }
 
           if (dueNow) {
@@ -845,7 +1334,7 @@ export async function runEvaluatorTick(
 
   await upsertWorkerHeartbeat(deps.sql, {
     workerName,
-    gtfsRtLive: false,
+    gtfsRtLive: liveTelemetryAppliedCount > 0,
     metaJson: {
       service_date: serviceDate,
       day_group: serviceDay.dayGroup,
@@ -853,6 +1342,8 @@ export async function runEvaluatorTick(
       enabled_commutes: ctx.commutes.length,
       active_commutes: activeCommutesCount,
       plans_upserted: plansUpsertedCount,
+      live_telemetry_applied: liveTelemetryAppliedCount,
+      live_adjusted_plans: liveAdjustedPlansCount,
       notifications_enqueued: notificationsEnqueuedCount,
       notifications_deduplicated: notificationsDeduplicatedCount,
       notifications_rescheduled: notificationsRescheduledCount,
