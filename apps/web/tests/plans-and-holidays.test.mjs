@@ -17,6 +17,7 @@ import {
   computeSimulatorBaselineSchedule,
   formatSignedMinutes,
   isCommuteActiveOnDay,
+  parsePersistedForwardEtaResult,
   parsePersistedScheduleResult,
   parseSimulatorQueryParams,
   resolveSimulationServiceDate,
@@ -839,5 +840,36 @@ describe("@transmitracker/web US-011 holiday overrides, dry-run simulator, and c
       mode: "forward",
       leaveNow: false
     });
+  });
+
+  it("US-026: parses persisted ForwardEtaResult breakdown JSON (object and double-encoded string)", () => {
+    const simulated = simulateForwardEta({
+      legs: [{ seq: 1, legType: "walk", defaultMinutes: 12 }],
+      profileLookup: {},
+      calibrationLookup: {},
+      departureSec: 3600,
+      dayGroup: "weekday",
+      cicloviaActive: false,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      useCalibration: false,
+      serviceDate: "2026-12-07"
+    });
+
+    const parsedObj = parsePersistedForwardEtaResult({
+      ...simulated,
+      scheduleMode: "forward"
+    });
+    assert.ok(parsedObj);
+    assert.equal(parsedObj.departureSec, 3600);
+    assert.equal(parsedObj.departureClock, "01:00");
+    assert.equal(parsedObj.expectedArrivalClock, "01:12");
+
+    const parsedDoubleEncoded = parsePersistedForwardEtaResult(
+      JSON.stringify(JSON.stringify({ ...simulated, scheduleMode: "forward" }))
+    );
+    assert.ok(parsedDoubleEncoded);
+    assert.equal(parsedDoubleEncoded.expectedArrivalClock, "01:12");
+    assert.equal(parsePersistedForwardEtaResult({ invalid: true }), null);
   });
 });

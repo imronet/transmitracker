@@ -22,6 +22,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 8. `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`
 9. `supabase/migrations/0009_multi_tenant_rls.sql`
 10. `supabase/migrations/0010_invite_portal_and_telegram_tokens.sql`
+11. `supabase/migrations/0011_commute_schedule_mode.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -44,6 +45,7 @@ supabase db push
 9. Paste and execute the full contents of `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`.
 10. Paste and execute the full contents of `supabase/migrations/0009_multi_tenant_rls.sql`.
 11. Paste and execute the full contents of `supabase/migrations/0010_invite_portal_and_telegram_tokens.sql`.
+12. Paste and execute the full contents of `supabase/migrations/0011_commute_schedule_mode.sql`.
 
 ## 3. Authorize the Owner and Optional Member Accounts
 
@@ -123,12 +125,12 @@ WHERE routine_schema = 'public'
   )
 ORDER BY routine_name;
 
--- Confirm per-commute alert timing columns exist on public.commutes (0007)
+-- Confirm per-commute alert timing (0007) and schedule mode (0011) columns exist on public.commutes
 SELECT column_name, data_type, is_nullable, column_default
 FROM information_schema.columns
 WHERE table_schema = 'public'
   AND table_name = 'commutes'
-  AND column_name IN ('alert_lead_min', 'alert_fixed_sec')
+  AND column_name IN ('alert_lead_min', 'alert_fixed_sec', 'schedule_mode', 'target_departure_sec')
 ORDER BY column_name;
 
 -- Confirm compact GTFS-RT telemetry table and SELECT grant exist (0008)

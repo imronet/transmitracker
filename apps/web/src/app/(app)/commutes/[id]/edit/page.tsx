@@ -10,6 +10,7 @@ import {
 import { requireAuthorizedUser } from "@/lib/auth";
 import type {
   CatalogRouteItem,
+  CommuteScheduleMode,
   LegType,
   PatternStopItem,
   RoutePatternItem,
@@ -30,7 +31,9 @@ const UuidParamSchema = z.string().uuid();
 interface CommuteRowRecord {
   id: string;
   name: string;
+  schedule_mode: CommuteScheduleMode;
   target_arrival_sec: number;
+  target_departure_sec: number | null;
   active_days_mask: number;
   safety_margin_min: number;
   z_skew: number | string;
@@ -120,7 +123,7 @@ export default async function EditCommutePage({
     supabase
       .from("commutes")
       .select(
-        "id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled"
+        "id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask, safety_margin_min, z_skew, enabled"
       )
       .eq("id", parsedId.data)
       .maybeSingle<CommuteRowRecord>(),
@@ -278,7 +281,9 @@ export default async function EditCommutePage({
   const initialData: InitialCommuteData = {
     id: commute.id,
     name: commute.name,
+    scheduleMode: commute.schedule_mode === "forward" ? "forward" : "backward",
     targetArrivalSec: commute.target_arrival_sec,
+    targetDepartureSec: commute.target_departure_sec ?? null,
     activeDaysMask: commute.active_days_mask,
     safetyMarginMin: commute.safety_margin_min,
     zSkew: Number(commute.z_skew),

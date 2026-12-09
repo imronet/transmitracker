@@ -9,9 +9,11 @@ import { evaluateCommuteQuota } from "@/lib/access-portal";
 import { requireAuthorizedUser } from "@/lib/auth";
 import {
   DAY_OF_WEEK_SPECS,
+  resolveCommuteAnchorSec,
   secondsToClock,
   TRANSIT_SYSTEM_LABELS,
   zSkewToPreset,
+  type CommuteScheduleMode,
   type LegType,
   type TransitSystem
 } from "@/lib/commutes";
@@ -33,7 +35,9 @@ export const dynamic = "force-dynamic";
 interface CommuteRecord {
   id: string;
   name: string;
+  schedule_mode: CommuteScheduleMode;
   target_arrival_sec: number;
+  target_departure_sec: number | null;
   active_days_mask: number;
   safety_margin_min: number;
   z_skew: number | string;
@@ -104,7 +108,7 @@ export default async function CommutesPage() {
     supabase
       .from("commutes")
       .select(
-        "id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled, created_at, updated_at"
+        "id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask, safety_margin_min, z_skew, enabled, created_at, updated_at"
       )
       .order("enabled", { ascending: false })
       .order("target_arrival_sec", { ascending: true })
@@ -126,7 +130,16 @@ export default async function CommutesPage() {
       .limit(1)
   ]);
 
-  const commutes = (commutesRes.data ?? []) as CommuteRecord[];
+  const commutes = ((commutesRes.data ?? []) as CommuteRecord[]).sort((a, b) => {
+    if (a.enabled !== b.enabled) {
+      return a.enabled ? -1 : 1;
+    }
+    const anchorDiff = resolveCommuteAnchorSec(a) - resolveCommuteAnchorSec(b);
+    if (anchorDiff !== 0) {
+      return anchorDiff;
+    }
+    return a.name.localeCompare(b.name);
+  });
   const allLegs = (legsRes.data ?? []) as CommuteLegRecord[];
   const activeChannel = ((channelsRes.data ?? []) as NotificationChannelRecord[])[0] ?? null;
   const linkedTelegram: LinkedTelegramChannelInfo | null = activeChannel
@@ -318,6 +331,9 @@ export default async function CommutesPage() {
               return `[${sysLabel}] ${routeLabel} (${originLabel} -> ${destLabel})`;
             });
 
+            const isForward =
+              commute.schedule_mode === "forward" && commute.target_departure_sec !== null;
+            const anchorSec = resolveCommuteAnchorSec(commute);
             const reliabilityPreset = zSkewToPreset(Number(commute.z_skew));
             const reliabilityLabel = t(`reliability.${reliabilityPreset}.label` as TranslationKey);
             const activeDaysSummary = formatActiveDaysSummaryLocalized(
@@ -352,6 +368,18 @@ export default async function CommutesPage() {
                         {commute.enabled ? t("common.enabled") : t("common.paused")}
                       </span>
 
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${
+                          isForward
+                            ? "border-info-border bg-info-bg text-info-ink"
+                            : "border-line bg-subtle text-muted"
+                        }`}
+                      >
+                        {isForward
+                          ? t("commutes.modeForwardBadge")
+                          : t("commutes.modeBackwardBadge")}
+                      </span>
+
                       {transitLegs.length > 0 ? (
                         <span
                           className={`rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${
@@ -373,9 +401,9 @@ export default async function CommutesPage() {
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs tabular-nums text-muted">
                       <span>
-                        {t("common.arrive")}{" "}
+                        {isForward ? t("common.leave") : t("common.arrive")}{" "}
                         <strong className="font-semibold text-ink-strong">
-                          {secondsToClock(commute.target_arrival_sec)}
+                          {secondsToClock(anchorSec)}
                         </strong>{" "}
                         COT
                       </span>

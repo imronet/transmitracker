@@ -1,4 +1,4 @@
-import type { ScheduleResult } from "@transmitracker/core";
+import type { ForwardEtaResult, ScheduleResult } from "@transmitracker/core";
 import type { Locale } from "./i18n/index.js";
 
 /**
@@ -227,7 +227,7 @@ export function formatFreshnessAge(ageSec: number, locale: Locale): string {
  * Suppresses stale or outside-window telemetry cleanly to keep cards calm.
  */
 export function deriveCommuteLiveTelemetry(params: {
-  schedule: ScheduleResult | null;
+  schedule: ScheduleResult | ForwardEtaResult | null;
   isScheduledToday: boolean;
   now: Date;
   nowSecOfDay: number;
@@ -235,13 +235,26 @@ export function deriveCommuteLiveTelemetry(params: {
 }): CommuteLiveTelemetryView {
   const { schedule, isScheduledToday, now, nowSecOfDay, telemetryRows } = params;
 
-  if (
-    !isScheduledToday ||
-    schedule === null ||
-    schedule.mode === "inactive_service" ||
-    schedule.recommendedLeaveSec === null
-  ) {
+  if (!isScheduledToday || schedule === null) {
     return HIDDEN_VIEW;
+  }
+
+  const isForward = "departureSec" in schedule;
+  let anchorLeaveSec: number;
+  let anchorDayOffset: number;
+
+  if (isForward) {
+    if (schedule.mode === "inactive_service" || schedule.expectedArrivalSec === null) {
+      return HIDDEN_VIEW;
+    }
+    anchorLeaveSec = schedule.departureSec;
+    anchorDayOffset = 0;
+  } else {
+    if (schedule.mode === "inactive_service" || schedule.recommendedLeaveSec === null) {
+      return HIDDEN_VIEW;
+    }
+    anchorLeaveSec = schedule.recommendedLeaveSec;
+    anchorDayOffset = schedule.previousDayOffset;
   }
 
   const transitLegs = schedule.legs.filter(
@@ -260,8 +273,8 @@ export function deriveCommuteLiveTelemetry(params: {
 
   const deltaSec = computeDepartureDeltaSec(
     nowSecOfDay,
-    schedule.recommendedLeaveSec,
-    schedule.previousDayOffset
+    anchorLeaveSec,
+    anchorDayOffset
   );
   const insideWindow =
     deltaSec >= -PRE_DEPARTURE_WINDOW_BEFORE_SEC &&

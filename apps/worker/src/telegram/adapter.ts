@@ -72,14 +72,22 @@ export function formatDepartureAlertMessage(
     }
   }
   const modeTag = MODE_TAGS[payload.mode];
+  const isForward = payload.scheduleMode === "forward";
   const targetClock = formatClockHHMM(payload.targetArrivalSec);
+  const scheduledDepClock = formatClockHHMM(
+    payload.targetDepartureSec ?? payload.recommendedLeaveClock ?? payload.recommendedLeaveSec
+  );
 
   const lines: string[] = [
     `${stageTag} ${payload.commuteName} ${modeTag}`
   ];
 
   if (payload.stage === "inactive_service" || payload.mode === "inactive_service") {
-    lines.push(`Date: ${payload.serviceDate} | Target arrival: ${targetClock}`);
+    if (isForward) {
+      lines.push(`Date: ${payload.serviceDate} | Scheduled departure: ${scheduledDepClock}`);
+    } else {
+      lines.push(`Date: ${payload.serviceDate} | Target arrival: ${targetClock}`);
+    }
     lines.push("Status: One or more transit legs do not operate for this schedule.");
     if (payload.inactiveReasons.length > 0) {
       lines.push("Details:");
@@ -95,7 +103,27 @@ export function formatDepartureAlertMessage(
     payload.recommendedLeaveClock ?? payload.recommendedLeaveSec
   );
 
-  lines.push(`Leave at: ${leaveClock} | Target arrival: ${targetClock}`);
+  if (isForward) {
+    const expectedClock = formatClockHHMM(
+      payload.expectedArrivalClock ?? payload.expectedArrivalSec ?? payload.targetArrivalSec
+    );
+    const expectedDaySuffix =
+      typeof payload.expectedArrivalDayOffset === "number" && payload.expectedArrivalDayOffset > 0
+        ? ` (+${String(payload.expectedArrivalDayOffset)}d)`
+        : "";
+    lines.push(
+      `Scheduled departure: ${scheduledDepClock} | Estimated arrival: ~${expectedClock}${expectedDaySuffix}`
+    );
+    if (payload.safeArrivalClock) {
+      const safeDaySuffix =
+        typeof payload.safeArrivalDayOffset === "number" && payload.safeArrivalDayOffset > 0
+          ? ` (+${String(payload.safeArrivalDayOffset)}d)`
+          : "";
+      lines.push(`Safe arrival: ${formatClockHHMM(payload.safeArrivalClock)}${safeDaySuffix}`);
+    }
+  } else {
+    lines.push(`Leave at: ${leaveClock} | Target arrival: ${targetClock}`);
+  }
   lines.push(
     `Total budget: ${formatMinutes(payload.totalBudgetedMin)} min ` +
       `(mean ${formatMinutes(payload.breakdown.totalMeanMin)} + ` +

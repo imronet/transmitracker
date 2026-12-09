@@ -141,7 +141,9 @@ export async function saveCommuteAction(
 
   const rpcCommutePayload = {
     name: commute.name,
-    target_arrival_sec: commute.targetArrivalSec,
+    ...(commute.targetArrivalSec !== null
+      ? { target_arrival_sec: commute.targetArrivalSec }
+      : {}),
     active_days_mask: commute.activeDaysMask,
     safety_margin_min: commute.safetyMarginMin,
     z_skew: commute.zSkew,
@@ -163,7 +165,10 @@ export async function saveCommuteAction(
   const { data: savedCommuteId, error: rpcError } = await supabase.rpc("save_commute_with_legs", {
     p_commute_id: commute.id ?? null,
     p_commute: rpcCommutePayload,
-    p_legs: rpcLegsPayload
+    p_legs: rpcLegsPayload,
+    p_schedule_mode: commute.scheduleMode,
+    p_target_departure_sec:
+      commute.scheduleMode === "forward" ? commute.targetDepartureSec : null
   });
 
   if (rpcError || !savedCommuteId) {
@@ -171,7 +176,7 @@ export async function saveCommuteAction(
       ok: false,
       error: rpcError?.message
         ? `Failed to save commute: ${rpcError.message}`
-        : "Failed to save commute. Verify database migration 0006 and RLS permissions."
+        : "Failed to save commute. Verify database migration 0011 and RLS permissions."
     };
   }
 

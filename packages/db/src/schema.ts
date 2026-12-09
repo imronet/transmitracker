@@ -48,6 +48,8 @@ export type DayGroup = "weekday" | "saturday" | "sunday_holiday";
 
 export type LegType = "walk" | "transit" | "transfer";
 
+export type CommuteScheduleMode = "backward" | "forward";
+
 export type PlanMode =
   | "calibrated_schedule"
   | "theoretical_schedule"
@@ -130,7 +132,9 @@ export interface CommuteRow {
   id: string;
   user_id: string;
   name: string;
+  schedule_mode: CommuteScheduleMode;
   target_arrival_sec: number;
+  target_departure_sec: number | null;
   active_days_mask: number;
   safety_margin_min: number;
   z_skew: string;

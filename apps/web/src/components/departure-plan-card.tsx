@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import type { ScheduleResult } from "@transmitracker/core";
+import type { ForwardEtaResult, ScheduleResult } from "@transmitracker/core";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { ScheduleBreakdown } from "@/components/schedule-breakdown";
+import type { CommuteScheduleMode } from "@/lib/commutes";
 import {
   formatFreshnessAge,
   type CommuteLiveTelemetryView,
@@ -12,19 +13,22 @@ import {
 } from "@/lib/gtfsrt";
 import type { TranslationKey, Translator } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
-import { formatMinutesDecimal } from "@/lib/plans";
+import { formatClockWithDayOffset, formatMinutesDecimal } from "@/lib/plans";
 
 export type PlanCardSource = "worker_plan" | "live_preview" | "not_scheduled" | "incomplete";
 
 export interface DeparturePlanCardProps {
   commuteId: string;
   commuteName: string;
+  scheduleMode?: CommuteScheduleMode;
   targetArrivalClock: string;
+  targetDepartureClock?: string | null;
   activeDaysSummary: string;
   source: PlanCardSource;
   persistedMode: string | null;
   updatedAtLabel: string | null;
   schedule: ScheduleResult | null;
+  forwardEta?: ForwardEtaResult | null;
   stopNamesById: Readonly<Record<string, string>>;
   liveTelemetry?: CommuteLiveTelemetryView | null;
   errorMessage?: string | null;
@@ -79,7 +83,7 @@ function formatVehicleSummary(live: CommuteLiveTelemetryView, t: Translator): st
 function resolveModeBadge(
   source: PlanCardSource,
   persistedMode: string | null,
-  schedule: ScheduleResult | null
+  schedule: ScheduleResult | ForwardEtaResult | null
 ): { labelKey: TranslationKey; classes: string; dotClass: string; showModeTooltip: boolean } {
   if (source === "not_scheduled") {
     return {
@@ -91,7 +95,7 @@ function resolveModeBadge(
   }
 
   const mode = persistedMode ?? schedule?.mode ?? "inactive_service";
-  if (mode === "calibrated_schedule" || mode === "live_adjusted") {
+  if (mode === "calibrated_schedule" || mode === "calibrated" || mode === "live_adjusted") {
     return {
       labelKey: "plan.calibrated",
       classes: "border-emerald-border bg-emerald-bg text-emerald-ink",
@@ -99,7 +103,7 @@ function resolveModeBadge(
       showModeTooltip: true
     };
   }
-  if (mode === "theoretical_schedule") {
+  if (mode === "theoretical_schedule" || mode === "theoretical") {
     return {
       labelKey: "plan.theoretical",
       classes: "border-amber-border bg-amber-bg text-amber-ink",
@@ -118,12 +122,15 @@ function resolveModeBadge(
 export function DeparturePlanCard({
   commuteId,
   commuteName,
+  scheduleMode = "backward",
   targetArrivalClock,
+  targetDepartureClock = null,
   activeDaysSummary,
   source,
   persistedMode,
   updatedAtLabel,
   schedule,
+  forwardEta = null,
   stopNamesById,
   liveTelemetry,
   errorMessage,
@@ -131,7 +138,9 @@ export function DeparturePlanCard({
 }: DeparturePlanCardProps) {
   const { locale, t } = useLocale();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const badge = resolveModeBadge(source, persistedMode, schedule);
+  const isForward = scheduleMode === "forward";
+  const activeResult: ScheduleResult | ForwardEtaResult | null = isForward ? forwardEta : schedule;
+  const badge = resolveModeBadge(source, persistedMode, activeResult);
   const activeLive = liveTelemetry?.state === "active" ? liveTelemetry : null;
   const liveTone = activeLive ? liveToneClasses(activeLive.tone) : null;
   const vehicleSummary = activeLive ? formatVehicleSummary(activeLive, t) : null;
@@ -143,7 +152,35 @@ export function DeparturePlanCard({
         ? schedule.recommendedLeaveClock
         : "--:--";
 
-  const hasBreakdown = schedule !== null && source !== "not_scheduled";
+  const forwardDepartureClockDisplay =
+    targetDepartureClock ?? forwardEta?.departureClock ?? "--:--";
+
+  const forwardArrivalDisplay =
+    source === "not_scheduled"
+      ? "--:--"
+      : forwardEta && forwardEta.mode !== "inactive_service" && forwardEta.expectedArrivalClock
+        ? `~${forwardEta.expectedArrivalClock}`
+        : "--:--";
+
+  const forwardArrivalWithOffset =
+    forwardEta && forwardEta.mode !== "inactive_service" && forwardEta.expectedArrivalClock
+      ? formatClockWithDayOffset(
+          forwardEta.expectedArrivalClock,
+          forwardEta.expectedArrivalDayOffset
+        )
+      : null;
+
+  const forwardSafeWithOffset =
+    forwardEta && forwardEta.mode !== "inactive_service" && forwardEta.safeArrivalClock
+      ? formatClockWithDayOffset(forwardEta.safeArrivalClock, forwardEta.safeArrivalDayOffset)
+      : null;
+
+  const hasBreakdown = activeResult !== null && source !== "not_scheduled";
+  const isForwardCutoff =
+    isForward &&
+    source !== "not_scheduled" &&
+    forwardEta !== null &&
+    forwardEta.mode === "inactive_service";
 
   return (
     <article className="rounded-xl border border-line bg-surface p-4 sm:p-5">
@@ -190,32 +227,106 @@ export function DeparturePlanCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums text-muted">
-            <span>
-              {t("plan.targetArrival")}{" "}
-              <strong className="font-medium text-ink">{targetArrivalClock} COT</strong>
-            </span>
-            {schedule && schedule.mode !== "inactive_service" ? (
+            {isForward ? (
+              forwardEta &&
+              forwardEta.mode !== "inactive_service" &&
+              forwardArrivalWithOffset !== null ? (
+                <>
+                  <span className="font-medium text-ink">
+                    {t("plan.forwardArrowLine", {
+                      departure: forwardDepartureClockDisplay,
+                      arrival: forwardArrivalWithOffset
+                    })}
+                  </span>
+                  {forwardSafeWithOffset ? (
+                    <span>
+                      {t("plan.safeArrivalInline", { time: forwardSafeWithOffset })}
+                    </span>
+                  ) : null}
+                  <span>
+                    {t("plan.budget")}{" "}
+                    <strong className="font-medium text-ink">
+                      {formatMinutesDecimal(forwardEta.totalBudgetMin)}
+                    </strong>
+                  </span>
+                  <span className="text-faint">
+                    {t("plan.summaryLine", {
+                      mean: formatMinutesDecimal(forwardEta.totalExpectedMin),
+                      rss: formatMinutesDecimal(forwardEta.rssBufferMin),
+                      margin: formatMinutesDecimal(forwardEta.safetyMarginMin)
+                    })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t("plan.scheduledDeparture")}{" "}
+                    <strong className="font-medium text-ink">
+                      {forwardDepartureClockDisplay} COT
+                    </strong>
+                  </span>
+                  <span className="text-faint">
+                    {t("plan.activeDays", { days: activeDaysSummary })}
+                  </span>
+                </>
+              )
+            ) : (
               <>
                 <span>
-                  {t("plan.budget")}{" "}
-                  <strong className="font-medium text-ink">
-                    {formatMinutesDecimal(schedule.totalBudgetedMin)}
-                  </strong>
+                  {t("plan.targetArrival")}{" "}
+                  <strong className="font-medium text-ink">{targetArrivalClock} COT</strong>
                 </span>
-                <span className="text-faint">
-                  {t("plan.summaryLine", {
-                    mean: formatMinutesDecimal(schedule.totalMeanMin),
-                    rss: formatMinutesDecimal(schedule.reliabilityBufferMin),
-                    margin: formatMinutesDecimal(schedule.safetyMarginMin)
-                  })}
-                </span>
+                {schedule && schedule.mode !== "inactive_service" ? (
+                  <>
+                    <span>
+                      {t("plan.budget")}{" "}
+                      <strong className="font-medium text-ink">
+                        {formatMinutesDecimal(schedule.totalBudgetedMin)}
+                      </strong>
+                    </span>
+                    <span className="text-faint">
+                      {t("plan.summaryLine", {
+                        mean: formatMinutesDecimal(schedule.totalMeanMin),
+                        rss: formatMinutesDecimal(schedule.reliabilityBufferMin),
+                        margin: formatMinutesDecimal(schedule.safetyMarginMin)
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-faint">
+                    {t("plan.activeDays", { days: activeDaysSummary })}
+                  </span>
+                )}
               </>
-            ) : (
-              <span className="text-faint">
-                {t("plan.activeDays", { days: activeDaysSummary })}
-              </span>
             )}
           </div>
+
+          {isForwardCutoff && forwardEta ? (
+            <div
+              role="status"
+              className="rounded-lg border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
+            >
+              <p className="font-mono text-[10px] uppercase tracking-wider">
+                {t("plan.forwardCutoffTitle")}
+              </p>
+              <p className="mt-1 leading-snug">
+                {t("plan.forwardCutoffBody", { departure: forwardDepartureClockDisplay })}
+              </p>
+              {forwardEta.inactiveReasons.length > 0 ? (
+                <ul className="mt-1.5 space-y-0.5 font-mono text-[11px]">
+                  {forwardEta.inactiveReasons.map((reason) => (
+                    <li key={`${reason.seq}-${reason.code}`} className="leading-snug">
+                      {t("breakdown.legInactiveItem", {
+                        seq: reason.seq,
+                        code: reason.code,
+                        message: reason.message
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
 
           {activeLive ? (
             <div className="space-y-2 pt-0.5">
@@ -295,25 +406,39 @@ export function DeparturePlanCard({
           ) : null}
         </div>
 
-        {/* Right: Prominent Leave Clock */}
+        {/* Right: Prominent Clock */}
         <div className="flex shrink-0 items-baseline justify-between gap-4 rounded-lg border border-line bg-subtle px-4 py-2.5 sm:flex-col sm:items-end sm:gap-0.5">
           <span className="font-mono text-[10px] uppercase tracking-wider text-faint">
-            {t("plan.recommendedLeave")}
+            {isForward ? t("plan.estimatedArrival") : t("plan.recommendedLeave")}
           </span>
           <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
             <span
               className={`text-2xl font-semibold tracking-tight ${
-                source === "not_scheduled" || schedule?.mode === "inactive_service"
+                source === "not_scheduled" || activeResult?.mode === "inactive_service"
                   ? "text-faint"
                   : "text-ink-strong"
               }`}
             >
-              {leaveClockDisplay}
+              {isForward ? forwardArrivalDisplay : leaveClockDisplay}
             </span>
             <span className="text-xs text-muted">
-              COT{schedule && schedule.previousDayOffset < 0 ? " (-1d)" : ""}
+              COT
+              {isForward
+                ? forwardEta &&
+                  forwardEta.mode !== "inactive_service" &&
+                  forwardEta.expectedArrivalDayOffset > 0
+                  ? ` (+${String(forwardEta.expectedArrivalDayOffset)}d)`
+                  : ""
+                : schedule && schedule.previousDayOffset < 0
+                  ? " (-1d)"
+                  : ""}
             </span>
           </div>
+          {isForward ? (
+            <span className="font-mono text-[10px] tabular-nums text-muted">
+              {t("common.leave")} {forwardDepartureClockDisplay} COT
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -329,12 +454,16 @@ export function DeparturePlanCard({
             >
               {expanded
                 ? t("plan.hideBreakdown")
-                : t("plan.showBreakdown", { count: schedule.legs.length })}
+                : t("plan.showBreakdown", { count: activeResult.legs.length })}
             </button>
           ) : null}
 
           <Link
-            href={`/commutes/${commuteId}/simulator`}
+            href={
+              isForward
+                ? `/commutes/${commuteId}/simulator?mode=forward`
+                : `/commutes/${commuteId}/simulator`
+            }
             className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-ink transition hover:border-emerald-border hover:bg-emerald-bg"
           >
             {t("common.simulateWhatIf")}
@@ -364,7 +493,7 @@ export function DeparturePlanCard({
       {hasBreakdown && expanded ? (
         <div className="mt-4 border-t border-line-subtle pt-4">
           <ScheduleBreakdown
-            schedule={schedule}
+            schedule={activeResult}
             stopNamesById={stopNamesById}
             liveTelemetryByKey={activeLive?.legTelemetryByKey}
           />
