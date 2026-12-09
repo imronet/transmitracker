@@ -230,3 +230,103 @@ test("parseActiveAlertHeaders safely parses JSON-encoded arrays and deduplicates
   ]);
   assert.deepEqual(parseActiveAlertHeaders(null), []);
 });
+
+test("US-026: deriveCommuteLiveTelemetry anchors pre-departure window on departureSec for ForwardEtaResult", () => {
+  const now = new Date("2026-03-11T12:45:00.000Z"); // 07:45 COT (27900s)
+  const forwardEta = {
+    mode: "theoretical",
+    serviceDay: {
+      serviceDate: "2026-03-11",
+      dayOfWeek: 3,
+      dayGroup: "weekday",
+      isHoliday: false,
+      holidayName: null,
+      source: "regular",
+      defaultCicloviaActive: false
+    },
+    departureSec: 8 * 3600, // 08:00 COT
+    departureClock: "08:00",
+    expectedArrivalSec: 8 * 3600 + 30 * 60,
+    expectedArrivalClock: "08:30",
+    expectedArrivalDayOffset: 0,
+    bufferedArrivalSec: 8 * 3600 + 35 * 60,
+    bufferedArrivalClock: "08:35",
+    bufferedArrivalDayOffset: 0,
+    safeArrivalSec: 8 * 3600 + 40 * 60,
+    safeArrivalClock: "08:40",
+    safeArrivalDayOffset: 0,
+    totalExpectedMin: 30,
+    rssSigmaMin: 3,
+    rssBufferMin: 5,
+    safetyMarginMin: 5,
+    totalBudgetMin: 40,
+    zSkew: 1.4,
+    legs: [
+      {
+        seq: 1,
+        legId: "leg-fw-1",
+        legType: "transit",
+        label: "B11",
+        operates: true,
+        startSec: 8 * 3600,
+        endSec: 8 * 3600 + 30 * 60,
+        startClock: "08:00",
+        endClock: "08:30",
+        startDayOffset: 0,
+        endDayOffset: 0,
+        travelMeanMin: 25,
+        travelSigmaMin: 2,
+        travelVarianceMin2: 4,
+        waitRegime: "frequency",
+        waitMeanMin: 5,
+        waitSigmaMin: 2,
+        waitVarianceMin2: 4,
+        earlinessBufferMin: 0,
+        scheduleSlackMin: 0,
+        totalLegMeanMin: 30,
+        routeId: "R-GG536",
+        routeShortName: "GG536",
+        system: "zonal_urbano",
+        originStopId: "S-100",
+        destStopId: "S-200",
+        resolvedServiceDate: "2026-03-11",
+        resolvedDayGroup: "weekday",
+        hourBucket: 8,
+        schedHeadwayMin: 8,
+        cancellationRate: 0,
+        effectiveHeadwayMin: 8,
+        cvHUsed: 0.3,
+        baseTravelMin: 25,
+        biasMin: 0,
+        cicloviaSurchargeMin: 0,
+        cicloviaApplied: false,
+        usedCalibrationBias: false,
+        usedCalibrationSigma: false,
+        selectedDepartureSec: null
+      }
+    ],
+    inactiveReasons: []
+  };
+
+  // Inside [-45m, +15m] window (07:45 COT vs 08:00 departure) -> active
+  const active = deriveCommuteLiveTelemetry({
+    schedule: forwardEta,
+    isScheduledToday: true,
+    now,
+    nowSecOfDay: 7 * 3600 + 45 * 60,
+    telemetryRows: [makeTelemetryRow({ live_delay_adjustment_sec: 300 })]
+  });
+  assert.equal(active.state, "active");
+  assert.equal(active.tone, "amber");
+  assert.equal(active.delayMin, 5);
+
+  // Before window (06:30 COT vs 08:00 departure) -> waiting_window
+  const waiting = deriveCommuteLiveTelemetry({
+    schedule: forwardEta,
+    isScheduledToday: true,
+    now,
+    nowSecOfDay: 6 * 3600 + 30 * 60,
+    telemetryRows: [makeTelemetryRow()]
+  });
+  assert.equal(waiting.state, "waiting_window");
+});

@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { PGlite } from "@electric-sql/pglite";
-import { ScheduleResultSchema } from "@transmitracker/core";
+import { ForwardEtaResultSchema, ScheduleResultSchema } from "@transmitracker/core";
 import { upsertGtfsRtLegTelemetry, type DbSql } from "@transmitracker/db";
 import {
   EVALUATOR_WORKER_NAME,
@@ -861,5 +861,175 @@ describe("Schedule Evaluator (US-007)", () => {
         assert.fail(`Unexpected commute in outbox: ${row.payload_json.commuteId}`);
       }
     }
+  });
+
+  it("US-026: evaluates forward-anchored commutes via computeForwardEta, schedules alerts relative to target_departure_sec, and applies bounded GTFS-RT delay", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+    await db.query("DELETE FROM public.commute_plans_today");
+    await db.query("DELETE FROM public.gtfsrt_leg_telemetry");
+    await db.query("DELETE FROM public.commutes");
+    await db.query("DELETE FROM public.holiday_overrides");
+    await db.query("DELETE FROM public.notification_channels");
+
+    await db.query(
+      `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+       VALUES ('R-B11', 0, 'Calle 72', ARRAY['S-PORTAL', 'S-OFFICE'])
+       ON CONFLICT (route_id, direction_id) DO UPDATE SET stop_ids = EXCLUDED.stop_ids`
+    );
+
+    const chRes = await db.query<{ id: string }>(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"660026"}'::jsonb, true, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+    const channelId = chRes.rows[0]!.id;
+
+    // Native forward commute: Leave at 07:30 COT (27000s), synthetic target_arrival_sec deliberately far away (20:00 = 72000s)
+    // to prove evaluator & alerts anchor strictly on target_departure_sec!
+    const fwRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (
+         user_id, name, schedule_mode, target_arrival_sec, target_departure_sec,
+         active_days_mask, safety_margin_min, z_skew, enabled
+       )
+       VALUES ($1::uuid, 'Salida Fija B11', 'forward', 72000, 27000, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+    const fwCommuteId = fwRes.rows[0]!.id;
+
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1::uuid, $2::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1::uuid, $2::uuid, 2, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0)`,
+      [DEFAULT_TEST_OWNER_ID, fwCommuteId]
+    );
+
+    // 1. Early tick at 06:00 COT (11:00Z) -> outside [-45m, +15m] window for 07:30 departure
+    //    Persists baseline theoretical_schedule ForwardEtaResult and enqueues 0 alerts.
+    const earlyNow = new Date("2026-07-14T11:00:00.000Z");
+    const earlyTick = await runEvaluatorTick({ sql }, earlyNow);
+    assert.equal(earlyTick.plansUpsertedCount, 1);
+    assert.equal(earlyTick.notificationsEnqueuedCount, 0);
+
+    const baselinePlanRes = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+      breakdown_json: Record<string, unknown>;
+    }>(
+      `SELECT computed_leave_at, mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [fwCommuteId]
+    );
+    assert.equal(baselinePlanRes.rows.length, 1);
+    const baselinePlan = baselinePlanRes.rows[0]!;
+    // 07:30 COT = 12:30Z
+    assert.equal(new Date(baselinePlan.computed_leave_at).toISOString(), "2026-07-14T12:30:00.000Z");
+    assert.equal(baselinePlan.mode, "theoretical_schedule");
+    assert.equal(baselinePlan.breakdown_json.scheduleMode, "forward");
+    const parsedBaseline = ForwardEtaResultSchema.parse(baselinePlan.breakdown_json);
+    assert.equal(parsedBaseline.departureSec, 27000);
+    assert.equal(parsedBaseline.departureClock, "07:30");
+    assert.ok(parsedBaseline.expectedArrivalSec !== null);
+    assert.ok(parsedBaseline.safeArrivalSec !== null);
+    const baselineExpectedSec = parsedBaseline.expectedArrivalSec!;
+
+    // 2. Inside pre-departure window at 07:05 COT (12:05Z = T-25m before 07:30 departure)
+    //    with fresh GTFS-RT telemetry reporting +6 min (+360s) delay.
+    const insideNow = new Date("2026-07-14T12:05:00.000Z");
+    await upsertGtfsRtLegTelemetry(sql, [
+      {
+        routeId: "R-B11",
+        directionId: 0,
+        originStopId: "S-PORTAL",
+        status: "live",
+        feedTimestamp: new Date(insideNow.getTime() - 20_000),
+        polledAt: new Date(insideNow.getTime() - 10_000),
+        activeVehicleCount: 3,
+        upstreamVehicleCount: 2,
+        nearestUpstreamStopId: "S-PORTAL",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 1,
+        medianDelaySec: 360,
+        upstreamMedianDelaySec: 360,
+        liveDelayAdjustmentSec: 360,
+        activeAlerts: []
+      }
+    ]);
+
+    const liveTick = await runEvaluatorTick({ sql }, insideNow);
+    assert.equal(liveTick.plansUpsertedCount, 1);
+    // t30 alert (07:00 COT) is due at 07:05 COT -> enqueued!
+    assert.equal(liveTick.notificationsEnqueuedCount, 1);
+
+    const livePlanRes = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+      breakdown_json: Record<string, unknown>;
+    }>(
+      `SELECT computed_leave_at, mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [fwCommuteId]
+    );
+    const livePlan = livePlanRes.rows[0]!;
+    // Departure stays anchored at 07:30 COT (12:30Z), while mode becomes live_adjusted and arrival shifts +360s
+    assert.equal(new Date(livePlan.computed_leave_at).toISOString(), "2026-07-14T12:30:00.000Z");
+    assert.equal(livePlan.mode, "live_adjusted");
+    const parsedLive = ForwardEtaResultSchema.parse(livePlan.breakdown_json);
+    assert.equal(parsedLive.departureSec, 27000);
+    assert.equal(parsedLive.expectedArrivalSec, baselineExpectedSec + 360);
+    assert.ok(parsedLive.totalExpectedMin > parsedBaseline.totalExpectedMin);
+    const liveTelemetry = livePlan.breakdown_json.liveTelemetry as PlanLiveTelemetrySummary | undefined;
+    assert.ok(liveTelemetry);
+    assert.equal(liveTelemetry.totalLiveDelayAdjustmentSec, 360);
+
+    // Verify outbox alert payload is anchored at target_departure_sec with scheduleMode = 'forward'
+    const outboxRes = await db.query<{
+      dedupe_key: string;
+      scheduled_for: Date;
+      payload_json: NotificationAlertPayload;
+    }>(
+      `SELECT dedupe_key, scheduled_for, payload_json
+       FROM public.notification_outbox`
+    );
+    assert.equal(outboxRes.rows.length, 1);
+    const outbox = outboxRes.rows[0]!;
+    assert.equal(outbox.dedupe_key, `${fwCommuteId}:2026-07-14:t30:${channelId}`);
+    assert.equal(new Date(outbox.scheduled_for).toISOString(), "2026-07-14T12:00:00.000Z");
+    assert.equal(outbox.payload_json.scheduleMode, "forward");
+    assert.equal(outbox.payload_json.targetDepartureSec, 27000);
+    assert.equal(outbox.payload_json.expectedArrivalSec, baselineExpectedSec + 360);
+
+    // 3. Late-night forward commute at 01:00 COT (3600s) -> service cutoff => inactive_service
+    const lateRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (
+         user_id, name, schedule_mode, target_arrival_sec, target_departure_sec,
+         active_days_mask, safety_margin_min, z_skew, enabled
+       )
+       VALUES ($1::uuid, 'Regreso Madrugada', 'forward', 3600, 3600, 127, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+    const lateId = lateRes.rows[0]!.id;
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($1::uuid, $2::uuid, 1, 'transit', 'R-B11', 'S-PORTAL', 'S-OFFICE', 20.0)`,
+      [DEFAULT_TEST_OWNER_ID, lateId]
+    );
+
+    await runEvaluatorTick({ sql }, new Date("2026-07-14T11:00:00.000Z"));
+    const latePlanRes = await db.query<{ mode: string; breakdown_json: Record<string, unknown> }>(
+      `SELECT mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [lateId]
+    );
+    assert.equal(latePlanRes.rows[0]?.mode, "inactive_service");
+    const parsedLate = ForwardEtaResultSchema.parse(latePlanRes.rows[0]?.breakdown_json);
+    assert.equal(parsedLate.mode, "inactive_service");
+    assert.ok(parsedLate.inactiveReasons.length >= 1);
   });
 });

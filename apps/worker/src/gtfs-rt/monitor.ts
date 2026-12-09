@@ -1,6 +1,7 @@
 import GtfsRealtimeBindings from "gtfs-realtime-bindings";
 import {
   computeBackwardSchedule,
+  computeForwardEta,
   computeMedian,
   resolveServiceDay,
   toBogotaDateParts,
@@ -1006,13 +1007,30 @@ export async function runGtfsRtMonitorTick(
     overridesByUserId.set(row.user_id, list);
   }
 
+  const nextDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(serviceDate);
+  const nextServiceDate = nextDateMatch
+    ? (() => {
+        const d = new Date(
+          Date.UTC(Number(nextDateMatch[1]), Number(nextDateMatch[2]) - 1, Number(nextDateMatch[3]))
+        );
+        d.setUTCDate(d.getUTCDate() + 1);
+        return `${String(d.getUTCFullYear()).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+      })()
+    : serviceDate;
+
   const defaultServiceDay = resolveServiceDay(serviceDate, []);
+  const defaultNextServiceDay = resolveServiceDay(nextServiceDate, []);
   const serviceDayByUserId = new Map<string, ServiceDayInfo>();
-  const distinctDayGroups = new Set<DayGroup>([defaultServiceDay.dayGroup]);
+  const distinctDayGroups = new Set<DayGroup>([
+    defaultServiceDay.dayGroup,
+    defaultNextServiceDay.dayGroup
+  ]);
   for (const [userId, userOverrides] of overridesByUserId.entries()) {
     const userServiceDay = resolveServiceDay(serviceDate, userOverrides);
+    const userNextServiceDay = resolveServiceDay(nextServiceDate, userOverrides);
     serviceDayByUserId.set(userId, userServiceDay);
     distinctDayGroups.add(userServiceDay.dayGroup);
+    distinctDayGroups.add(userNextServiceDay.dayGroup);
   }
 
   const ctx = await loadEvaluationContext(
@@ -1048,28 +1066,58 @@ export async function runGtfsRtMonitorTick(
       continue;
     }
 
-    const baseline = computeBackwardSchedule(
-      {
-        targetArrivalSec: commute.target_arrival_sec,
+    let baselineLeaveAt: Date;
+
+    if (commute.schedule_mode === "forward" && commute.target_departure_sec !== null) {
+      const baselineForward = computeForwardEta(
+        {
+          departureSec: commute.target_departure_sec,
+          serviceDate,
+          holidayOverrides: userOverrides,
+          legs: mapped.legs,
+          safetyMarginMin: commute.safety_margin_min,
+          zSkew: Number(commute.z_skew)
+        },
+        profileMap,
+        calibrationMap
+      );
+
+      if (
+        baselineForward.mode === "inactive_service" ||
+        baselineForward.expectedArrivalSec === null
+      ) {
+        continue;
+      }
+
+      baselineLeaveAt = bogotaServiceDateSecToUtcDate(
         serviceDate,
-        holidayOverrides: userOverrides,
-        legs: mapped.legs,
-        safetyMarginMin: commute.safety_margin_min,
-        zSkew: Number(commute.z_skew)
-      },
-      profileMap,
-      calibrationMap
-    );
+        commute.target_departure_sec,
+        0
+      );
+    } else {
+      const baseline = computeBackwardSchedule(
+        {
+          targetArrivalSec: commute.target_arrival_sec,
+          serviceDate,
+          holidayOverrides: userOverrides,
+          legs: mapped.legs,
+          safetyMarginMin: commute.safety_margin_min,
+          zSkew: Number(commute.z_skew)
+        },
+        profileMap,
+        calibrationMap
+      );
 
-    if (baseline.mode === "inactive_service" || baseline.recommendedLeaveSec === null) {
-      continue;
+      if (baseline.mode === "inactive_service" || baseline.recommendedLeaveSec === null) {
+        continue;
+      }
+
+      baselineLeaveAt = bogotaServiceDateSecToUtcDate(
+        serviceDate,
+        baseline.recommendedLeaveSec,
+        baseline.previousDayOffset
+      );
     }
-
-    const baselineLeaveAt = bogotaServiceDateSecToUtcDate(
-      serviceDate,
-      baseline.recommendedLeaveSec,
-      baseline.previousDayOffset
-    );
 
     if (!isInsidePreDepartureWindow(now, baselineLeaveAt)) {
       continue;

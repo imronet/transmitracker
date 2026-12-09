@@ -97,7 +97,9 @@ function makeSampleCommute(overrides: Partial<CommuteRow> = {}): CommuteRow {
     id: "11111111-1111-4111-8111-111111111111",
     user_id: DEFAULT_TEST_OWNER_ID,
     name: "Morning Office",
+    schedule_mode: "backward",
     target_arrival_sec: 8 * 3600,
+    target_departure_sec: null,
     active_days_mask: 62, // L M X J V
     safety_margin_min: 5,
     z_skew: "1.40",
@@ -2189,5 +2191,165 @@ describe("US-022 Self-Service Telegram /vincular <CODE> Command", () => {
     for (const row of usedTokens.rows) {
       assert.ok(row.used_at !== null);
     }
+  });
+});
+
+describe("US-026 Forward-Anchored Commutes in Telegram /hoy, /rutas, and /hora", () => {
+  let db: PGlite;
+  let sql: DbSql;
+  let forwardId: string;
+  let backwardId: string;
+
+  before(async () => {
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
+
+    await db.query(
+      `INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+       VALUES ('R-FW26', 'B26', ARRAY['B26'], 'troncal')`
+    );
+    await db.query(
+      `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+       VALUES
+         ('S-FW1', '6001', 'Portal Norte', 4.754, -74.046),
+         ('S-FW2', '6002', 'Calle 72', 4.658, -74.062)`
+    );
+    for (const hour of [7, 8, 9, 17, 18, 23]) {
+      await db.query(
+        `INSERT INTO public.route_leg_profiles (
+           route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket,
+           sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec, operates
+         )
+         VALUES ('R-FW26', 'S-FW1', 'S-FW2', 'weekday', $1, 6.00, 25.00, 14400, 86100, true)`,
+        [hour]
+      );
+    }
+
+    await db.query(
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"950026"}'::jsonb, true, true)`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+
+    const bwRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (
+         user_id, name, schedule_mode, target_arrival_sec, target_departure_sec,
+         active_days_mask, safety_margin_min, z_skew, enabled
+       )
+       VALUES ($1::uuid, 'Oficina', 'backward', 32400, NULL, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+    backwardId = bwRes.rows[0]!.id;
+
+    // Forward commute departing at 23:40 COT (85200s) -> crosses midnight (+1d)
+    const fwRes = await db.query<{ id: string }>(
+      `INSERT INTO public.commutes (
+         user_id, name, schedule_mode, target_arrival_sec, target_departure_sec,
+         active_days_mask, safety_margin_min, z_skew, enabled
+       )
+       VALUES ($1::uuid, 'Casa Noche', 'forward', 85200, 85200, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
+    );
+    forwardId = fwRes.rows[0]!.id;
+
+    await db.query(
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES
+         ($1::uuid, $2::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1::uuid, $2::uuid, 2, 'transit', 'R-FW26', 'S-FW1', 'S-FW2', 25.0),
+         ($1::uuid, $3::uuid, 1, 'walk', NULL, NULL, NULL, 5.0),
+         ($1::uuid, $3::uuid, 2, 'transit', 'R-FW26', 'S-FW1', 'S-FW2', 25.0)`,
+      [DEFAULT_TEST_OWNER_ID, backwardId, forwardId]
+    );
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  it("displays forward plans in /hoy and /rutas and updates target_departure_sec vs target_arrival_sec via /hora", async () => {
+    const now = new Date("2026-07-14T12:00:00.000Z"); // Tuesday weekday 07:00 COT
+    const chat = { id: 950026, type: "private", username: "owner_fw", first_name: "Owner" };
+
+    const updates = [
+      {
+        update_id: 9601,
+        message: { message_id: 1, chat, date: 1700000101, text: "/hoy" }
+      },
+      {
+        update_id: 9602,
+        message: { message_id: 2, chat, date: 1700000102, text: "/rutas" }
+      },
+      {
+        update_id: 9603,
+        message: { message_id: 3, chat, date: 1700000103, text: "/hora Casa Noche 17:30" }
+      },
+      {
+        update_id: 9604,
+        message: { message_id: 4, chat, date: 1700000104, text: "/hora Oficina 09:30" }
+      }
+    ];
+
+    const server = createMockTelegramServer([updates]);
+    const api = new TelegramBotClient({ token: "test-token", fetchFn: server.fetchFn });
+
+    const res = await runTelegramPollOnce({
+      sql,
+      api,
+      workerName: "us026-telegram-poller",
+      pollTimeoutSec: 1,
+      now: () => now
+    });
+    assert.equal(res.updatesProcessed, 4);
+
+    const replies = server.calls.filter((c) => c.method === "sendMessage");
+    assert.equal(replies.length, 4);
+
+    const emojiRegex = /\p{Extended_Pictographic}/u;
+    for (const reply of replies) {
+      const text = String(reply.body.text ?? "");
+      assert.equal(emojiRegex.test(text), false, `Expected zero emojis in reply: ${text}`);
+    }
+
+    // 1. /hoy shows backward commute with "Hora de salida recomendada" and forward commute with "Salida programada" + "Llegada estimada" (+1d)
+    const hoyText = String(replies[0]!.body.text);
+    assert.match(hoyText, /Oficina/);
+    assert.match(hoyText, /Hora de salida recomendada:/);
+    assert.match(hoyText, /Casa Noche/);
+    assert.match(hoyText, /Salida programada: <code>23:40<\/code>/);
+    assert.match(hoyText, /Llegada estimada: <code>~\d{2}:\d{2}<\/code> \(\+1d\)/);
+
+    // 2. /rutas shows "Llegada:" for backward and "Salida:" for forward
+    const rutasText = String(replies[1]!.body.text);
+    assert.match(rutasText, /Llegada: <code>09:00<\/code>/);
+    assert.match(rutasText, /Salida: <code>23:40<\/code>/);
+
+    // 3. /hora on forward commute updated target_departure_sec to 17:30 (63000s) without mutating target_arrival_sec
+    const horaForwardText = String(replies[2]!.body.text);
+    assert.match(horaForwardText, /Hora de salida actualizada/);
+    assert.match(horaForwardText, /Salida programada: <code>23:40<\/code> -> <code>17:30<\/code>/);
+    assert.match(horaForwardText, /Llegada estimada: <code>~18:/);
+
+    const fwDb = await db.query<{ target_departure_sec: number | null; target_arrival_sec: number }>(
+      `SELECT target_departure_sec, target_arrival_sec FROM public.commutes WHERE id = $1::uuid`,
+      [forwardId]
+    );
+    assert.equal(fwDb.rows[0]?.target_departure_sec, 17 * 3600 + 30 * 60);
+    assert.equal(fwDb.rows[0]?.target_arrival_sec, 85200);
+
+    // 4. /hora on backward commute updated target_arrival_sec to 09:30 (34200s) and kept target_departure_sec NULL
+    const horaBackwardText = String(replies[3]!.body.text);
+    assert.match(horaBackwardText, /Hora de llegada actualizada/);
+    assert.match(horaBackwardText, /Llegada objetivo: <code>09:00<\/code> -> <code>09:30<\/code>/);
+
+    const bwDb = await db.query<{ target_departure_sec: number | null; target_arrival_sec: number }>(
+      `SELECT target_departure_sec, target_arrival_sec FROM public.commutes WHERE id = $1::uuid`,
+      [backwardId]
+    );
+    assert.equal(bwDb.rows[0]?.target_arrival_sec, 9 * 3600 + 30 * 60);
+    assert.equal(bwDb.rows[0]?.target_departure_sec, null);
   });
 });

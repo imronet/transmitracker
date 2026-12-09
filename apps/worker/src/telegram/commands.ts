@@ -25,6 +25,7 @@ import {
   toggleCommuteEnabled,
   updateCommuteAlertTiming,
   updateCommuteTargetArrivalSec,
+  updateCommuteTargetDepartureSec,
   type CommutePlanTodayRow,
   type CommuteRow,
   type DbSql,
@@ -67,7 +68,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommand[] = [
   { command: "rutas", description: "Ver, pausar o activar tus viajes" },
   {
     command: "hora",
-    description: "Cambiar hora objetivo de llegada (ej: /hora Morning 09:30)"
+    description: "Cambiar hora de llegada o salida (ej: /hora Morning 09:30)"
   },
   {
     command: "notif",
@@ -623,6 +624,15 @@ export function parseArrivalTimeArgs(
 }
 
 interface ParsedPlanSummary {
+  isForward: boolean;
+  departureClock: string | null;
+  expectedArrivalClock: string | null;
+  expectedArrivalDayOffset: number;
+  bufferedArrivalClock: string | null;
+  bufferedArrivalDayOffset: number;
+  safeArrivalClock: string | null;
+  safeArrivalDayOffset: number;
+  totalExpectedMin: number | null;
   recommendedLeaveClock: string | null;
   previousDayOffset: number;
   totalBudgetedMin: number | null;
@@ -631,9 +641,73 @@ interface ParsedPlanSummary {
 }
 
 function extractPlanSummary(plan: CommutePlanTodayRow): ParsedPlanSummary {
-  const raw = plan.breakdown_json as Partial<ScheduleResult> & Record<string, unknown>;
-  const leaveClock =
-    typeof raw.recommendedLeaveClock === "string" && raw.recommendedLeaveClock.length >= 5
+  const raw = plan.breakdown_json as Partial<ScheduleResult> &
+    Partial<ForwardEtaResult> &
+    Record<string, unknown>;
+
+  const isForward =
+    raw.scheduleMode === "forward" ||
+    (typeof raw.departureSec === "number" && Number.isFinite(raw.departureSec));
+
+  const departureClock = isForward
+    ? typeof raw.departureClock === "string" && raw.departureClock.length >= 5
+      ? raw.departureClock.slice(0, 5)
+      : typeof raw.departureSec === "number" && Number.isFinite(raw.departureSec)
+        ? formatClockHHMM(raw.departureSec)
+        : formatClockHHMM(toBogotaDateParts(new Date(plan.computed_leave_at)).secondsOfDay)
+    : null;
+
+  const expectedArrivalClock = isForward
+    ? typeof raw.expectedArrivalClock === "string" && raw.expectedArrivalClock.length >= 5
+      ? raw.expectedArrivalClock.slice(0, 5)
+      : typeof raw.expectedArrivalSec === "number" && Number.isFinite(raw.expectedArrivalSec)
+        ? formatClockHHMM(raw.expectedArrivalSec)
+        : null
+    : null;
+
+  const expectedArrivalDayOffset =
+    typeof raw.expectedArrivalDayOffset === "number" &&
+    Number.isFinite(raw.expectedArrivalDayOffset)
+      ? Math.max(0, Math.trunc(raw.expectedArrivalDayOffset))
+      : 0;
+
+  const bufferedArrivalClock = isForward
+    ? typeof raw.bufferedArrivalClock === "string" && raw.bufferedArrivalClock.length >= 5
+      ? raw.bufferedArrivalClock.slice(0, 5)
+      : typeof raw.bufferedArrivalSec === "number" && Number.isFinite(raw.bufferedArrivalSec)
+        ? formatClockHHMM(raw.bufferedArrivalSec)
+        : null
+    : null;
+
+  const bufferedArrivalDayOffset =
+    typeof raw.bufferedArrivalDayOffset === "number" &&
+    Number.isFinite(raw.bufferedArrivalDayOffset)
+      ? Math.max(0, Math.trunc(raw.bufferedArrivalDayOffset))
+      : 0;
+
+  const safeArrivalClock = isForward
+    ? typeof raw.safeArrivalClock === "string" && raw.safeArrivalClock.length >= 5
+      ? raw.safeArrivalClock.slice(0, 5)
+      : typeof raw.safeArrivalSec === "number" && Number.isFinite(raw.safeArrivalSec)
+        ? formatClockHHMM(raw.safeArrivalSec)
+        : null
+    : null;
+
+  const safeArrivalDayOffset =
+    typeof raw.safeArrivalDayOffset === "number" && Number.isFinite(raw.safeArrivalDayOffset)
+      ? Math.max(0, Math.trunc(raw.safeArrivalDayOffset))
+      : 0;
+
+  const totalExpectedMin =
+    typeof raw.totalExpectedMin === "number" && Number.isFinite(raw.totalExpectedMin)
+      ? raw.totalExpectedMin
+      : null;
+
+  const leaveClock = isForward
+    ? plan.mode !== "inactive_service"
+      ? departureClock
+      : null
+    : typeof raw.recommendedLeaveClock === "string" && raw.recommendedLeaveClock.length >= 5
       ? raw.recommendedLeaveClock.slice(0, 5)
       : typeof raw.recommendedLeaveSec === "number" && Number.isFinite(raw.recommendedLeaveSec)
         ? formatClockHHMM(raw.recommendedLeaveSec)
@@ -646,8 +720,11 @@ function extractPlanSummary(plan: CommutePlanTodayRow): ParsedPlanSummary {
       ? Math.trunc(raw.previousDayOffset)
       : 0;
 
-  const totalBudgetedMin =
-    typeof raw.totalBudgetedMin === "number" && Number.isFinite(raw.totalBudgetedMin)
+  const totalBudgetedMin = isForward
+    ? typeof raw.totalBudgetMin === "number" && Number.isFinite(raw.totalBudgetMin)
+      ? raw.totalBudgetMin
+      : null
+    : typeof raw.totalBudgetedMin === "number" && Number.isFinite(raw.totalBudgetedMin)
       ? raw.totalBudgetedMin
       : null;
 
@@ -696,6 +773,15 @@ function extractPlanSummary(plan: CommutePlanTodayRow): ParsedPlanSummary {
     : [];
 
   return {
+    isForward,
+    departureClock,
+    expectedArrivalClock,
+    expectedArrivalDayOffset,
+    bufferedArrivalClock,
+    bufferedArrivalDayOffset,
+    safeArrivalClock,
+    safeArrivalDayOffset,
+    totalExpectedMin,
     recommendedLeaveClock: leaveClock,
     previousDayOffset,
     totalBudgetedMin,
@@ -732,12 +818,19 @@ function appendCommutePlanLines(
   now: Date = new Date()
 ): void {
   const safeName = escapeTelegramHtml(commute.name);
+  const isForward = commute.schedule_mode === "forward" && commute.target_departure_sec !== null;
   const arrivalClock = formatClockHHMM(commute.target_arrival_sec);
+  const departureClock =
+    commute.target_departure_sec !== null ? formatClockHHMM(commute.target_departure_sec) : "--:--";
   const skippedSuffix = skippedToday ? " (Omitido hoy)" : "";
 
   if (!plan) {
     lines.push(`<b>${safeName}</b> [Sin plan]${skippedSuffix}`);
-    lines.push(`  Llegada objetivo: <code>${arrivalClock}</code>`);
+    if (isForward) {
+      lines.push(`  Salida programada: <code>${departureClock}</code>`);
+    } else {
+      lines.push(`  Llegada objetivo: <code>${arrivalClock}</code>`);
+    }
     lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
     lines.push("  No hay plan calculado hoy. Revisa los tramos de este viaje en la web.");
     return;
@@ -747,6 +840,52 @@ function appendCommutePlanLines(
   const summary = extractPlanSummary(plan);
 
   lines.push(`<b>${safeName}</b> [${modeLabel}]${skippedSuffix}`);
+
+  if (isForward || summary.isForward) {
+    const effectiveDepClock = summary.departureClock ?? departureClock;
+    if (plan.mode === "inactive_service" || summary.expectedArrivalClock === null) {
+      lines.push(`  Salida programada: <code>${effectiveDepClock}</code>`);
+      lines.push("  Llegada estimada: <code>Sin servicio</code>");
+      lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
+      lines.push("  Uno o más tramos no operan en este horario.");
+      for (const reason of summary.inactiveReasons) {
+        const routeLabel = escapeTelegramHtml(
+          reason.routeShortName ?? reason.routeId ?? `Tramo ${String(reason.seq)}`
+        );
+        lines.push(`  - ${routeLabel}: ${escapeTelegramHtml(reason.message)}`);
+      }
+      return;
+    }
+
+    const expectedDayNote = formatDayOffsetSuffix(summary.expectedArrivalDayOffset);
+    const safeDayNote = formatDayOffsetSuffix(summary.safeArrivalDayOffset);
+    const durationPart =
+      summary.totalExpectedMin !== null
+        ? ` (${formatMinutesEs(summary.totalExpectedMin)} min)`
+        : "";
+    const safePart =
+      summary.safeArrivalClock !== null
+        ? ` | Con colchón: <code>${summary.safeArrivalClock}</code>${safeDayNote}`
+        : "";
+
+    lines.push(`  Salida programada: <code>${effectiveDepClock}</code>`);
+    lines.push(
+      `  Llegada estimada: <code>~${summary.expectedArrivalClock}</code>${expectedDayNote}${durationPart}${safePart}`
+    );
+    lines.push(formatComputedAlertSummaryLine(commute, serviceDate, plan));
+
+    if (summary.legSummaries.length > 0) {
+      const joined = summary.legSummaries.map(escapeTelegramHtml).join(" -> ");
+      lines.push(`  Tramos: ${joined}`);
+    }
+
+    const liveTelemetry = extractPlanLiveTelemetry(plan.breakdown_json);
+    const liveLines = formatTelegramLiveTelemetryLines(liveTelemetry, now);
+    for (const liveLine of liveLines) {
+      lines.push(`  ${escapeTelegramHtml(liveLine)}`);
+    }
+    return;
+  }
 
   if (plan.mode === "inactive_service" || summary.recommendedLeaveClock === null) {
     lines.push("  Hora de salida recomendada: <code>Sin servicio</code>");
@@ -963,7 +1102,7 @@ export function formatHelpMessage(): FormattedTelegramMessage {
     "<code>/hoy</code> - Ver hora recomendada de salida de hoy",
     "<code>/llegada [viaje] [HH:MM]</code> - Calcular hora estimada de llegada (ej: <code>/llegada</code> o <code>/llegada 17:30</code>)",
     "<code>/rutas</code> - Ver, pausar o activar tus viajes",
-    "<code>/hora &lt;viaje&gt; &lt;HH:MM&gt;</code> - Cambiar hora objetivo de llegada (ej: <code>/hora Oficina 09:30</code>)",
+    "<code>/hora &lt;viaje&gt; &lt;HH:MM&gt;</code> - Cambiar hora de llegada o salida (ej: <code>/hora Oficina 09:30</code>)",
     "<code>/notif [viaje] &lt;min|HH:MM|auto&gt;</code> - Ajustar hora o anticipación de la alerta (ej: <code>/notif 20</code> o <code>/notif 07:15</code>)",
     "<code>/ayuda</code> - Mostrar esta guía",
     "",
@@ -1299,15 +1438,21 @@ export function formatSingleCommutePlanMessage(
     input.serviceDay.dayOfWeek
   );
 
+  const isForwardCommute =
+    input.commute.schedule_mode === "forward" && input.commute.target_departure_sec !== null;
+  const anchorLine = isForwardCommute
+    ? `  Salida programada: <code>${formatClockHHMM(input.commute.target_departure_sec)}</code>`
+    : `  Llegada objetivo: <code>${formatClockHHMM(input.commute.target_arrival_sec)}</code>`;
+
   if (!input.commute.enabled) {
     lines.push(`<b>${escapeTelegramHtml(input.commute.name)}</b> [PAUSADO]`);
-    lines.push(`  Llegada objetivo: <code>${formatClockHHMM(input.commute.target_arrival_sec)}</code>`);
+    lines.push(anchorLine);
     lines.push(`  Días: <code>${formatActiveDaysMaskEs(input.commute.active_days_mask)}</code>`);
     lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(input.commute))}</code>`);
     lines.push("  Este viaje está pausado. Actívalo desde <code>/rutas</code> para recibir alertas.");
   } else if (!isScheduledToday) {
     lines.push(`<b>${escapeTelegramHtml(input.commute.name)}</b> [ACTIVO]`);
-    lines.push(`  Llegada objetivo: <code>${formatClockHHMM(input.commute.target_arrival_sec)}</code>`);
+    lines.push(anchorLine);
     lines.push(`  Días: <code>${formatActiveDaysMaskEs(input.commute.active_days_mask)}</code>`);
     lines.push(`  Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(input.commute))}</code>`);
     lines.push(
@@ -1396,14 +1541,18 @@ export function formatCommutesListMessage(
   commutes.forEach((commute, index) => {
     const num = index + 1;
     const statusLabel = commute.enabled ? "ACTIVO" : "PAUSADO";
-    const arrivalClock = formatClockHHMM(commute.target_arrival_sec);
+    const isForward = commute.schedule_mode === "forward" && commute.target_departure_sec !== null;
+    const anchorLabel = isForward ? "Salida" : "Llegada";
+    const anchorClock = formatClockHHMM(
+      isForward ? commute.target_departure_sec : commute.target_arrival_sec
+    );
     const daysLabel = formatActiveDaysMaskEs(commute.active_days_mask);
 
     lines.push("");
     lines.push(
       `${String(num)}. <b>${escapeTelegramHtml(commute.name)}</b> [${statusLabel}]`
     );
-    lines.push(`   Llegada: <code>${arrivalClock}</code> | Días: <code>${daysLabel}</code>`);
+    lines.push(`   ${anchorLabel}: <code>${anchorClock}</code> | Días: <code>${daysLabel}</code>`);
     lines.push(`   Alerta: <code>${escapeTelegramHtml(formatAlertRuleEs(commute))}</code>`);
 
     const toggleBase = commute.enabled ? "Pausar" : "Activar";
@@ -1467,7 +1616,11 @@ function appendAvailableCommuteNames(lines: string[], commutes: readonly Commute
   lines.push("");
   lines.push("Viajes disponibles:");
   for (const commute of commutes) {
-    lines.push(`- ${escapeTelegramHtml(commute.name)} (<code>${formatClockHHMM(commute.target_arrival_sec)}</code>)`);
+    const isForward = commute.schedule_mode === "forward" && commute.target_departure_sec !== null;
+    const clock = formatClockHHMM(
+      isForward ? commute.target_departure_sec : commute.target_arrival_sec
+    );
+    lines.push(`- ${escapeTelegramHtml(commute.name)} (<code>${clock}</code>)`);
   }
 }
 
@@ -1810,7 +1963,7 @@ export function formatArrivalTimeErrorMessage(
       break;
 
     case "invalid_format":
-      lines.push("Formato inválido para cambiar la hora objetivo de llegada.");
+      lines.push("Formato inválido para cambiar la hora objetivo del viaje.");
       break;
   }
 
@@ -1839,15 +1992,21 @@ export function formatArrivalTimeUpdatedMessage(params: {
   const oldClock = formatClockHHMM(params.oldArrivalSec);
   const newClock = formatClockHHMM(params.newArrivalSec);
   const safeName = escapeTelegramHtml(params.commute.name);
+  const isForward = params.commute.schedule_mode === "forward";
   const isScheduledToday = isCommuteActiveOnDay(
     params.commute.active_days_mask,
     params.serviceDay.dayOfWeek
   );
 
-  const lines: string[] = [
-    `<b>Hora de llegada actualizada</b> - ${safeName}`,
-    `Llegada objetivo: <code>${oldClock}</code> -> <code>${newClock}</code>`
-  ];
+  const lines: string[] = isForward
+    ? [
+        `<b>Hora de salida actualizada</b> - ${safeName}`,
+        `Salida programada: <code>${oldClock}</code> -> <code>${newClock}</code>`
+      ]
+    : [
+        `<b>Hora de llegada actualizada</b> - ${safeName}`,
+        `Llegada objetivo: <code>${oldClock}</code> -> <code>${newClock}</code>`
+      ];
 
   if (!params.commute.enabled) {
     lines.push("Estado: <b>PAUSADO</b> (el cambio quedó guardado).");
@@ -1858,7 +2017,22 @@ export function formatArrivalTimeUpdatedMessage(params: {
   } else if (params.plan) {
     const summary = extractPlanSummary(params.plan);
     const modeLabel = formatPlanModeEs(params.plan.mode);
-    if (params.plan.mode === "inactive_service" || summary.recommendedLeaveClock === null) {
+    if (isForward || summary.isForward) {
+      if (params.plan.mode === "inactive_service" || summary.expectedArrivalClock === null) {
+        lines.push(`Llegada estimada: <code>Sin servicio</code> [${modeLabel}]`);
+        lines.push("Uno o más tramos no operan en el nuevo horario.");
+      } else {
+        const expDayNote = formatDayOffsetSuffix(summary.expectedArrivalDayOffset);
+        const safeDayNote = formatDayOffsetSuffix(summary.safeArrivalDayOffset);
+        const safePart =
+          summary.safeArrivalClock !== null
+            ? ` | Con colchón: <code>${summary.safeArrivalClock}</code>${safeDayNote}`
+            : "";
+        lines.push(
+          `Llegada estimada: <code>~${summary.expectedArrivalClock}</code>${expDayNote} [${modeLabel}]${safePart}`
+        );
+      }
+    } else if (params.plan.mode === "inactive_service" || summary.recommendedLeaveClock === null) {
       lines.push(`Hora de salida recomendada: <code>Sin servicio</code> [${modeLabel}]`);
       lines.push("Uno o más tramos no operan en el nuevo horario.");
     } else {
@@ -2264,13 +2438,24 @@ export async function handleVerifiedInteractiveCommand(
         return;
       }
 
-      const oldArrivalSec = parsed.commute.target_arrival_sec;
-      const updated = await updateCommuteTargetArrivalSec(
-        deps.sql,
-        parsed.commute.id,
-        parsed.targetArrivalSec,
-        userId
-      );
+      const isForward = parsed.commute.schedule_mode === "forward";
+      const oldSec =
+        isForward && parsed.commute.target_departure_sec !== null
+          ? parsed.commute.target_departure_sec
+          : parsed.commute.target_arrival_sec;
+      const updated = isForward
+        ? await updateCommuteTargetDepartureSec(
+            deps.sql,
+            parsed.commute.id,
+            parsed.targetArrivalSec,
+            userId
+          )
+        : await updateCommuteTargetArrivalSec(
+            deps.sql,
+            parsed.commute.id,
+            parsed.targetArrivalSec,
+            userId
+          );
       if (!updated) {
         await sendHtmlMessage(deps.api, chatId, {
           text: "No se encontró el viaje seleccionado. Usa <code>/rutas</code> para ver tus viajes."
@@ -2287,13 +2472,18 @@ export async function handleVerifiedInteractiveCommand(
       const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
       const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
 
+      const newSec =
+        isForward && updated.target_departure_sec !== null
+          ? updated.target_departure_sec
+          : updated.target_arrival_sec;
+
       await sendHtmlMessage(
         deps.api,
         chatId,
         formatArrivalTimeUpdatedMessage({
           commute: updated,
-          oldArrivalSec,
-          newArrivalSec: updated.target_arrival_sec,
+          oldArrivalSec: oldSec,
+          newArrivalSec: newSec,
           serviceDay,
           plan: updatedPlan
         })
@@ -2531,16 +2721,16 @@ export async function handleVerifiedInteractiveCallback(
         return;
       }
 
-      const nextArrivalSec = Math.max(
+      const isForward =
+        existing.schedule_mode === "forward" && existing.target_departure_sec !== null;
+      const baseSec = isForward ? existing.target_departure_sec! : existing.target_arrival_sec;
+      const nextSec = Math.max(
         0,
-        Math.min(MAX_ARRIVAL_MINUTE_SEC, existing.target_arrival_sec + action.deltaMin * 60)
+        Math.min(MAX_ARRIVAL_MINUTE_SEC, baseSec + action.deltaMin * 60)
       );
-      const updated = await updateCommuteTargetArrivalSec(
-        deps.sql,
-        existing.id,
-        nextArrivalSec,
-        userId
-      );
+      const updated = isForward
+        ? await updateCommuteTargetDepartureSec(deps.sql, existing.id, nextSec, userId)
+        : await updateCommuteTargetArrivalSec(deps.sql, existing.id, nextSec, userId);
       if (!updated) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
@@ -2551,12 +2741,20 @@ export async function handleVerifiedInteractiveCallback(
       const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
       const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
 
-      const newClock = formatClockHHMM(updated.target_arrival_sec);
-      let toast = `${updated.name}: llegada ${newClock}`;
+      const newClock = formatClockHHMM(
+        isForward && updated.target_departure_sec !== null
+          ? updated.target_departure_sec
+          : updated.target_arrival_sec
+      );
+      let toast = isForward
+        ? `${updated.name}: salida ${newClock}`
+        : `${updated.name}: llegada ${newClock}`;
       if (updated.enabled && updatedPlan && updatedPlan.mode !== "inactive_service") {
-        const leaveClock = extractPlanSummary(updatedPlan).recommendedLeaveClock;
-        if (leaveClock) {
-          toast = `${updated.name}: llegada ${newClock} | salida ${leaveClock}`;
+        const summary = extractPlanSummary(updatedPlan);
+        if (isForward && summary.expectedArrivalClock) {
+          toast = `${updated.name}: salida ${newClock} | llegada ~${summary.expectedArrivalClock}`;
+        } else if (!isForward && summary.recommendedLeaveClock) {
+          toast = `${updated.name}: llegada ${newClock} | salida ${summary.recommendedLeaveClock}`;
         }
       }
       await safeAnswerCallback(deps, callbackQuery.id, toast);

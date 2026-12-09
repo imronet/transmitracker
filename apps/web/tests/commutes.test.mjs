@@ -8,6 +8,7 @@ import {
   formatActiveDaysSummary,
   maskToDays,
   rankCatalogRoutes,
+  resolveCommuteAnchorSec,
   sanitizeCatalogQuery,
   secondsToClock,
   validateTransitLegStopOrder
@@ -308,5 +309,77 @@ describe("@transmitracker/web US-010 commute builder helpers and validation", ()
     assert.equal(validateTransitLegStopOrder("S1", "S99", oneWayOnly).valid, false);
     assert.equal(validateTransitLegStopOrder("S1", "S1", oneWayOnly).valid, false);
     assert.equal(validateTransitLegStopOrder("S1", "S2", []).valid, false);
+  });
+
+  it("US-026: validates forward and backward scheduleMode payloads and resolves anchor clock cleanly", () => {
+    // Native forward commute without synthetic targetArrivalSec passes cleanly
+    const validForward = CommutePayloadSchema.safeParse({
+      name: "Night Shift Home",
+      scheduleMode: "forward",
+      targetDepartureSec: 3600,
+      activeDaysMask: 127,
+      safetyMarginMin: 5,
+      zSkew: 1.4,
+      enabled: true,
+      legs: [{ legType: "walk", defaultMinutes: 10 }]
+    });
+    assert.equal(validForward.success, true);
+    if (validForward.success) {
+      assert.equal(validForward.data.scheduleMode, "forward");
+      assert.equal(validForward.data.targetDepartureSec, 3600);
+      assert.equal(validForward.data.targetArrivalSec, null);
+    }
+
+    // Forward mode without targetDepartureSec is rejected
+    const missingForwardDep = CommutePayloadSchema.safeParse({
+      name: "Missing Dep",
+      scheduleMode: "forward",
+      targetArrivalSec: 32400,
+      activeDaysMask: 62,
+      legs: [{ legType: "walk", defaultMinutes: 5 }]
+    });
+    assert.equal(missingForwardDep.success, false);
+
+    // Backward mode without targetArrivalSec is rejected
+    const missingBackwardArr = CommutePayloadSchema.safeParse({
+      name: "Missing Arr",
+      scheduleMode: "backward",
+      targetDepartureSec: 28800,
+      activeDaysMask: 62,
+      legs: [{ legType: "walk", defaultMinutes: 5 }]
+    });
+    assert.equal(missingBackwardArr.success, false);
+
+    // Backward mode clears any stale targetDepartureSec to null
+    const backwardClearsDep = CommutePayloadSchema.safeParse({
+      name: "Morning Office",
+      scheduleMode: "backward",
+      targetArrivalSec: 32400,
+      targetDepartureSec: 28800,
+      activeDaysMask: 62,
+      legs: [{ legType: "walk", defaultMinutes: 5 }]
+    });
+    assert.equal(backwardClearsDep.success, true);
+    if (backwardClearsDep.success) {
+      assert.equal(backwardClearsDep.data.targetDepartureSec, null);
+    }
+
+    // Anchor clock resolution
+    assert.equal(
+      resolveCommuteAnchorSec({
+        schedule_mode: "forward",
+        target_arrival_sec: 32400,
+        target_departure_sec: 3600
+      }),
+      3600
+    );
+    assert.equal(
+      resolveCommuteAnchorSec({
+        schedule_mode: "backward",
+        target_arrival_sec: 32400,
+        target_departure_sec: null
+      }),
+      32400
+    );
   });
 });

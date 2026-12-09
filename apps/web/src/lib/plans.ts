@@ -10,6 +10,7 @@ import {
   type CommuteLegInput,
   type DayGroup,
   type ForwardEtaResult,
+  ForwardEtaResultSchema,
   type HolidayOverride,
   type LegCalibrationSnapshot,
   type LegProfileSnapshot,
@@ -35,7 +36,9 @@ export const SIMULATION_ANCHOR_DATES: Readonly<Record<DayGroup, string>> = {
 export interface CommutePlanCommuteRecord {
   id: string;
   name: string;
+  schedule_mode?: "backward" | "forward" | undefined;
   target_arrival_sec: number;
+  target_departure_sec?: number | null | undefined;
   active_days_mask: number;
   safety_margin_min: number;
   z_skew: number | string;
@@ -134,6 +137,28 @@ export function parsePersistedScheduleResult(raw: unknown): ScheduleResult | nul
   }
 
   const parsed = ScheduleResultSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Safely parses `commute_plans_today.breakdown_json` for departure-anchored
+ * (`schedule_mode = 'forward'`) commutes against `ForwardEtaResultSchema`.
+ */
+export function parsePersistedForwardEtaResult(raw: unknown): ForwardEtaResult | null {
+  let candidate: unknown = raw;
+
+  if (typeof candidate === "string") {
+    try {
+      candidate = JSON.parse(candidate);
+      if (typeof candidate === "string") {
+        candidate = JSON.parse(candidate);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const parsed = ForwardEtaResultSchema.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 

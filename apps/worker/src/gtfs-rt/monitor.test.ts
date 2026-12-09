@@ -765,5 +765,84 @@ describe("GTFS-RT Pre-Departure Live Monitor (US-017)", () => {
       assert.equal(afterFail.rows[0]!.status, "unavailable");
       assert.equal(afterFail.rows[0]!.live_delay_adjustment_sec, 0);
     });
+
+    it("US-026: anchors pre-departure polling window on target_departure_sec for forward commutes", async () => {
+      // Disable existing backward commute and insert a forward commute anchored at 08:15 COT (29700s),
+      // while leaving target_arrival_sec at 20:00 COT (72000s) so only target_departure_sec can trigger polling.
+      await db.query("UPDATE public.commutes SET enabled = false");
+
+      const fwRes = await db.query<{ id: string }>(
+        `INSERT INTO public.commutes (
+           user_id, name, schedule_mode, target_arrival_sec, target_departure_sec,
+           active_days_mask, safety_margin_min, z_skew, enabled
+         )
+         VALUES ($1::uuid, 'Forward Window Test', 'forward', 72000, 29700, 62, 5, 1.40, true)
+         RETURNING id`,
+        [DEFAULT_TEST_OWNER_ID]
+      );
+      const fwId = fwRes.rows[0]!.id;
+      await db.query(
+        `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+         VALUES ($1::uuid, $2::uuid, 1, 'transit', 'R-B11', 'S3', 'S4', 18.0)`,
+        [DEFAULT_TEST_OWNER_ID, fwId]
+      );
+
+      let fetchCount = 0;
+      const countingFetch = (async (input: string | URL | Request): Promise<Response> => {
+        fetchCount += 1;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const tsSec = Math.floor(new Date("2026-07-14T12:50:00.000Z").getTime() / 1000);
+        if (url.includes("positions.pb")) {
+          return new Response(
+            Buffer.from(
+              encodeFeed({
+                header: { gtfsRealtimeVersion: "2.0", timestamp: tsSec - 10 },
+                entity: [
+                  {
+                    id: "vf1",
+                    vehicle: {
+                      vehicle: { id: "BUS-FW1" },
+                      trip: { routeId: "R-B11" },
+                      stopId: "S2",
+                      timestamp: tsSec - 10
+                    }
+                  }
+                ]
+              })
+            ),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          Buffer.from(
+            encodeFeed({
+              header: { gtfsRealtimeVersion: "2.0", timestamp: tsSec - 10 },
+              entity: []
+            })
+          ),
+          { status: 200 }
+        );
+      }) as typeof fetch;
+
+      // 07:00 COT (12:00Z) is 75 min before 08:15 COT -> strictly outside [-45m, +15m] -> idle, 0 fetches
+      const outside = await runGtfsRtMonitorTick(
+        { sql, fetchFn: countingFetch },
+        new Date("2026-07-14T12:00:00.000Z")
+      );
+      assert.equal(outside.mode, "idle");
+      assert.equal(outside.httpFetchesCount, 0);
+      assert.equal(fetchCount, 0);
+
+      // 07:50 COT (12:50Z) is 25 min before 08:15 COT -> inside [-45m, +15m] -> polling!
+      const inside = await runGtfsRtMonitorTick(
+        { sql, fetchFn: countingFetch },
+        new Date("2026-07-14T12:50:00.000Z")
+      );
+      assert.equal(inside.mode, "polling");
+      assert.equal(inside.activeWindowCommutesCount, 1);
+      assert.equal(inside.httpFetchesCount, 3);
+      assert.equal(fetchCount, 3);
+    });
   });
 });

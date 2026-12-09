@@ -40,6 +40,7 @@ import {
   rescheduleOutboxRetry,
   reschedulePendingOutboxRow,
   updateCommuteAlertTiming,
+  updateCommuteTargetDepartureSec,
   upsertCommutePlanToday,
   upsertGtfsCatalogSync,
   upsertGtfsRtLegTelemetry,
@@ -142,6 +143,10 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0010_invite_portal_and_telegram_tokens.sql"),
     "utf8"
   );
+  const migration0011 = await readFile(
+    path.join(MIGRATIONS_DIR, "0011_commute_schedule_mode.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
@@ -153,6 +158,7 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0008);
   await db.exec(migration0009);
   await db.exec(migration0010);
+  await db.exec(migration0011);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -1845,7 +1851,7 @@ describe("US-002 SQL migrations on PGlite", () => {
   });
 
   it("verifies 0006_commute_builder_and_grants.sql least-privilege grants and 0009 multi-tenant grant overlay", async () => {
-    // Re-applying 0006 followed by 0009 must remain strictly idempotent
+    // Re-applying 0006 followed by 0009 and 0011 must remain strictly idempotent
     const migration0006 = await readFile(
       path.join(MIGRATIONS_DIR, "0006_commute_builder_and_grants.sql"),
       "utf8"
@@ -1854,8 +1860,13 @@ describe("US-002 SQL migrations on PGlite", () => {
       path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
       "utf8"
     );
+    const migration0011 = await readFile(
+      path.join(MIGRATIONS_DIR, "0011_commute_schedule_mode.sql"),
+      "utf8"
+    );
     await db.exec(migration0006);
     await db.exec(migration0009);
+    await db.exec(migration0011);
 
     const readOnlyTables = [
       "gtfs_snapshots",
@@ -3587,6 +3598,343 @@ describe("US-022 Invite-Only Access Requests, Owner Review RPC, Quotas & Telegra
       assert.equal(expiredAttempt, null);
     } finally {
       await portalDb.close();
+    }
+  });
+
+  it("verifies 0011_commute_schedule_mode.sql idempotency, constraints, save_commute_with_legs modes, and leg calibration preservation (US-026)", async () => {
+    const modeDb = await createMigratedPglite();
+    try {
+      const modeSql = (async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+        const res = await modeDb.query(text, values);
+        return res.rows;
+      }) as unknown as DbSql;
+
+      // Re-running 0011 migration is 100% idempotent
+      const migration0011 = await readFile(
+        path.join(MIGRATIONS_DIR, "0011_commute_schedule_mode.sql"),
+        "utf8"
+      );
+      await modeDb.exec(migration0011);
+
+      // Seed route, stops, and an additional active member to verify RLS isolation
+      await modeDb.query(
+        `INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+         VALUES ('R-M26', 'B26', ARRAY['B26'], 'troncal')`
+      );
+      await modeDb.query(
+        `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+         VALUES
+           ('S-M26-A', '5001', 'Portal Americas', 4.629, -74.175),
+           ('S-M26-B', '5002', 'Calle 26', 4.618, -74.072)`
+      );
+      await modeDb.query(
+        `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+         VALUES ($1::uuid, $2, 'member', 'active', 2)`,
+        [MEMBER_UID, MEMBER_EMAIL]
+      );
+
+      // 1. Check table constraints: invalid schedule_mode, out-of-range target_departure_sec, forward without departure
+      await assert.rejects(
+        modeDb.query(
+          `INSERT INTO public.commutes (user_id, name, schedule_mode, target_arrival_sec, active_days_mask)
+           VALUES ($1::uuid, 'Bad Mode', 'sideways', 28800, 62)`,
+          [OWNER_UID]
+        ),
+        /check constraint/i
+      );
+      await assert.rejects(
+        modeDb.query(
+          `INSERT INTO public.commutes (user_id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask)
+           VALUES ($1::uuid, 'Forward Missing Dep', 'forward', 28800, NULL, 62)`,
+          [OWNER_UID]
+        ),
+        /check constraint/i
+      );
+      await assert.rejects(
+        modeDb.query(
+          `INSERT INTO public.commutes (user_id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask)
+           VALUES ($1::uuid, 'Bad Dep Sec', 'forward', 28800, 86400, 62)`,
+          [OWNER_UID]
+        ),
+        /check constraint/i
+      );
+      await assert.rejects(
+        modeDb.query(
+          `INSERT INTO public.commutes (user_id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask)
+           VALUES ($1::uuid, 'Negative Dep Sec', 'forward', 28800, -1, 62)`,
+          [OWNER_UID]
+        ),
+        /check constraint/i
+      );
+
+      // 2. Owner creates a legacy 3-arg backward commute -> defaults cleanly to schedule_mode='backward', target_departure_sec=NULL
+      let backwardId = "";
+      let forwardId = "";
+      let originalTransitLegId = "";
+
+      await runAsRole(
+        modeDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const bwRes = await tx.query<{ id: string }>(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Legacy Backward","target_arrival_sec":32400,"active_days_mask":62,"safety_margin_min":5,"z_skew":1.4}'::jsonb,
+               '[
+                 {"leg_type":"walk","default_minutes":5},
+                 {"leg_type":"transit","default_minutes":22,"route_id":"R-M26","origin_stop_id":"S-M26-A","dest_stop_id":"S-M26-B"}
+               ]'::jsonb
+             ) AS id`
+          );
+          backwardId = bwRes.rows[0]?.id ?? "";
+          assert.ok(backwardId);
+
+          const bwRow = await tx.query<{
+            schedule_mode: string;
+            target_arrival_sec: number;
+            target_departure_sec: number | null;
+          }>(
+            `SELECT schedule_mode, target_arrival_sec, target_departure_sec
+             FROM public.commutes
+             WHERE id = $1::uuid`,
+            [backwardId]
+          );
+          assert.equal(bwRow.rows[0]?.schedule_mode, "backward");
+          assert.equal(bwRow.rows[0]?.target_arrival_sec, 32400);
+          assert.equal(bwRow.rows[0]?.target_departure_sec, null);
+
+          const legRes = await tx.query<{ id: string; leg_type: string }>(
+            `SELECT id, leg_type
+             FROM public.commute_legs
+             WHERE commute_id = $1::uuid
+             ORDER BY seq ASC`,
+            [backwardId]
+          );
+          originalTransitLegId = legRes.rows.find((r) => r.leg_type === "transit")?.id ?? "";
+          assert.ok(originalTransitLegId);
+
+          // 3. Owner creates a native forward commute via 5-arg RPC without supplying synthetic target_arrival_sec
+          const fwRes = await tx.query<{ id: string }>(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Night Shift Home","active_days_mask":127,"safety_margin_min":5,"z_skew":1.4}'::jsonb,
+               '[
+                 {"leg_type":"walk","default_minutes":4},
+                 {"leg_type":"transit","default_minutes":25,"route_id":"R-M26","origin_stop_id":"S-M26-A","dest_stop_id":"S-M26-B"}
+               ]'::jsonb,
+               'forward',
+               3600
+             ) AS id`
+          );
+          forwardId = fwRes.rows[0]?.id ?? "";
+          assert.ok(forwardId);
+
+          const fwRow = await tx.query<{
+            schedule_mode: string;
+            target_arrival_sec: number;
+            target_departure_sec: number | null;
+          }>(
+            `SELECT schedule_mode, target_arrival_sec, target_departure_sec
+             FROM public.commutes
+             WHERE id = $1::uuid`,
+            [forwardId]
+          );
+          assert.equal(fwRow.rows[0]?.schedule_mode, "forward");
+          assert.equal(fwRow.rows[0]?.target_departure_sec, 3600);
+          assert.equal(fwRow.rows[0]?.target_arrival_sec, 3600);
+
+          // Forward mode without target_departure_sec must fail
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Invalid Forward","active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb,
+               'forward',
+               NULL
+             )`,
+            /target_departure_sec must be an integer/i
+          );
+        }
+      );
+
+      // Seed EWMA/MAD calibration state on originalTransitLegId
+      await modeDb.query(
+        `INSERT INTO public.leg_calibration_state (
+           user_id, leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min
+         )
+         VALUES ($1::uuid, $2::uuid, 'weekday', 8, 7, 3.25, 2.10, 26.50)`,
+        [OWNER_UID, originalTransitLegId]
+      );
+
+      // 4. Switch backward commute -> forward mode via save_commute_with_legs and verify leg UUID + calibration stay intact
+      await runAsRole(
+        modeDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const existingLegs = await tx.query<{ id: string; leg_type: string }>(
+            `SELECT id, leg_type FROM public.commute_legs WHERE commute_id = $1::uuid ORDER BY seq ASC`,
+            [backwardId]
+          );
+          const walkLegId = existingLegs.rows.find((r) => r.leg_type === "walk")?.id;
+          assert.ok(walkLegId);
+
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               $1::uuid,
+               '{"name":"Switched To Forward","active_days_mask":62,"safety_margin_min":5,"z_skew":1.4}'::jsonb,
+               jsonb_build_array(
+                 jsonb_build_object('id', $2::text, 'leg_type', 'walk', 'default_minutes', 6),
+                 jsonb_build_object('id', $3::text, 'leg_type', 'transit', 'default_minutes', 22, 'route_id', 'R-M26', 'origin_stop_id', 'S-M26-A', 'dest_stop_id', 'S-M26-B')
+               ),
+               'forward',
+               63000
+             )`,
+            [backwardId, walkLegId, originalTransitLegId]
+          );
+
+          const switched = await tx.query<{
+            schedule_mode: string;
+            target_arrival_sec: number;
+            target_departure_sec: number | null;
+          }>(
+            `SELECT schedule_mode, target_arrival_sec, target_departure_sec
+             FROM public.commutes
+             WHERE id = $1::uuid`,
+            [backwardId]
+          );
+          assert.equal(switched.rows[0]?.schedule_mode, "forward");
+          assert.equal(switched.rows[0]?.target_departure_sec, 63000);
+          // Preserves previous target_arrival_sec cleanly
+          assert.equal(switched.rows[0]?.target_arrival_sec, 32400);
+
+          const calAfterSwitch = await tx.query<{ leg_id: string; n_valid: number; ewma_bias_min: string }>(
+            `SELECT leg_id, n_valid, ewma_bias_min
+             FROM public.leg_calibration_state
+             WHERE leg_id = $1::uuid`,
+            [originalTransitLegId]
+          );
+          assert.equal(calAfterSwitch.rows.length, 1);
+          assert.equal(calAfterSwitch.rows[0]?.n_valid, 7);
+          assert.equal(calAfterSwitch.rows[0]?.ewma_bias_min, "3.25");
+
+          // Switch back to backward mode -> target_departure_sec clears to NULL, calibration still intact
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               $1::uuid,
+               '{"name":"Back To Backward","target_arrival_sec":30600,"active_days_mask":62,"safety_margin_min":5,"z_skew":1.4}'::jsonb,
+               jsonb_build_array(
+                 jsonb_build_object('id', $2::text, 'leg_type', 'walk', 'default_minutes', 6),
+                 jsonb_build_object('id', $3::text, 'leg_type', 'transit', 'default_minutes', 22, 'route_id', 'R-M26', 'origin_stop_id', 'S-M26-A', 'dest_stop_id', 'S-M26-B')
+               ),
+               'backward',
+               NULL
+             )`,
+            [backwardId, walkLegId, originalTransitLegId]
+          );
+
+          const switchedBack = await tx.query<{
+            schedule_mode: string;
+            target_arrival_sec: number;
+            target_departure_sec: number | null;
+          }>(
+            `SELECT schedule_mode, target_arrival_sec, target_departure_sec
+             FROM public.commutes
+             WHERE id = $1::uuid`,
+            [backwardId]
+          );
+          assert.equal(switchedBack.rows[0]?.schedule_mode, "backward");
+          assert.equal(switchedBack.rows[0]?.target_arrival_sec, 30600);
+          assert.equal(switchedBack.rows[0]?.target_departure_sec, null);
+
+          const calAfterReturn = await tx.query<{ n_valid: number }>(
+            `SELECT n_valid FROM public.leg_calibration_state WHERE leg_id = $1::uuid`,
+            [originalTransitLegId]
+          );
+          assert.equal(calAfterReturn.rows[0]?.n_valid, 7);
+        }
+      );
+
+      // 5. Cross-tenant RLS safety + quota enforcement on forward commutes for member
+      await runAsRole(
+        modeDb,
+        "authenticated",
+        { sub: MEMBER_UID, email: MEMBER_EMAIL },
+        async (tx) => {
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               $1::uuid,
+               '{"name":"Hijack Forward","active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb,
+               'forward',
+               7200
+             )`,
+            /not found or not accessible/i,
+            [forwardId]
+          );
+
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Fw 1","active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb,
+               'forward',
+               21600
+             )`
+          );
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Bw 2","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb,
+               'backward',
+               NULL
+             )`
+          );
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Over Quota","active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb,
+               'forward',
+               25200
+             )`,
+            /quota exceeded/i
+          );
+        }
+      );
+
+      // 6. Verify updateCommuteTargetDepartureSec helper with userId scoping
+      const wrongUserUpdate = await updateCommuteTargetDepartureSec(
+        modeSql,
+        forwardId,
+        5400,
+        MEMBER_UID
+      );
+      assert.equal(wrongUserUpdate, null);
+
+      const ownerUpdate = await updateCommuteTargetDepartureSec(
+        modeSql,
+        forwardId,
+        5400,
+        OWNER_UID
+      );
+      assert.ok(ownerUpdate);
+      assert.equal(ownerUpdate.target_departure_sec, 5400);
+      assert.equal(ownerUpdate.schedule_mode, "forward");
+    } finally {
+      await modeDb.close();
     }
   });
 });

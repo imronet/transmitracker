@@ -7,6 +7,7 @@ import { saveCommuteAction } from "@/app/actions/commutes";
 import { InfoTooltip } from "@/components/info-tooltip";
 import {
   clockToSeconds,
+  COMMUTE_SCHEDULE_MODES,
   DAY_MASK_PRESETS,
   DAY_OF_WEEK_SPECS,
   presetToZSkew,
@@ -15,6 +16,7 @@ import {
   zSkewToPreset,
   type CatalogRouteItem,
   type CommutePayloadInput,
+  type CommuteScheduleMode,
   type LegType,
   type ReliabilityPreset,
   type RoutePatternItem
@@ -44,7 +46,9 @@ export interface InitialCommuteLegData {
 export interface InitialCommuteData {
   id: string;
   name: string;
+  scheduleMode?: CommuteScheduleMode;
   targetArrivalSec: number;
+  targetDepartureSec?: number | null;
   activeDaysMask: number;
   safetyMarginMin: number;
   zSkew: number;
@@ -135,9 +139,18 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
   const [isPending, startTransition] = useTransition();
 
   const [name, setName] = useState(initialData?.name ?? "");
+  const [scheduleMode, setScheduleMode] = useState<CommuteScheduleMode>(
+    initialData?.scheduleMode ?? "backward"
+  );
   const [targetClock, setTargetClock] = useState(
     initialData ? secondsToClock(initialData.targetArrivalSec) : "09:00"
   );
+  const [targetDepartureClock, setTargetDepartureClock] = useState(() => {
+    if (initialData?.targetDepartureSec !== undefined && initialData.targetDepartureSec !== null) {
+      return secondsToClock(initialData.targetDepartureSec);
+    }
+    return "08:00";
+  });
   const [activeDaysMask, setActiveDaysMask] = useState(initialData?.activeDaysMask ?? 62);
   const [safetyMarginMin, setSafetyMarginMin] = useState(
     String(initialData?.safetyMarginMin ?? 5)
@@ -215,13 +228,25 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
     setFieldErrors({});
     setLegErrors({});
 
-    let targetArrivalSec: number;
-    try {
-      targetArrivalSec = clockToSeconds(targetClock);
-    } catch {
-      setFieldErrors({ targetArrivalSec: t("builder.invalidArrivalField") });
-      setFormError(t("builder.invalidArrivalForm"));
-      return;
+    let targetArrivalSec: number | null = null;
+    let targetDepartureSec: number | null = null;
+
+    if (scheduleMode === "forward") {
+      try {
+        targetDepartureSec = clockToSeconds(targetDepartureClock);
+      } catch {
+        setFieldErrors({ targetDepartureSec: t("builder.invalidDepartureField") });
+        setFormError(t("builder.invalidDepartureForm"));
+        return;
+      }
+    } else {
+      try {
+        targetArrivalSec = clockToSeconds(targetClock);
+      } catch {
+        setFieldErrors({ targetArrivalSec: t("builder.invalidArrivalField") });
+        setFormError(t("builder.invalidArrivalForm"));
+        return;
+      }
     }
 
     const parsedSafety = Number(safetyMarginMin);
@@ -230,7 +255,9 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
     const payload: CommutePayloadInput = {
       id: mode === "edit" ? initialData?.id ?? null : null,
       name,
+      scheduleMode,
       targetArrivalSec,
+      targetDepartureSec,
       activeDaysMask,
       safetyMarginMin: parsedSafety,
       zSkew: parsedZSkew,
@@ -282,7 +309,9 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
               {t("builder.settingsTitle")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              {t("builder.settingsSubtitle")}
+              {scheduleMode === "forward"
+                ? t("builder.settingsSubtitleForward")
+                : t("builder.settingsSubtitle")}
             </p>
           </div>
 
@@ -301,6 +330,60 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
         </div>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          {/* Segmented Schedule Mode Picker */}
+          <div className="sm:col-span-2">
+            <span className="block font-mono text-[11px] uppercase tracking-wider text-muted">
+              {t("builder.scheduleModeLabel")}
+            </span>
+            <div
+              role="radiogroup"
+              aria-label={t("builder.scheduleModeLabel")}
+              className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {COMMUTE_SCHEDULE_MODES.map((option) => {
+                const selected = scheduleMode === option;
+                const labelKey: TranslationKey =
+                  option === "forward"
+                    ? "builder.modeForwardLabel"
+                    : "builder.modeBackwardLabel";
+                const subKey: TranslationKey =
+                  option === "forward"
+                    ? "builder.modeForwardSub"
+                    : "builder.modeBackwardSub";
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={isPending}
+                    onClick={() => {
+                      setScheduleMode(option);
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.targetArrivalSec;
+                        delete next.targetDepartureSec;
+                        return next;
+                      });
+                    }}
+                    className={`rounded-lg border px-3.5 py-2.5 text-left transition ${
+                      selected
+                        ? "border-emerald-border bg-emerald-bg text-ink-strong"
+                        : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink"
+                    }`}
+                  >
+                    <span className="block font-mono text-xs font-semibold">
+                      {t(labelKey)}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      {t(subKey)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="sm:col-span-2">
             <label
               htmlFor="commute-name"
@@ -324,26 +407,49 @@ export function CommuteBuilderForm({ mode, initialData }: CommuteBuilderFormProp
             ) : null}
           </div>
 
-          <div>
-            <label
-              htmlFor="target-arrival"
-              className="block font-mono text-[11px] uppercase tracking-wider text-muted"
-            >
-              {t("builder.targetArrival")}
-            </label>
-            <input
-              id="target-arrival"
-              type="time"
-              required
-              disabled={isPending}
-              value={targetClock}
-              onChange={(e) => setTargetClock(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3.5 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
-            />
-            {fieldErrors.targetArrivalSec ? (
-              <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.targetArrivalSec}</p>
-            ) : null}
-          </div>
+          {scheduleMode === "forward" ? (
+            <div>
+              <label
+                htmlFor="target-departure"
+                className="block font-mono text-[11px] uppercase tracking-wider text-muted"
+              >
+                {t("builder.targetDeparture")}
+              </label>
+              <input
+                id="target-departure"
+                type="time"
+                required
+                disabled={isPending}
+                value={targetDepartureClock}
+                onChange={(e) => setTargetDepartureClock(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3.5 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+              />
+              {fieldErrors.targetDepartureSec ? (
+                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.targetDepartureSec}</p>
+              ) : null}
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="target-arrival"
+                className="block font-mono text-[11px] uppercase tracking-wider text-muted"
+              >
+                {t("builder.targetArrival")}
+              </label>
+              <input
+                id="target-arrival"
+                type="time"
+                required
+                disabled={isPending}
+                value={targetClock}
+                onChange={(e) => setTargetClock(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-line bg-subtle px-3.5 py-2 font-mono text-sm tabular-nums text-ink-strong focus:border-emerald-signal focus:outline-none"
+              />
+              {fieldErrors.targetArrivalSec ? (
+                <p className="mt-1 text-xs text-crimson-ink">{fieldErrors.targetArrivalSec}</p>
+              ) : null}
+            </div>
+          )}
 
           <div>
             <div className="flex items-center gap-1.5">

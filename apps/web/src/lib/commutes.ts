@@ -28,6 +28,32 @@ export const LEG_TYPES = ["walk", "transit", "transfer"] as const;
 export type LegType = (typeof LEG_TYPES)[number];
 export const LegTypeSchema = z.enum(LEG_TYPES);
 
+export const COMMUTE_SCHEDULE_MODES = ["backward", "forward"] as const;
+export type CommuteScheduleMode = (typeof COMMUTE_SCHEDULE_MODES)[number];
+export const DEFAULT_COMMUTE_SCHEDULE_MODE: CommuteScheduleMode = "backward";
+export const CommuteScheduleModeSchema = z.enum(COMMUTE_SCHEDULE_MODES);
+
+/**
+ * Resolves the primary anchor clock (seconds since midnight) for a commute:
+ * `target_departure_sec` when `schedule_mode === "forward"`, otherwise `target_arrival_sec`.
+ */
+export function resolveCommuteAnchorSec(commute: {
+  schedule_mode?: CommuteScheduleMode | string | null | undefined;
+  target_arrival_sec: number;
+  target_departure_sec?: number | null | undefined;
+}): number {
+  if (
+    commute.schedule_mode === "forward" &&
+    typeof commute.target_departure_sec === "number" &&
+    Number.isInteger(commute.target_departure_sec) &&
+    commute.target_departure_sec >= 0 &&
+    commute.target_departure_sec <= 86399
+  ) {
+    return commute.target_departure_sec;
+  }
+  return commute.target_arrival_sec;
+}
+
 export const RELIABILITY_PRESETS = ["strict", "recommended", "safe"] as const;
 export type ReliabilityPreset = (typeof RELIABILITY_PRESETS)[number];
 export const DEFAULT_RELIABILITY_PRESET: ReliabilityPreset = "recommended";
@@ -298,45 +324,75 @@ export const CommuteLegPayloadSchema = RawCommuteLegSchema.superRefine((leg, ctx
 export type CommuteLegPayloadInput = z.input<typeof CommuteLegPayloadSchema>;
 export type CommuteLegPayload = z.output<typeof CommuteLegPayloadSchema>;
 
-export const CommutePayloadSchema = z.object({
-  id: OptionalNullableUuidSchema.optional().default(null),
-  name: z
-    .string()
-    .transform((value) => value.trim())
-    .pipe(
-      z
-        .string()
-        .min(1, "Commute name is required.")
-        .max(80, "Commute name must be at most 80 characters.")
-    ),
-  targetArrivalSec: z
+const OptionalNullableClockSecSchema = z.preprocess(
+  (value) => (value === undefined ? null : value),
+  z
     .number()
-    .int("Target arrival must be a whole number of seconds.")
-    .min(0, "Target arrival must be at least 00:00.")
-    .max(86399, "Target arrival must be at most 23:59."),
-  activeDaysMask: z
-    .number()
-    .int("Active days mask must be an integer.")
-    .min(1, "Select at least one active day.")
-    .max(127, "Active days mask cannot exceed 127."),
-  safetyMarginMin: z
-    .number()
-    .int("Safety margin must be a whole number of minutes.")
-    .min(0, "Safety margin must be between 0 and 60 minutes.")
-    .max(60, "Safety margin must be between 0 and 60 minutes.")
-    .default(5),
-  zSkew: z
-    .number()
-    .finite("z_skew must be a finite number.")
-    .min(0.5, "z_skew must be between 0.5 and 3.0.")
-    .max(3.0, "z_skew must be between 0.5 and 3.0.")
-    .default(1.4),
-  enabled: z.boolean().default(true),
-  legs: z
-    .array(CommuteLegPayloadSchema)
-    .min(1, "Add at least one leg to the commute.")
-    .max(12, "A commute can contain at most 12 legs.")
-});
+    .int("Time must be a whole number of seconds.")
+    .min(0, "Time must be at least 00:00.")
+    .max(86399, "Time must be at most 23:59.")
+    .nullable()
+);
+
+export const CommutePayloadSchema = z
+  .object({
+    id: OptionalNullableUuidSchema.optional().default(null),
+    name: z
+      .string()
+      .transform((value) => value.trim())
+      .pipe(
+        z
+          .string()
+          .min(1, "Commute name is required.")
+          .max(80, "Commute name must be at most 80 characters.")
+      ),
+    scheduleMode: CommuteScheduleModeSchema.optional().default(DEFAULT_COMMUTE_SCHEDULE_MODE),
+    targetArrivalSec: OptionalNullableClockSecSchema.optional().default(null),
+    targetDepartureSec: OptionalNullableClockSecSchema.optional().default(null),
+    activeDaysMask: z
+      .number()
+      .int("Active days mask must be an integer.")
+      .min(1, "Select at least one active day.")
+      .max(127, "Active days mask cannot exceed 127."),
+    safetyMarginMin: z
+      .number()
+      .int("Safety margin must be a whole number of minutes.")
+      .min(0, "Safety margin must be between 0 and 60 minutes.")
+      .max(60, "Safety margin must be between 0 and 60 minutes.")
+      .default(5),
+    zSkew: z
+      .number()
+      .finite("z_skew must be a finite number.")
+      .min(0.5, "z_skew must be between 0.5 and 3.0.")
+      .max(3.0, "z_skew must be between 0.5 and 3.0.")
+      .default(1.4),
+    enabled: z.boolean().default(true),
+    legs: z
+      .array(CommuteLegPayloadSchema)
+      .min(1, "Add at least one leg to the commute.")
+      .max(12, "A commute can contain at most 12 legs.")
+  })
+  .superRefine((data, ctx) => {
+    if (data.scheduleMode === "forward") {
+      if (data.targetDepartureSec === null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["targetDepartureSec"],
+          message: "Target departure time is required for departure-anchored commutes."
+        });
+      }
+    } else if (data.targetArrivalSec === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["targetArrivalSec"],
+        message: "Target arrival time is required for arrival-anchored commutes."
+      });
+    }
+  })
+  .transform((data) => ({
+    ...data,
+    targetDepartureSec: data.scheduleMode === "forward" ? data.targetDepartureSec : null
+  }));
 
 export type CommutePayloadInput = z.input<typeof CommutePayloadSchema>;
 export type CommutePayload = z.output<typeof CommutePayloadSchema>;

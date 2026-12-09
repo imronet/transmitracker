@@ -70,7 +70,7 @@ export default async function CommuteSimulatorPage({
     supabase
       .from("commutes")
       .select(
-        "id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled"
+        "id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask, safety_margin_min, z_skew, enabled"
       )
       .eq("id", parsedId.data)
       .maybeSingle<CommutePlanCommuteRecord>(),
@@ -108,7 +108,18 @@ export default async function CommuteSimulatorPage({
     activeDaysMask: commute.active_days_mask,
     holidayOverrides: coreOverrides
   });
-  const defaultDepartureClock = formatLocalClock(bogotaNow.secondsOfDay);
+  const isForwardCommute =
+    commute.schedule_mode === "forward" && typeof commute.target_departure_sec === "number";
+  const hasExplicitModeQuery = resolvedSearchParams?.mode !== undefined;
+  const effectiveInitialMode = hasExplicitModeQuery
+    ? simQuery.mode
+    : isForwardCommute
+      ? "forward"
+      : simQuery.mode;
+  const defaultDepartureClock =
+    !simQuery.leaveNow && isForwardCommute
+      ? secondsToClock(commute.target_departure_sec!)
+      : formatLocalClock(bogotaNow.secondsOfDay);
 
   const routeIdList = Array.from(
     new Set(
@@ -200,12 +211,19 @@ export default async function CommuteSimulatorPage({
             {t("sim.title", { name: commute.name })}
           </h1>
           <p className="mt-1 font-mono text-xs tabular-nums text-muted">
-            {t("sim.baselineMeta", {
-              time: secondsToClock(commute.target_arrival_sec),
-              days: formatActiveDaysSummaryLocalized(commute.active_days_mask, locale),
-              margin: commute.safety_margin_min,
-              reliability: reliabilityLabel
-            })}
+            {isForwardCommute
+              ? t("sim.baselineMetaForward", {
+                  time: secondsToClock(commute.target_departure_sec!),
+                  days: formatActiveDaysSummaryLocalized(commute.active_days_mask, locale),
+                  margin: commute.safety_margin_min,
+                  reliability: reliabilityLabel
+                })
+              : t("sim.baselineMeta", {
+                  time: secondsToClock(commute.target_arrival_sec),
+                  days: formatActiveDaysSummaryLocalized(commute.active_days_mask, locale),
+                  margin: commute.safety_margin_min,
+                  reliability: reliabilityLabel
+                })}
           </p>
         </div>
 
@@ -222,7 +240,7 @@ export default async function CommuteSimulatorPage({
           commuteId={commute.id}
           commuteName={commute.name}
           commuteOptions={commuteOptions}
-          initialMode={simQuery.mode}
+          initialMode={effectiveInitialMode}
           initialLeaveNow={simQuery.leaveNow}
           todayIsoDate={bogotaNow.isoDate}
           todayDayGroup={todayServiceDay.dayGroup}

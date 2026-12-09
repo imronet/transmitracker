@@ -618,6 +618,50 @@ export async function updateCommuteTargetArrivalSec(
 }
 
 /**
+ * Updates `target_departure_sec` (0..86399) and `updated_at` for a commute.
+ * When `userId` is provided, strictly enforces ownership.
+ */
+export async function updateCommuteTargetDepartureSec(
+  sql: DbSql,
+  commuteId: string,
+  targetDepartureSec: number,
+  userId?: string
+): Promise<CommuteRow | null> {
+  if (
+    !Number.isInteger(targetDepartureSec) ||
+    targetDepartureSec < 0 ||
+    targetDepartureSec > 86399
+  ) {
+    throw new RangeError(
+      `targetDepartureSec must be an integer 0..86399, received: ${String(targetDepartureSec)}`
+    );
+  }
+
+  if (userId !== undefined) {
+    const rows = await sql<CommuteRow[]>`
+      UPDATE public.commutes
+      SET
+        target_departure_sec = ${targetDepartureSec},
+        updated_at = now()
+      WHERE id = ${commuteId}::uuid
+        AND user_id = ${userId}::uuid
+      RETURNING *
+    `;
+    return rows[0] ?? null;
+  }
+
+  const rows = await sql<CommuteRow[]>`
+    UPDATE public.commutes
+    SET
+      target_departure_sec = ${targetDepartureSec},
+      updated_at = now()
+    WHERE id = ${commuteId}::uuid
+    RETURNING *
+  `;
+  return rows[0] ?? null;
+}
+
+/**
  * Updates per-commute alert timing (`alert_lead_min` 0..180 and/or `alert_fixed_sec` 0..86399 | null)
  * and `updated_at` for a commute.
  * When `userId` is provided, strictly enforces ownership.

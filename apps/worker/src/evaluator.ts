@@ -4,11 +4,14 @@ import {
   buildCalibrationKey,
   buildProfileKey,
   computeBackwardSchedule,
+  computeForwardEta,
   formatLocalClock,
   formatSecondsToClock,
   resolveServiceDay,
   toBogotaDateParts,
   type CommuteLegInput,
+  type ForwardEtaResult,
+  type ForwardLegBreakdown,
   type HolidayOverride,
   type InactiveLegReason,
   type LegCalibrationSnapshot,
@@ -32,6 +35,7 @@ import {
   upsertWorkerHeartbeat
 } from "@transmitracker/db";
 import type {
+  CommuteScheduleMode,
   CommuteWithLegs,
   DayGroup,
   DbSql,
@@ -153,9 +157,20 @@ export interface NotificationAlertPayload {
   serviceDate: string;
   stage: AlertStage;
   mode: PlanMode;
+  scheduleMode?: CommuteScheduleMode | undefined;
   targetArrivalSec: number;
+  targetDepartureSec?: number | null | undefined;
   recommendedLeaveSec: number | null;
   recommendedLeaveClock: string | null;
+  expectedArrivalSec?: number | null | undefined;
+  expectedArrivalClock?: string | null | undefined;
+  expectedArrivalDayOffset?: number | undefined;
+  bufferedArrivalSec?: number | null | undefined;
+  bufferedArrivalClock?: string | null | undefined;
+  bufferedArrivalDayOffset?: number | undefined;
+  safeArrivalSec?: number | null | undefined;
+  safeArrivalClock?: string | null | undefined;
+  safeArrivalDayOffset?: number | undefined;
   totalBudgetedMin: number;
   alertLeadMin?: number | undefined;
   alertFixedSec?: number | null | undefined;
@@ -263,28 +278,33 @@ export function computeScheduledAlertAt(params: {
 
 /**
  * Computes the ordered alert stages for a commute on `serviceDate` based on its
- * configured `alert_lead_min` / `alert_fixed_sec` and evaluated `ScheduleResult`.
+ * configured `alert_lead_min` / `alert_fixed_sec` and evaluated schedule (`ScheduleResult`
+ * or `ForwardEtaResult`).
  */
 export function computePlannedAlertStages(params: {
   serviceDate: string;
   targetArrivalUtc: Date;
   computedLeaveAt: Date;
-  schedule: ScheduleResult;
+  schedule: ScheduleResult | ForwardEtaResult;
   alertLeadMin: number;
   alertFixedSec: number | null;
 }): PlannedAlertStage[] {
-  if (
-    params.schedule.mode === "inactive_service" ||
-    params.schedule.recommendedLeaveSec === null
-  ) {
+  const isForward = "departureSec" in params.schedule;
+  const isInactive =
+    "departureSec" in params.schedule
+      ? params.schedule.mode === "inactive_service" || params.schedule.expectedArrivalSec === null
+      : params.schedule.mode === "inactive_service" || params.schedule.recommendedLeaveSec === null;
+
+  if (isInactive) {
+    const inactiveAnchorUtc = isForward ? params.computedLeaveAt : params.targetArrivalUtc;
     const windowStartMs =
-      params.targetArrivalUtc.getTime() - INACTIVE_SERVICE_WARNING_LEAD_MIN * 60 * 1000;
+      inactiveAnchorUtc.getTime() - INACTIVE_SERVICE_WARNING_LEAD_MIN * 60 * 1000;
     return [
       {
         stage: "inactive_service",
         scheduledFor: new Date(windowStartMs),
         isPrimary: true,
-        graceCutoffMs: params.targetArrivalUtc.getTime(),
+        graceCutoffMs: inactiveAnchorUtc.getTime(),
         exclusiveCutoff: true
       }
     ];
@@ -389,6 +409,46 @@ export function computePlannedAlertStages(params: {
 }
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const match = ISO_DATE_PATTERN.exec(isoDate);
+  if (!match) {
+    throw new Error(`Invalid Bogota serviceDate "${isoDate}". Expected "YYYY-MM-DD".`);
+  }
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  date.setUTCDate(date.getUTCDate() + days);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function mapForwardEtaModeToPlanMode(mode: ForwardEtaResult["mode"]): PlanMode {
+  switch (mode) {
+    case "calibrated":
+      return "calibrated_schedule";
+    case "theoretical":
+      return "theoretical_schedule";
+    case "inactive_service":
+      return "inactive_service";
+  }
+}
+
+function toForwardClockPartsSec(rawSec: number): {
+  normalizedSec: number;
+  clock: string;
+  dayOffset: number;
+} {
+  const floored = Math.floor(rawSec + 1e-6);
+  const dayOffset = Math.max(0, Math.floor(floored / SECONDS_PER_DAY));
+  const mod = floored % SECONDS_PER_DAY;
+  const normalizedSec = mod < 0 ? mod + SECONDS_PER_DAY : mod;
+  return {
+    normalizedSec,
+    clock: formatLocalClock(normalizedSec),
+    dayOffset
+  };
+}
 
 /**
  * Checks whether a commute is scheduled to run on the given Bogota day of week.
@@ -592,7 +652,9 @@ function buildAlertPayload(
     serviceDate,
     stage,
     mode: planMode,
+    scheduleMode: "backward",
     targetArrivalSec: schedule.targetArrivalSec,
+    targetDepartureSec: null,
     recommendedLeaveSec: schedule.recommendedLeaveSec,
     recommendedLeaveClock: schedule.recommendedLeaveClock,
     totalBudgetedMin: schedule.totalBudgetedMin,
@@ -619,6 +681,84 @@ function buildAlertPayload(
       }))
     },
     inactiveReasons: schedule.inactiveReasons,
+    ...(liveTelemetry !== null ? { liveTelemetry } : {})
+  };
+}
+
+function buildForwardAlertPayload(
+  planId: string,
+  commuteId: string,
+  commuteName: string,
+  serviceDate: string,
+  stage: AlertStage,
+  planMode: PlanMode,
+  forwardEta: ForwardEtaResult,
+  entry: CommuteWithLegs,
+  routesById: Readonly<Record<string, TrackedRouteInfo>>,
+  liveTelemetry: PlanLiveTelemetrySummary | null
+): NotificationAlertPayload {
+  const transitLegs: AlertTransitLegDescriptor[] = [];
+  for (const leg of entry.legs) {
+    if (leg.leg_type !== "transit" || leg.route_id === null) {
+      continue;
+    }
+    const routeShortName = routesById[leg.route_id]?.short_name ?? leg.route_id;
+    transitLegs.push({
+      legId: leg.id,
+      seq: leg.seq,
+      label: routeShortName,
+      routeId: leg.route_id,
+      routeShortName
+    });
+  }
+
+  const isInactive = forwardEta.mode === "inactive_service" || forwardEta.expectedArrivalSec === null;
+
+  return {
+    planId,
+    commuteId,
+    commuteName,
+    serviceDate,
+    stage,
+    mode: planMode,
+    scheduleMode: "forward",
+    targetArrivalSec: forwardEta.expectedArrivalSec ?? entry.commute.target_arrival_sec,
+    targetDepartureSec: forwardEta.departureSec,
+    recommendedLeaveSec: isInactive ? null : forwardEta.departureSec,
+    recommendedLeaveClock: isInactive ? null : forwardEta.departureClock,
+    expectedArrivalSec: forwardEta.expectedArrivalSec,
+    expectedArrivalClock: forwardEta.expectedArrivalClock,
+    expectedArrivalDayOffset: forwardEta.expectedArrivalDayOffset,
+    bufferedArrivalSec: forwardEta.bufferedArrivalSec,
+    bufferedArrivalClock: forwardEta.bufferedArrivalClock,
+    bufferedArrivalDayOffset: forwardEta.bufferedArrivalDayOffset,
+    safeArrivalSec: forwardEta.safeArrivalSec,
+    safeArrivalClock: forwardEta.safeArrivalClock,
+    safeArrivalDayOffset: forwardEta.safeArrivalDayOffset,
+    totalBudgetedMin: forwardEta.totalBudgetMin,
+    alertLeadMin: entry.commute.alert_lead_min,
+    alertFixedSec: entry.commute.alert_fixed_sec,
+    transitLegs,
+    breakdown: {
+      totalMeanMin: forwardEta.totalExpectedMin,
+      rssSigmaMin: forwardEta.rssSigmaMin,
+      reliabilityBufferMin: forwardEta.rssBufferMin,
+      safetyMarginMin: forwardEta.safetyMarginMin,
+      legs: forwardEta.legs.map((leg) => ({
+        seq: leg.seq,
+        legType: leg.legType,
+        operates: leg.operates,
+        routeId: leg.routeId,
+        routeShortName: leg.routeShortName,
+        originStopId: leg.originStopId,
+        destStopId: leg.destStopId,
+        travelMeanMin: leg.travelMeanMin,
+        waitMeanMin: leg.waitMeanMin,
+        totalLegMeanMin: leg.totalLegMeanMin,
+        waitRegime: leg.waitRegime
+      }))
+    },
+    inactiveReasons: forwardEta.inactiveReasons,
     ...(liveTelemetry !== null ? { liveTelemetry } : {})
   };
 }
@@ -854,6 +994,235 @@ export function applyLiveTelemetryToSchedule(params: {
   };
 }
 
+/**
+ * Applies bounded fresh GTFS-RT live delay adjustments to a deterministic baseline
+ * `ForwardEtaResult`. Because departure is anchored at `target_departure_sec`,
+ * positive live delays shift downstream legs and arrival estimates later by up to
+ * `GTFSRT_MAX_LIVE_ADJUSTMENT_SEC` (+20 min) without modifying `departureSec`.
+ */
+export function applyLiveTelemetryToForwardEta(params: {
+  baselineForwardEta: ForwardEtaResult;
+  entry: CommuteWithLegs;
+  routesById: Readonly<Record<string, TrackedRouteInfo>>;
+  freshTelemetryByLegSeq: ReadonlyMap<number, GtfsRtLegTelemetryRow>;
+}): {
+  forwardEta: ForwardEtaResult;
+  planMode: PlanMode;
+  liveTelemetry: PlanLiveTelemetrySummary | null;
+} {
+  const { baselineForwardEta, entry, routesById, freshTelemetryByLegSeq } = params;
+  const basePlanMode = mapForwardEtaModeToPlanMode(baselineForwardEta.mode);
+  if (
+    baselineForwardEta.mode === "inactive_service" ||
+    baselineForwardEta.expectedArrivalSec === null ||
+    freshTelemetryByLegSeq.size === 0
+  ) {
+    return {
+      forwardEta: baselineForwardEta,
+      planMode: basePlanMode,
+      liveTelemetry: null
+    };
+  }
+
+  const legSummaries: PlanLiveTelemetryLegSummary[] = [];
+  const rawLegDelaySecBySeq = new Map<number, number>();
+  const alertHeadersDedup = new Set<string>();
+  const activeAlertHeaders: string[] = [];
+  let approachingVehicleCount = 0;
+  let activeVehicleCount = 0;
+  let hasLiveStatus = false;
+  let newestFeedMs = -1;
+  let newestPolledMs = -1;
+  let rawSumDelaySec = 0;
+
+  for (const leg of entry.legs) {
+    const telemetry = freshTelemetryByLegSeq.get(leg.seq);
+    if (!telemetry || leg.route_id === null || leg.origin_stop_id === null) {
+      continue;
+    }
+
+    const boundedLegDelaySec = Math.min(
+      GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+      Math.max(0, Math.round(telemetry.live_delay_adjustment_sec))
+    );
+    rawLegDelaySecBySeq.set(leg.seq, boundedLegDelaySec);
+    rawSumDelaySec += boundedLegDelaySec;
+
+    approachingVehicleCount += Math.max(0, telemetry.upstream_vehicle_count);
+    activeVehicleCount += Math.max(0, telemetry.active_vehicle_count);
+    if (telemetry.status === "live") {
+      hasLiveStatus = true;
+    }
+
+    if (telemetry.feed_timestamp !== null) {
+      const feedMs = new Date(telemetry.feed_timestamp).getTime();
+      if (feedMs > newestFeedMs) {
+        newestFeedMs = feedMs;
+      }
+    }
+    const polledMs = new Date(telemetry.polled_at).getTime();
+    if (polledMs > newestPolledMs) {
+      newestPolledMs = polledMs;
+    }
+
+    for (const alert of telemetry.active_alerts) {
+      const key = alert.header.toLowerCase();
+      if (!alertHeadersDedup.has(key) && activeAlertHeaders.length < GTFSRT_MAX_ACTIVE_ALERTS) {
+        alertHeadersDedup.add(key);
+        activeAlertHeaders.push(alert.header);
+      }
+    }
+
+    const routeShortName = routesById[leg.route_id]?.short_name ?? leg.route_id;
+    legSummaries.push({
+      seq: leg.seq,
+      routeId: leg.route_id,
+      routeShortName,
+      directionId: telemetry.direction_id,
+      originStopId: leg.origin_stop_id,
+      status: telemetry.status,
+      liveDelayAdjustmentSec: boundedLegDelaySec,
+      activeVehicleCount: telemetry.active_vehicle_count,
+      upstreamVehicleCount: telemetry.upstream_vehicle_count,
+      nearestUpstreamStopId: telemetry.nearest_upstream_stop_id,
+      nearestUpstreamStopName: telemetry.nearest_upstream_stop_name,
+      nearestUpstreamStopsAway: telemetry.nearest_upstream_stops_away,
+      medianDelaySec: telemetry.median_delay_sec,
+      upstreamMedianDelaySec: telemetry.upstream_median_delay_sec,
+      activeAlertsCount: telemetry.active_alerts.length
+    });
+  }
+
+  if (legSummaries.length === 0) {
+    return {
+      forwardEta: baselineForwardEta,
+      planMode: basePlanMode,
+      liveTelemetry: null
+    };
+  }
+
+  const totalLiveDelayAdjustmentSec = Math.min(
+    GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+    Math.max(0, rawSumDelaySec)
+  );
+
+  const liveTelemetry: PlanLiveTelemetrySummary = {
+    status: hasLiveStatus ? "live" : "no_vehicles",
+    feedTimestamp: new Date(newestFeedMs).toISOString(),
+    polledAt: new Date(newestPolledMs).toISOString(),
+    totalLiveDelayAdjustmentSec,
+    approachingVehicleCount,
+    activeVehicleCount,
+    activeAlertsCount: activeAlertHeaders.length,
+    activeAlertHeaders,
+    legs: legSummaries
+  };
+
+  if (totalLiveDelayAdjustmentSec === 0) {
+    return {
+      forwardEta: baselineForwardEta,
+      planMode: basePlanMode,
+      liveTelemetry
+    };
+  }
+
+  const scale = rawSumDelaySec > 0 ? totalLiveDelayAdjustmentSec / rawSumDelaySec : 0;
+  let remainingDelaySec = totalLiveDelayAdjustmentSec;
+  const allocatedDelaySecBySeq = new Map<number, number>();
+  const positiveSeqs = Array.from(rawLegDelaySecBySeq.entries()).filter(([, d]) => d > 0);
+  for (let i = 0; i < positiveSeqs.length; i += 1) {
+    const [seq, rawDelay] = positiveSeqs[i]!;
+    const allocated =
+      i === positiveSeqs.length - 1
+        ? remainingDelaySec
+        : Math.min(remainingDelaySec, Math.round(rawDelay * scale));
+    allocatedDelaySecBySeq.set(seq, allocated);
+    remainingDelaySec -= allocated;
+  }
+
+  let cumulativeShiftSec = 0;
+  const adjustedLegs: ForwardLegBreakdown[] = baselineForwardEta.legs.map((leg) => {
+    const legDelaySec = allocatedDelaySecBySeq.get(leg.seq) ?? 0;
+    const legDelayMin = legDelaySec / 60;
+    const startSec = leg.startSec + cumulativeShiftSec;
+    cumulativeShiftSec += legDelaySec;
+    const endSec = leg.endSec + cumulativeShiftSec;
+    const startParts = toForwardClockPartsSec(startSec);
+    const endParts = toForwardClockPartsSec(endSec);
+
+    if (legDelaySec === 0) {
+      return {
+        ...leg,
+        startSec,
+        endSec,
+        startClock: startParts.clock,
+        endClock: endParts.clock,
+        startDayOffset: startParts.dayOffset,
+        endDayOffset: endParts.dayOffset
+      };
+    }
+
+    return {
+      ...leg,
+      startSec,
+      endSec,
+      startClock: startParts.clock,
+      endClock: endParts.clock,
+      startDayOffset: startParts.dayOffset,
+      endDayOffset: endParts.dayOffset,
+      waitMeanMin: leg.waitMeanMin + legDelayMin,
+      totalLegMeanMin: leg.totalLegMeanMin + legDelayMin
+    };
+  });
+
+  const totalLiveDelayMin = totalLiveDelayAdjustmentSec / 60;
+  const shiftForwardClock = (
+    sec: number | null,
+    dayOffset: number
+  ): { normalizedSec: number | null; clock: string | null; dayOffset: number } => {
+    if (sec === null) {
+      return { normalizedSec: null, clock: null, dayOffset: 0 };
+    }
+    const raw = dayOffset * SECONDS_PER_DAY + sec + totalLiveDelayAdjustmentSec;
+    return toForwardClockPartsSec(raw);
+  };
+
+  const expectedParts = shiftForwardClock(
+    baselineForwardEta.expectedArrivalSec,
+    baselineForwardEta.expectedArrivalDayOffset
+  );
+  const bufferedParts = shiftForwardClock(
+    baselineForwardEta.bufferedArrivalSec,
+    baselineForwardEta.bufferedArrivalDayOffset
+  );
+  const safeParts = shiftForwardClock(
+    baselineForwardEta.safeArrivalSec,
+    baselineForwardEta.safeArrivalDayOffset
+  );
+
+  const adjustedForwardEta: ForwardEtaResult = {
+    ...baselineForwardEta,
+    expectedArrivalSec: expectedParts.normalizedSec,
+    expectedArrivalClock: expectedParts.clock,
+    expectedArrivalDayOffset: expectedParts.dayOffset,
+    bufferedArrivalSec: bufferedParts.normalizedSec,
+    bufferedArrivalClock: bufferedParts.clock,
+    bufferedArrivalDayOffset: bufferedParts.dayOffset,
+    safeArrivalSec: safeParts.normalizedSec,
+    safeArrivalClock: safeParts.clock,
+    safeArrivalDayOffset: safeParts.dayOffset,
+    totalExpectedMin: baselineForwardEta.totalExpectedMin + totalLiveDelayMin,
+    totalBudgetMin: baselineForwardEta.totalBudgetMin + totalLiveDelayMin,
+    legs: adjustedLegs
+  };
+
+  return {
+    forwardEta: adjustedForwardEta,
+    planMode: "live_adjusted",
+    liveTelemetry
+  };
+}
+
 function shouldRescheduleExactPendingRow(params: {
   existing: NotificationOutboxRow;
   plannedScheduledFor: Date;
@@ -863,11 +1232,21 @@ function shouldRescheduleExactPendingRow(params: {
   const prevPayload = params.existing.payload_json as Partial<NotificationAlertPayload>;
   const prevAlertFixedSec =
     typeof prevPayload.alertFixedSec === "number" ? prevPayload.alertFixedSec : null;
+  const prevScheduleMode: CommuteScheduleMode =
+    prevPayload.scheduleMode === "forward" ? "forward" : "backward";
+  const prevTargetDepartureSec =
+    typeof prevPayload.targetDepartureSec === "number" ? prevPayload.targetDepartureSec : null;
   const prevInactive = prevPayload.mode === "inactive_service";
   const nextInactive = params.planMode === "inactive_service";
 
+  const anchorChanged =
+    params.commute.schedule_mode === "forward"
+      ? prevTargetDepartureSec !== params.commute.target_departure_sec
+      : prevPayload.targetArrivalSec !== params.commute.target_arrival_sec;
+
   const configOrServiceChanged =
-    prevPayload.targetArrivalSec !== params.commute.target_arrival_sec ||
+    prevScheduleMode !== params.commute.schedule_mode ||
+    anchorChanged ||
     prevPayload.alertLeadMin !== params.commute.alert_lead_min ||
     prevAlertFixedSec !== params.commute.alert_fixed_sec ||
     prevInactive !== nextInactive;
@@ -919,13 +1298,20 @@ export async function runEvaluatorTick(
     overridesByUserId.set(row.user_id, list);
   }
 
+  const nextServiceDate = addDaysToIsoDate(serviceDate, 1);
   const defaultServiceDay = resolveServiceDay(serviceDate, []);
+  const defaultNextServiceDay = resolveServiceDay(nextServiceDate, []);
   const serviceDayByUserId = new Map<string, ServiceDayInfo>();
-  const distinctDayGroups = new Set<DayGroup>([defaultServiceDay.dayGroup]);
+  const distinctDayGroups = new Set<DayGroup>([
+    defaultServiceDay.dayGroup,
+    defaultNextServiceDay.dayGroup
+  ]);
   for (const [userId, userOverrides] of overridesByUserId.entries()) {
     const userServiceDay = resolveServiceDay(serviceDate, userOverrides);
+    const userNextServiceDay = resolveServiceDay(nextServiceDate, userOverrides);
     serviceDayByUserId.set(userId, userServiceDay);
     distinctDayGroups.add(userServiceDay.dayGroup);
+    distinctDayGroups.add(userNextServiceDay.dayGroup);
   }
 
   const ctx = await loadEvaluationContext(
@@ -958,13 +1344,23 @@ export async function runEvaluatorTick(
   const nowMs = now.getTime();
 
   // Pass 1: compute per-user deterministic baseline schedules and identify commutes inside pre-departure window.
-  interface EvaluatedBaselineCommute {
-    entry: CommuteWithLegs;
-    baselineSchedule: ScheduleResult;
-    targetArrivalUtc: Date;
-    baselineLeaveAt: Date;
-    inPreDepartureWindow: boolean;
-  }
+  type EvaluatedBaselineCommute =
+    | {
+        kind: "backward";
+        entry: CommuteWithLegs;
+        baselineSchedule: ScheduleResult;
+        targetArrivalUtc: Date;
+        baselineLeaveAt: Date;
+        inPreDepartureWindow: boolean;
+      }
+    | {
+        kind: "forward";
+        entry: CommuteWithLegs;
+        baselineForwardEta: ForwardEtaResult;
+        targetArrivalUtc: Date;
+        baselineLeaveAt: Date;
+        inPreDepartureWindow: boolean;
+      };
 
   const evaluatedCommutes: EvaluatedBaselineCommute[] = [];
   const windowRouteIds = new Set<string>();
@@ -987,6 +1383,59 @@ export async function runEvaluatorTick(
         userId: commute.user_id,
         commuteName: commute.name,
         reason: mappedLegsResult.reason
+      });
+      continue;
+    }
+
+    if (commute.schedule_mode === "forward" && commute.target_departure_sec !== null) {
+      const baselineForwardEta = computeForwardEta(
+        {
+          departureSec: commute.target_departure_sec,
+          serviceDate,
+          holidayOverrides: userOverrides,
+          legs: mappedLegsResult.legs,
+          safetyMarginMin: commute.safety_margin_min,
+          zSkew: Number(commute.z_skew)
+        },
+        profileMap,
+        calibrationMap
+      );
+
+      const baselineLeaveAt = bogotaServiceDateSecToUtcDate(
+        serviceDate,
+        commute.target_departure_sec,
+        0
+      );
+
+      const targetArrivalUtc =
+        baselineForwardEta.expectedArrivalSec !== null
+          ? bogotaServiceDateSecToUtcDate(
+              serviceDate,
+              baselineForwardEta.expectedArrivalSec,
+              baselineForwardEta.expectedArrivalDayOffset
+            )
+          : baselineLeaveAt;
+
+      const inPreDepartureWindow =
+        baselineForwardEta.mode !== "inactive_service" &&
+        baselineForwardEta.expectedArrivalSec !== null &&
+        isInsidePreDepartureWindow(now, baselineLeaveAt);
+
+      if (inPreDepartureWindow) {
+        for (const leg of entry.legs) {
+          if (leg.leg_type === "transit" && leg.route_id !== null) {
+            windowRouteIds.add(leg.route_id);
+          }
+        }
+      }
+
+      evaluatedCommutes.push({
+        kind: "forward",
+        entry,
+        baselineForwardEta,
+        targetArrivalUtc,
+        baselineLeaveAt,
+        inPreDepartureWindow
       });
       continue;
     }
@@ -1034,6 +1483,7 @@ export async function runEvaluatorTick(
     }
 
     evaluatedCommutes.push({
+      kind: "backward",
       entry,
       baselineSchedule,
       targetArrivalUtc,
@@ -1103,8 +1553,7 @@ export async function runEvaluatorTick(
 
   // Pass 2: apply live telemetry (if fresh inside window), persist plan, and reconcile outbox.
   for (const item of evaluatedCommutes) {
-    const { entry, baselineSchedule, targetArrivalUtc, baselineLeaveAt, inPreDepartureWindow } =
-      item;
+    const { entry, targetArrivalUtc, baselineLeaveAt, inPreDepartureWindow } = item;
     const { commute } = entry;
 
     const freshTelemetryByLegSeq = new Map<number, GtfsRtLegTelemetryRow>();
@@ -1135,16 +1584,59 @@ export async function runEvaluatorTick(
       }
     }
 
-    const applied = applyLiveTelemetryToSchedule({
-      baselineSchedule,
-      entry,
-      routesById: ctx.routesById,
-      freshTelemetryByLegSeq
-    });
+    let planMode: PlanMode;
+    let liveTelemetry: PlanLiveTelemetrySummary | null;
+    let computedLeaveAt: Date;
+    let breakdownPayload: JsonObject;
+    let evaluatedResult: ScheduleResult | ForwardEtaResult;
+    let forwardEtaApplied: ForwardEtaResult | null = null;
+    let backwardScheduleApplied: ScheduleResult | null = null;
 
-    const schedule = applied.schedule;
-    const planMode = applied.planMode;
-    const liveTelemetry = applied.liveTelemetry;
+    if (item.kind === "forward") {
+      const applied = applyLiveTelemetryToForwardEta({
+        baselineForwardEta: item.baselineForwardEta,
+        entry,
+        routesById: ctx.routesById,
+        freshTelemetryByLegSeq
+      });
+
+      forwardEtaApplied = applied.forwardEta;
+      evaluatedResult = applied.forwardEta;
+      planMode = applied.planMode;
+      liveTelemetry = applied.liveTelemetry;
+      computedLeaveAt = baselineLeaveAt;
+      breakdownPayload = (
+        liveTelemetry !== null
+          ? { ...applied.forwardEta, scheduleMode: "forward", liveTelemetry }
+          : { ...applied.forwardEta, scheduleMode: "forward" }
+      ) as unknown as JsonObject;
+    } else {
+      const applied = applyLiveTelemetryToSchedule({
+        baselineSchedule: item.baselineSchedule,
+        entry,
+        routesById: ctx.routesById,
+        freshTelemetryByLegSeq
+      });
+
+      backwardScheduleApplied = applied.schedule;
+      evaluatedResult = applied.schedule;
+      planMode = applied.planMode;
+      liveTelemetry = applied.liveTelemetry;
+      computedLeaveAt =
+        applied.schedule.mode === "inactive_service" || applied.schedule.recommendedLeaveSec === null
+          ? targetArrivalUtc
+          : liveTelemetry !== null && liveTelemetry.totalLiveDelayAdjustmentSec > 0
+            ? bogotaServiceDateSecToUtcDate(
+                serviceDate,
+                applied.schedule.recommendedLeaveSec,
+                applied.schedule.previousDayOffset
+              )
+            : baselineLeaveAt;
+      breakdownPayload =
+        liveTelemetry !== null
+          ? ({ ...applied.schedule, liveTelemetry } as unknown as JsonObject)
+          : (applied.schedule as unknown as JsonObject);
+    }
 
     if (liveTelemetry !== null) {
       liveTelemetryAppliedCount += 1;
@@ -1152,22 +1644,6 @@ export async function runEvaluatorTick(
     if (planMode === "live_adjusted") {
       liveAdjustedPlansCount += 1;
     }
-
-    const computedLeaveAt =
-      schedule.mode === "inactive_service" || schedule.recommendedLeaveSec === null
-        ? targetArrivalUtc
-        : liveTelemetry !== null && liveTelemetry.totalLiveDelayAdjustmentSec > 0
-          ? bogotaServiceDateSecToUtcDate(
-              serviceDate,
-              schedule.recommendedLeaveSec,
-              schedule.previousDayOffset
-            )
-          : baselineLeaveAt;
-
-    const breakdownPayload: JsonObject =
-      liveTelemetry !== null
-        ? ({ ...schedule, liveTelemetry } as unknown as JsonObject)
-        : (schedule as unknown as JsonObject);
 
     const upsertedPlan = await upsertCommutePlanToday(deps.sql, {
       userId: commute.user_id,
@@ -1212,7 +1688,7 @@ export async function runEvaluatorTick(
       serviceDate,
       targetArrivalUtc,
       computedLeaveAt,
-      schedule,
+      schedule: evaluatedResult,
       alertLeadMin: commute.alert_lead_min,
       alertFixedSec: commute.alert_fixed_sec
     });
@@ -1262,18 +1738,32 @@ export async function runEvaluatorTick(
           planned.stage,
           channel.id
         );
-        const payload = buildAlertPayload(
-          upsertedPlan.id,
-          commute.id,
-          commute.name,
-          serviceDate,
-          planned.stage,
-          planMode,
-          schedule,
-          entry,
-          ctx.routesById,
-          liveTelemetry
-        );
+        const payload =
+          forwardEtaApplied !== null
+            ? buildForwardAlertPayload(
+                upsertedPlan.id,
+                commute.id,
+                commute.name,
+                serviceDate,
+                planned.stage,
+                planMode,
+                forwardEtaApplied,
+                entry,
+                ctx.routesById,
+                liveTelemetry
+              )
+            : buildAlertPayload(
+                upsertedPlan.id,
+                commute.id,
+                commute.name,
+                serviceDate,
+                planned.stage,
+                planMode,
+                backwardScheduleApplied!,
+                entry,
+                ctx.routesById,
+                liveTelemetry
+              );
 
         const exactPending = pendingByDedupeKey.get(dedupeKey);
         if (exactPending) {

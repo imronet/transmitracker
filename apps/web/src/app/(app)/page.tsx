@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   computeBackwardSchedule,
+  computeForwardEta,
   formatLocalClock,
   resolveServiceDay,
   toBogotaDateParts,
+  type ForwardEtaResult,
   type ScheduleResult
 } from "@transmitracker/core";
 import {
@@ -16,7 +18,7 @@ import {
   type LinkedTelegramChannelInfo
 } from "@/components/telegram-pairing-panel";
 import { requireAuthorizedUser } from "@/lib/auth";
-import { secondsToClock } from "@/lib/commutes";
+import { resolveCommuteAnchorSec, secondsToClock } from "@/lib/commutes";
 import {
   deriveCommuteLiveTelemetry,
   type GtfsRtLegTelemetryRecord
@@ -36,6 +38,7 @@ import {
   buildProfileLookupRecord,
   buildSchedulerLegsFromRecords,
   isCommuteActiveOnDay,
+  parsePersistedForwardEtaResult,
   parsePersistedScheduleResult,
   type CommutePlanCommuteRecord,
   type CommutePlanLegRecord,
@@ -96,13 +99,14 @@ export default async function OverviewPage() {
 
   const now = new Date();
   const bogotaNow = toBogotaDateParts(now);
+  const bogotaTomorrow = toBogotaDateParts(new Date(now.getTime() + 86_400_000));
   const supabase = await createSupabaseServerClient();
 
   const [commutesRes, legsRes, plansRes, channelsRes, overridesRes] = await Promise.all([
     supabase
       .from("commutes")
       .select(
-        "id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled"
+        "id, name, schedule_mode, target_arrival_sec, target_departure_sec, active_days_mask, safety_margin_min, z_skew, enabled"
       )
       .order("enabled", { ascending: false })
       .order("target_arrival_sec", { ascending: true })
@@ -129,10 +133,19 @@ export default async function OverviewPage() {
     supabase
       .from("holiday_overrides")
       .select("holiday_date, is_holiday, reason, ciclovia_override")
-      .eq("holiday_date", bogotaNow.isoDate)
+      .in("holiday_date", [bogotaNow.isoDate, bogotaTomorrow.isoDate])
   ]);
 
-  const commutes = (commutesRes.data ?? []) as CommutePlanCommuteRecord[];
+  const commutes = ((commutesRes.data ?? []) as CommutePlanCommuteRecord[]).sort((a, b) => {
+    if (a.enabled !== b.enabled) {
+      return a.enabled ? -1 : 1;
+    }
+    const anchorDiff = resolveCommuteAnchorSec(a) - resolveCommuteAnchorSec(b);
+    if (anchorDiff !== 0) {
+      return anchorDiff;
+    }
+    return a.name.localeCompare(b.name);
+  });
   const enabledCommutes = commutes.filter((c) => c.enabled);
   const allLegs = (legsRes.data ?? []) as CommutePlanLegRecord[];
 
@@ -143,6 +156,8 @@ export default async function OverviewPage() {
     (overridesRes.data ?? []) as HolidayOverrideRecord[]
   );
   const serviceDay = resolveServiceDay(bogotaNow.isoDate, holidayOverrides);
+  const nextServiceDay = resolveServiceDay(bogotaTomorrow.isoDate, holidayOverrides);
+  const activeDayGroups = Array.from(new Set([serviceDay.dayGroup, nextServiceDay.dayGroup]));
 
   // Load referenced routes, stops, today's day_group profiles, and leg calibration states
   // for enabled commutes so we can render full stop names and live previews.
@@ -196,7 +211,7 @@ export default async function OverviewPage() {
           .select(
             "route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket, sched_headway_min, sched_runtime_min, first_dep_sec, last_dep_sec, operates"
           )
-          .eq("day_group", serviceDay.dayGroup)
+          .in("day_group", activeDayGroups)
           .in("route_id", routeIdList)
       : Promise.resolve({ data: [] as RouteLegProfileRecord[] }),
     transitLegIds.length > 0
@@ -205,7 +220,7 @@ export default async function OverviewPage() {
           .select(
             "leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min, updated_at"
           )
-          .eq("day_group", serviceDay.dayGroup)
+          .in("day_group", activeDayGroups)
           .in("leg_id", transitLegIds)
       : Promise.resolve({ data: [] as LegCalibrationStateRecord[] }),
     routeIdList.length > 0
@@ -242,19 +257,27 @@ export default async function OverviewPage() {
   // Assemble Today's Departure Plan cards cleanly (raw worker timestamps stay in /admin)
   const todayPlanCards: DeparturePlanCardProps[] = enabledCommutes.map((commute, idx) => {
     const activeToday = isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek);
+    const isForward =
+      commute.schedule_mode === "forward" &&
+      typeof commute.target_departure_sec === "number";
+    const scheduleMode = isForward ? "forward" : "backward";
     const targetArrivalClock = secondsToClock(commute.target_arrival_sec);
+    const targetDepartureClock = isForward ? secondsToClock(commute.target_departure_sec!) : null;
     const activeDaysSummary = formatActiveDaysSummaryLocalized(commute.active_days_mask, locale);
 
     if (!activeToday) {
       return {
         commuteId: commute.id,
         commuteName: commute.name,
+        scheduleMode,
         targetArrivalClock,
+        targetDepartureClock,
         activeDaysSummary,
         source: "not_scheduled",
         persistedMode: null,
         updatedAtLabel: null,
         schedule: null,
+        forwardEta: null,
         stopNamesById,
         defaultExpanded: false
       };
@@ -262,28 +285,60 @@ export default async function OverviewPage() {
 
     const persistedPlan = planByCommuteId.get(commute.id);
     if (persistedPlan) {
-      const parsedBreakdown = parsePersistedScheduleResult(persistedPlan.breakdown_json);
-      if (parsedBreakdown) {
-        const liveTelemetry = deriveCommuteLiveTelemetry({
-          schedule: parsedBreakdown,
-          isScheduledToday: true,
-          now,
-          nowSecOfDay: bogotaNow.secondsOfDay,
-          telemetryRows: liveTelemetryRows
-        });
-        return {
-          commuteId: commute.id,
-          commuteName: commute.name,
-          targetArrivalClock,
-          activeDaysSummary,
-          source: "worker_plan",
-          persistedMode: persistedPlan.mode,
-          updatedAtLabel: null,
-          schedule: parsedBreakdown,
-          stopNamesById,
-          liveTelemetry,
-          defaultExpanded: idx === 0
-        };
+      if (isForward) {
+        const parsedForward = parsePersistedForwardEtaResult(persistedPlan.breakdown_json);
+        if (parsedForward) {
+          const liveTelemetry = deriveCommuteLiveTelemetry({
+            schedule: parsedForward,
+            isScheduledToday: true,
+            now,
+            nowSecOfDay: bogotaNow.secondsOfDay,
+            telemetryRows: liveTelemetryRows
+          });
+          return {
+            commuteId: commute.id,
+            commuteName: commute.name,
+            scheduleMode: "forward",
+            targetArrivalClock,
+            targetDepartureClock,
+            activeDaysSummary,
+            source: "worker_plan",
+            persistedMode: persistedPlan.mode,
+            updatedAtLabel: null,
+            schedule: null,
+            forwardEta: parsedForward,
+            stopNamesById,
+            liveTelemetry,
+            defaultExpanded: idx === 0
+          };
+        }
+      } else {
+        const parsedBreakdown = parsePersistedScheduleResult(persistedPlan.breakdown_json);
+        if (parsedBreakdown) {
+          const liveTelemetry = deriveCommuteLiveTelemetry({
+            schedule: parsedBreakdown,
+            isScheduledToday: true,
+            now,
+            nowSecOfDay: bogotaNow.secondsOfDay,
+            telemetryRows: liveTelemetryRows
+          });
+          return {
+            commuteId: commute.id,
+            commuteName: commute.name,
+            scheduleMode: "backward",
+            targetArrivalClock,
+            targetDepartureClock: null,
+            activeDaysSummary,
+            source: "worker_plan",
+            persistedMode: persistedPlan.mode,
+            updatedAtLabel: null,
+            schedule: parsedBreakdown,
+            forwardEta: null,
+            stopNamesById,
+            liveTelemetry,
+            defaultExpanded: idx === 0
+          };
+        }
       }
     }
 
@@ -293,15 +348,78 @@ export default async function OverviewPage() {
       return {
         commuteId: commute.id,
         commuteName: commute.name,
+        scheduleMode,
         targetArrivalClock,
+        targetDepartureClock,
         activeDaysSummary,
         source: "incomplete",
         persistedMode: null,
         updatedAtLabel: null,
         schedule: null,
+        forwardEta: null,
         stopNamesById,
         errorMessage: mapped.reason,
         defaultExpanded: false
+      };
+    }
+
+    if (isForward) {
+      let previewForwardEta: ForwardEtaResult;
+      try {
+        previewForwardEta = computeForwardEta(
+          {
+            departureSec: commute.target_departure_sec!,
+            serviceDate: bogotaNow.isoDate,
+            holidayOverrides,
+            legs: mapped.legs,
+            safetyMarginMin: commute.safety_margin_min,
+            zSkew: Number(commute.z_skew)
+          },
+          profileLookup,
+          calibrationLookup
+        );
+      } catch {
+        return {
+          commuteId: commute.id,
+          commuteName: commute.name,
+          scheduleMode: "forward",
+          targetArrivalClock,
+          targetDepartureClock,
+          activeDaysSummary,
+          source: "incomplete",
+          persistedMode: null,
+          updatedAtLabel: null,
+          schedule: null,
+          forwardEta: null,
+          stopNamesById,
+          errorMessage: t("overview.livePreviewError"),
+          defaultExpanded: false
+        };
+      }
+
+      const liveTelemetry = deriveCommuteLiveTelemetry({
+        schedule: previewForwardEta,
+        isScheduledToday: true,
+        now,
+        nowSecOfDay: bogotaNow.secondsOfDay,
+        telemetryRows: liveTelemetryRows
+      });
+
+      return {
+        commuteId: commute.id,
+        commuteName: commute.name,
+        scheduleMode: "forward",
+        targetArrivalClock,
+        targetDepartureClock,
+        activeDaysSummary,
+        source: "live_preview",
+        persistedMode: null,
+        updatedAtLabel: null,
+        schedule: null,
+        forwardEta: previewForwardEta,
+        stopNamesById,
+        liveTelemetry,
+        defaultExpanded: idx === 0
       };
     }
 
@@ -323,12 +441,15 @@ export default async function OverviewPage() {
       return {
         commuteId: commute.id,
         commuteName: commute.name,
+        scheduleMode: "backward",
         targetArrivalClock,
+        targetDepartureClock: null,
         activeDaysSummary,
         source: "incomplete",
         persistedMode: null,
         updatedAtLabel: null,
         schedule: null,
+        forwardEta: null,
         stopNamesById,
         errorMessage: t("overview.livePreviewError"),
         defaultExpanded: false
@@ -346,12 +467,15 @@ export default async function OverviewPage() {
     return {
       commuteId: commute.id,
       commuteName: commute.name,
+      scheduleMode: "backward",
       targetArrivalClock,
+      targetDepartureClock: null,
       activeDaysSummary,
       source: "live_preview",
       persistedMode: null,
       updatedAtLabel: null,
       schedule: previewSchedule,
+      forwardEta: null,
       stopNamesById,
       liveTelemetry,
       defaultExpanded: idx === 0
