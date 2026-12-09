@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireAuthorizedOwnerApi } from "@/lib/auth";
+import { requireAuthorizedUserApi } from "@/lib/auth";
 import {
   CommutePayloadSchema,
   validateTransitLegStopOrder,
@@ -42,7 +42,7 @@ interface RoutePatternRowRecord {
 export async function saveCommuteAction(
   input: CommutePayloadInput
 ): Promise<SaveCommuteActionResult> {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return {
       ok: false,
@@ -191,7 +191,7 @@ export async function toggleCommuteEnabledAction(
   commuteId: string,
   enabled: boolean
 ): Promise<MutateCommuteActionResult> {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -231,7 +231,7 @@ export async function toggleCommuteEnabledAction(
 export async function deleteCommuteAction(
   commuteId: string
 ): Promise<MutateCommuteActionResult> {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }

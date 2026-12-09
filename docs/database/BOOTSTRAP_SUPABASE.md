@@ -1,6 +1,6 @@
 # Supabase Bootstrap Guide (Plane 2)
 
-This guide explains how to initialize the TransMiTracker database on Supabase Postgres Free (500 MB storage cap) and authorize the single owner account.
+This guide explains how to initialize the TransMiTracker database on Supabase Postgres Free (500 MB storage cap), authorize the primary owner account, and manage multi-tenant member accounts with strict Row-Level Security (RLS).
 
 ## 1. Prerequisites
 
@@ -20,6 +20,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 6. `supabase/migrations/0006_commute_builder_and_grants.sql`
 7. `supabase/migrations/0007_commute_alert_timing.sql`
 8. `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`
+9. `supabase/migrations/0009_multi_tenant_rls.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -40,12 +41,19 @@ supabase db push
 7. Paste and execute the full contents of `supabase/migrations/0006_commute_builder_and_grants.sql`.
 8. Paste and execute the full contents of `supabase/migrations/0007_commute_alert_timing.sql`.
 9. Paste and execute the full contents of `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`.
+10. Paste and execute the full contents of `supabase/migrations/0009_multi_tenant_rls.sql`.
 
-## 3. Authorize the Single Owner Account
+## 3. Authorize the Owner and Optional Member Accounts
 
-All tables in `public` are protected by Row-Level Security (RLS) backed by `app_private.is_authorized_owner()`. Until an active account is registered in `app_private.authorized_accounts`, every `anon` and `authenticated` request returns zero rows and cannot write.
+All tables in `public` are protected by PostgreSQL double-gate security (least-privilege `GRANT`s + Row-Level Security backed by `app_private.is_authorized_user()` and `app_private.is_owner()`).
 
-Run the following SQL as `postgres` in the Supabase SQL Editor, replacing the placeholder email with your real Supabase Auth email:
+- **Shared global tables** (`gtfs_snapshots`, `tracked_routes`, `tracked_stops`, `tracked_route_patterns`, `route_leg_profiles`, `gtfsrt_leg_telemetry`): read-only (`SELECT`) for all active authorized users (`owner` and `member`).
+- **Per-user tables** (`commutes`, `commute_legs`, `holiday_overrides`, `notification_channels`, `commute_plans_today`, `trip_checkins`, `leg_observations`, `leg_calibration_state`, `notification_outbox`): strictly isolated per `user_id = auth.uid()`.
+- **Ops telemetry** (`worker_heartbeats`): read-only (`SELECT`) strictly for active `owner` accounts.
+
+When upgrading an existing single-owner database, migration `0009_multi_tenant_rls.sql` automatically backfills `user_id` on all existing rows from `app_private.authorized_accounts` / `auth.users` and seeds `public.authorized_users` with `role = 'owner'` without losing any commutes or EWMA/MAD calibration state.
+
+For a fresh deployment, authorize your primary owner email in `app_private.authorized_accounts` (auto-binds into `public.authorized_users` on first Google OAuth login via `public.ensure_authorized_user_binding()`) or insert directly into `public.authorized_users` once the user exists in `auth.users`:
 
 ```sql
 INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -55,12 +63,24 @@ ON CONFLICT (email) DO UPDATE SET
   active = true;
 ```
 
-To temporarily revoke access without deleting the record:
+To register or update a member account directly in `public.authorized_users` (using their `auth.users.id` UUID):
 
 ```sql
-UPDATE app_private.authorized_accounts
-SET active = false
-WHERE email = 'owner@example.com';
+INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+VALUES ('<SUPABASE-AUTH-USER-UUID>', 'member@example.com', 'member', 'active', 5)
+ON CONFLICT (user_id) DO UPDATE SET
+  role = EXCLUDED.role,
+  status = EXCLUDED.status,
+  max_commutes = EXCLUDED.max_commutes,
+  updated_at = now();
+```
+
+To temporarily suspend an account without deleting their data:
+
+```sql
+UPDATE public.authorized_users
+SET status = 'suspended', updated_at = now()
+WHERE email = 'member@example.com';
 ```
 
 ## 4. Verify Pooler Connection Profiles
@@ -75,7 +95,7 @@ Configure your runtime environment variables (see `.env.example`):
 Run the following checks in the SQL Editor (as `postgres`) after applying migrations:
 
 ```sql
--- Confirm RLS is enabled on all 16 public tables
+-- Confirm RLS is enabled on all 17 public tables (including authorized_users from 0009)
 SELECT tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'public'
@@ -87,11 +107,15 @@ FROM pg_indexes
 WHERE schemaname = 'public'
   AND tablename = 'notification_outbox';
 
--- Confirm whoami and atomic commute save RPCs exist with expected security types
+-- Confirm whoami, binding, and atomic commute save RPCs exist with expected security types
 SELECT routine_schema, routine_name, security_type
 FROM information_schema.routines
 WHERE routine_schema = 'public'
-  AND routine_name IN ('is_current_user_authorized', 'save_commute_with_legs')
+  AND routine_name IN (
+    'is_current_user_authorized',
+    'ensure_authorized_user_binding',
+    'save_commute_with_legs'
+  )
 ORDER BY routine_name;
 
 -- Confirm per-commute alert timing columns exist on public.commutes (0007)

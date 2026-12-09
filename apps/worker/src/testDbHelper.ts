@@ -110,6 +110,9 @@ export function createPgliteSqlAdapter(db: PGlite): DbSql {
   return wrapRunner(db, false);
 }
 
+export const DEFAULT_TEST_OWNER_ID = "11111111-1111-4111-8111-111111111111";
+export const DEFAULT_TEST_OWNER_EMAIL = "owner@example.test";
+
 export async function createWorkerTestDb(): Promise<{ db: PGlite; sql: DbSql }> {
   const db = new PGlite();
   await db.exec(SUPABASE_TEST_HARNESS_SQL);
@@ -121,10 +124,17 @@ export async function createWorkerTestDb(): Promise<{ db: PGlite; sql: DbSql }> 
     "0005_whoami_rpc.sql",
     "0006_commute_builder_and_grants.sql",
     "0007_commute_alert_timing.sql",
-    "0008_gtfsrt_leg_telemetry.sql"
+    "0008_gtfsrt_leg_telemetry.sql",
+    "0009_multi_tenant_rls.sql"
   ]) {
     const migrationSql = await readFile(path.join(MIGRATIONS_DIR, fileName), "utf8");
     await db.exec(migrationSql);
   }
+  await db.query(
+    `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+     VALUES ($1::uuid, $2, 'owner', 'active', 20)
+     ON CONFLICT (user_id) DO NOTHING`,
+    [DEFAULT_TEST_OWNER_ID, DEFAULT_TEST_OWNER_EMAIL]
+  );
   return { db, sql: createPgliteSqlAdapter(db) };
 }

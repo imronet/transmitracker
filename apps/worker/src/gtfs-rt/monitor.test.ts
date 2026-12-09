@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import GtfsRealtimeBindings from "gtfs-realtime-bindings";
 import type { PGlite } from "@electric-sql/pglite";
 import type { DbSql } from "@transmitracker/db";
-import { createWorkerTestDb } from "../testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import {
   GTFSRT_MONITOR_WORKER_NAME,
   computeBoundedLiveDelayAdjustmentSec,
@@ -613,17 +613,18 @@ describe("GTFS-RT Pre-Departure Live Monitor (US-017)", () => {
       }
       // Commute arriving 08:00 COT (28800s) -> deterministic leave ~07:15 COT (12:15Z)
       const commuteRes = await db.query<{ id: string }>(
-        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-         VALUES ('Office B11', 28800, 62, 5, 1.40, true)
-         RETURNING id`
+        `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+         VALUES ($1::uuid, 'Office B11', 28800, 62, 5, 1.40, true)
+         RETURNING id`,
+        [DEFAULT_TEST_OWNER_ID]
       );
       const commuteId = commuteRes.rows[0]!.id;
       await db.query(
-        `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+        `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
          VALUES
-           ($1, 1, 'walk', NULL, NULL, NULL, 5.0),
-           ($1, 2, 'transit', 'R-B11', 'S3', 'S4', 20.0)`,
-        [commuteId]
+           ($2::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5.0),
+           ($2::uuid, $1, 2, 'transit', 'R-B11', 'S3', 'S4', 20.0)`,
+        [commuteId, DEFAULT_TEST_OWNER_ID]
       );
     });
 

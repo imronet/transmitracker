@@ -8,7 +8,7 @@ import {
   getMissingTransitLegTargets,
   type DbSql
 } from "@transmitracker/db";
-import { createWorkerTestDb } from "../testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import { DEFAULT_MANIFEST_URL, validateZipFile } from "./downloader.js";
 import {
   DEFAULT_GTFS_CACHE_DIR,
@@ -183,14 +183,15 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
 
     // Run 4: User adds a commute leg on R-HK635 -> forceRecomputeProfiles recomputes from DB targets
     const commuteRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-       VALUES ('Zonal Morning', 32400, 31)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+       VALUES ($1::uuid, 'Zonal Morning', 32400, 31)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 1, 'transit', 'R-HK635', 'S1', 'S2', 30)`,
-      [commuteRes.rows[0]?.id]
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 1, 'transit', 'R-HK635', 'S1', 'S2', 30)`,
+      [commuteRes.rows[0]?.id, DEFAULT_TEST_OWNER_ID]
     );
 
     fetchCalls = 0;
@@ -464,23 +465,25 @@ describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () =>
       //    - Enabled commute with walk + R-B11 (already has profiles) + R-HK635 (missing!)
       //    - Disabled commute with R-GHOST (should be ignored by missing-profile detection!)
       const enabledCommute = await setup.db.query<{ id: string }>(
-        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
-         VALUES ('Morning Work', 32400, 62, true)
-         RETURNING id`
+        `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, enabled)
+         VALUES ($1::uuid, 'Morning Work', 32400, 62, true)
+         RETURNING id`,
+        [DEFAULT_TEST_OWNER_ID]
       );
       const disabledCommute = await setup.db.query<{ id: string }>(
-        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
-         VALUES ('Disabled Commute', 32400, 62, false)
-         RETURNING id`
+        `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, enabled)
+         VALUES ($1::uuid, 'Disabled Commute', 32400, 62, false)
+         RETURNING id`,
+        [DEFAULT_TEST_OWNER_ID]
       );
       await setup.db.query(
-        `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+        `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
          VALUES
-           ($1, 1, 'walk', NULL, NULL, NULL, 5),
-           ($1, 2, 'transit', 'R-B11', 'S1', 'S2', 20),
-           ($1, 3, 'transit', 'R-HK635', 'S1', 'S2', 30),
-           ($2, 1, 'transit', 'R-GHOST', 'S1', 'S2', 25)`,
-        [enabledCommute.rows[0]?.id, disabledCommute.rows[0]?.id]
+           ($3::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5),
+           ($3::uuid, $1, 2, 'transit', 'R-B11', 'S1', 'S2', 20),
+           ($3::uuid, $1, 3, 'transit', 'R-HK635', 'S1', 'S2', 30),
+           ($3::uuid, $2, 1, 'transit', 'R-GHOST', 'S1', 'S2', 25)`,
+        [enabledCommute.rows[0]?.id, disabledCommute.rows[0]?.id, DEFAULT_TEST_OWNER_ID]
       );
 
       // Verify missing-profile detection returns strictly R-HK635 (ignores R-B11, walk, and disabled R-GHOST)

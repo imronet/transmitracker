@@ -46,8 +46,11 @@
 - **US-024** `[Done]`: Installable PWA Web App Manifest (`manifest.ts`), Mythic Signal 02 app icons (`192x192`, `512x512`, `512x512` maskable, `180x180` Apple touch icon, `icon.svg`), iOS standalone metadata and safe-area polish, and public asset bypass verification.
 - **US-025** `[Done]`: Bilingual Open Source documentation (`README.md` / `README.en.md`, `PRIVACY.md` / `PRIVACY.en.md`, `SECURITY.md`, `CONTRIBUTING.md`, MIT `LICENSE`), public `/privacy` web route with ES/EN i18n parity and Mythic Signal 02 theming, login/shell legal links, and anti-PII hygiene tests.
 
+## Sprint 7 - Multi-Tenant Security & Shared GTFS Architecture
+
+- **US-021** `[Done]`: Multi-tenant `user_id` isolation across all per-user tables (`0009_multi_tenant_rls.sql`), `public.authorized_users` directory (`owner`/`member` roles, status, `max_commutes` quota), zero-loss legacy owner backfill, per-user RLS + double-gate grants, shared global GTFS catalog and live telemetry, RLS-scoped web auth helpers (`requireAuthorizedUser`, `requireOwner`), and strict multi-user worker evaluation and Telegram `chat_id -> user_id` isolation.
+
 ## Future / Icebox (Out of Current Scope)
 
 - **US-017** `[Icebox]`: Declarative Web Push subscription management and fallback delivery channel.
 - **US-018** `[Icebox]`: Worker observability, container healthchecks, Docker Compose setup, and operational runbook.
-- **US-021** `[Icebox]`: GTFS-RT real-time vehicle position/trip update integration (deferred until deterministic static pipeline and SPIKE-001 are validated).

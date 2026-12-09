@@ -12,7 +12,7 @@ import {
   type DeparturePlanCardProps
 } from "@/components/departure-plan-card";
 import { TelegramPairingPanel } from "@/components/telegram-pairing-panel";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import { secondsToClock } from "@/lib/commutes";
 import {
   deriveCommuteLiveTelemetry,
@@ -142,7 +142,7 @@ function dayGroupLabel(dayGroup: string, t: Translator): string {
 }
 
 export default async function OverviewPage() {
-  await requireAuthorizedOwner();
+  const { isOwner } = await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 
@@ -172,10 +172,12 @@ export default async function OverviewPage() {
     supabase.from("tracked_routes").select("*", { count: "exact", head: true }),
     supabase.from("tracked_stops").select("*", { count: "exact", head: true }),
     supabase.from("tracked_route_patterns").select("*", { count: "exact", head: true }),
-    supabase
-      .from("worker_heartbeats")
-      .select("worker_name, last_seen_at, gtfs_rt_live, gtfs_version")
-      .order("worker_name", { ascending: true }),
+    isOwner
+      ? supabase
+          .from("worker_heartbeats")
+          .select("worker_name, last_seen_at, gtfs_rt_live, gtfs_version")
+          .order("worker_name", { ascending: true })
+      : Promise.resolve({ data: [] as WorkerHeartbeatRecord[] }),
     supabase
       .from("commutes")
       .select(
@@ -718,61 +720,63 @@ export default async function OverviewPage() {
         </section>
       </div>
 
-      {/* Worker Health Card */}
-      <section className="rounded-xl border border-line bg-surface p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              {t("overview.workerHealthTitle")}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted">
-              {t("overview.workerHealthSubtitle")}
-            </p>
-          </div>
-          <span className="font-mono text-xs tabular-nums text-muted">
-            {t("overview.workersLive", {
-              healthy: healthyWorkersCount,
-              total: workerRows.length
-            })}
-          </span>
-        </div>
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {workerRows.map(({ spec, row, classification }) => (
-            <div
-              key={spec.workerName}
-              className="rounded-lg border border-line bg-subtle p-3.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate font-mono text-xs font-medium text-ink-strong">
-                    {spec.workerName}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-faint">
-                    {spec.label} / {spec.cadenceLabel}
-                  </p>
-                </div>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${workerBadgeClasses(classification.status)}`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 rounded-full ${workerDotClasses(classification.status)}`}
-                  />
-                  {workerStatusLabel(classification.status, t)}
-                </span>
-              </div>
-
-              <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[11px] tabular-nums text-muted">
-                <span>{classification.ageLabel}</span>
-                <span className="text-faint">
-                  {row ? formatBogotaTimestamp(row.last_seen_at) : t("overview.noHeartbeat")}
-                </span>
-              </div>
+      {/* Worker Health Card (owner-only ops telemetry) */}
+      {isOwner ? (
+        <section className="rounded-xl border border-line bg-surface p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
+                {t("overview.workerHealthTitle")}
+              </h2>
+              <p className="mt-0.5 text-xs text-muted">
+                {t("overview.workerHealthSubtitle")}
+              </p>
             </div>
-          ))}
-        </div>
-      </section>
+            <span className="font-mono text-xs tabular-nums text-muted">
+              {t("overview.workersLive", {
+                healthy: healthyWorkersCount,
+                total: workerRows.length
+              })}
+            </span>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {workerRows.map(({ spec, row, classification }) => (
+              <div
+                key={spec.workerName}
+                className="rounded-lg border border-line bg-subtle p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-xs font-medium text-ink-strong">
+                      {spec.workerName}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-faint">
+                      {spec.label} / {spec.cadenceLabel}
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${workerBadgeClasses(classification.status)}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${workerDotClasses(classification.status)}`}
+                    />
+                    {workerStatusLabel(classification.status, t)}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between border-t border-line-subtle pt-2.5 font-mono text-[11px] tabular-nums text-muted">
+                  <span>{classification.ageLabel}</span>
+                  <span className="text-faint">
+                    {row ? formatBogotaTimestamp(row.last_seen_at) : t("overview.noHeartbeat")}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {/* Notification Channels Card */}
       <section className="rounded-xl border border-line bg-surface p-5">

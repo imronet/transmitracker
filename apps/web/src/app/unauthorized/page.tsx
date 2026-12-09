@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { getOwnerAuthState } from "@/lib/auth";
+import { getAuthorizedUserState } from "@/lib/auth";
 import { createTranslator } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
 
@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function UnauthorizedPage() {
-  const [auth, locale] = await Promise.all([getOwnerAuthState(), getServerLocale()]);
+  const [auth, locale] = await Promise.all([getAuthorizedUserState(), getServerLocale()]);
   const t = createTranslator(locale);
 
   if (auth.status === "unauthenticated") {

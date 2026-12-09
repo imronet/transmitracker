@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { formatLocalClock, resolveServiceDay, toBogotaDateParts } from "@transmitracker/core";
 import { z } from "zod";
 import { PlanSimulator, type SimulatorCommuteOption } from "@/components/plan-simulator";
-import { requireAuthorizedOwner } from "@/lib/auth";
+import { requireAuthorizedUser } from "@/lib/auth";
 import { secondsToClock, zSkewToPreset } from "@/lib/commutes";
 import {
   createTranslator,
@@ -49,7 +49,7 @@ export default async function CommuteSimulatorPage({
     now?: string | string[];
   }>;
 }) {
-  await requireAuthorizedOwner();
+  await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 

@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { requireAuthorizedOwnerApi } from "@/lib/auth";
+import { requireAuthorizedUserApi } from "@/lib/auth";
 import {
   HolidayOverrideDateSchema,
   HolidayOverridePayloadSchema,
@@ -26,14 +26,14 @@ export type DeleteHolidayOverrideResult =
   | { ok: false; error: string };
 
 /**
- * Creates or updates a `public.holiday_overrides` row under single-owner RLS.
+ * Creates or updates a `public.holiday_overrides` row under per-user RLS.
  * When editing an existing row whose date changed, removes the previous date
  * after upserting the new date so no duplicate override remains.
  */
 export async function upsertHolidayOverrideAction(
   input: HolidayOverridePayloadInput
 ): Promise<UpsertHolidayOverrideResult> {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -57,7 +57,8 @@ export async function upsertHolidayOverrideAction(
   const data = parsed.data;
   const supabase = await createSupabaseServerClient();
 
-  const payload: HolidayOverrideRecord = {
+  const payload = {
+    user_id: auth.user.id,
     holiday_date: data.holidayDate,
     is_holiday: data.isHoliday,
     reason: data.reason,
@@ -66,7 +67,7 @@ export async function upsertHolidayOverrideAction(
 
   const { data: savedRow, error: upsertError } = await supabase
     .from("holiday_overrides")
-    .upsert(payload, { onConflict: "holiday_date" })
+    .upsert(payload, { onConflict: "user_id,holiday_date" })
     .select("holiday_date, is_holiday, reason, ciclovia_override")
     .maybeSingle<HolidayOverrideRecord>();
 
@@ -83,6 +84,7 @@ export async function upsertHolidayOverrideAction(
     const { error: cleanupError } = await supabase
       .from("holiday_overrides")
       .delete()
+      .eq("user_id", auth.user.id)
       .eq("holiday_date", data.originalHolidayDate);
 
     if (cleanupError) {
@@ -103,12 +105,12 @@ export async function upsertHolidayOverrideAction(
 }
 
 /**
- * Deletes a `public.holiday_overrides` row by `holiday_date` under single-owner RLS.
+ * Deletes a `public.holiday_overrides` row by `holiday_date` under per-user RLS.
  */
 export async function deleteHolidayOverrideAction(
   holidayDate: string
 ): Promise<DeleteHolidayOverrideResult> {
-  const auth = await requireAuthorizedOwnerApi();
+  const auth = await requireAuthorizedUserApi();
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -125,6 +127,7 @@ export async function deleteHolidayOverrideAction(
   const { data, error } = await supabase
     .from("holiday_overrides")
     .delete()
+    .eq("user_id", auth.user.id)
     .eq("holiday_date", parsedDate.data)
     .select("holiday_date")
     .maybeSingle<{ holiday_date: string }>();

@@ -29,19 +29,23 @@ import {
   loadEvaluationContext,
   reschedulePendingOutboxRow,
   upsertCommutePlanToday,
-  upsertWorkerHeartbeat,
-  type CommuteWithLegs,
-  type DbSql,
-  type GtfsRtLegTelemetryRow,
-  type GtfsRtTelemetryKey,
-  type GtfsRtTelemetryStatus,
-  type JsonObject,
-  type LegCalibrationStateRow,
-  type NotificationOutboxRow,
-  type PlanMode,
-  type RouteLegProfileRow,
-  type TrackedRouteInfo,
-  type TrackedRoutePatternRow
+  upsertWorkerHeartbeat
+} from "@transmitracker/db";
+import type {
+  CommuteWithLegs,
+  DayGroup,
+  DbSql,
+  GtfsRtLegTelemetryRow,
+  GtfsRtTelemetryKey,
+  GtfsRtTelemetryStatus,
+  JsonObject,
+  LegCalibrationStateRow,
+  NotificationChannelRow,
+  NotificationOutboxRow,
+  PlanMode,
+  RouteLegProfileRow,
+  TrackedRouteInfo,
+  TrackedRoutePatternRow
 } from "@transmitracker/db";
 import {
   GTFSRT_MAX_ACTIVE_ALERTS,
@@ -879,17 +883,18 @@ function shouldRescheduleExactPendingRow(params: {
 }
 
 /**
- * Executes a single deterministic schedule evaluation tick:
+ * Executes a single multi-tenant deterministic schedule evaluation tick:
  * 1. Computes current Bogota date/time via `toBogotaDateParts(now)`.
- * 2. Resolves `ServiceDayInfo` via `resolveServiceDay(serviceDate, holidayOverrides)`.
- * 3. Loads evaluation context for `serviceDay.dayGroup`.
- * 4. For each enabled commute active on `serviceDay.dayOfWeek`:
- *    - Runs `computeBackwardSchedule()` from `@transmitracker/core`.
- *    - Upserts `public.commute_plans_today` (for `inactive_service`, stores target arrival
- *      timestamp as `computed_leave_at` since the column is NOT NULL and `breakdown_json`
- *      explicitly carries `mode: "inactive_service"` and `recommendedLeaveSec: null`).
- *    - Enqueues idempotent staged alerts (`t30`, `t10`, `t0`, or `inactive_service`)
- *      for every active and verified notification channel.
+ * 2. Loads per-user `holiday_overrides`, resolves each user's `ServiceDayInfo`,
+ *    and collects the distinct `dayGroup`s required across all active users.
+ * 3. Loads shared GTFS route/profile data alongside per-user commutes, calibration states,
+ *    and verified notification channels in one compact batch.
+ * 4. For each enabled commute active on its owner's `serviceDay.dayOfWeek`:
+ *    - Runs `computeBackwardSchedule()` using that user's own `holiday_overrides` and
+ *      `leg_calibration_state` plus the shared global `route_leg_profiles`.
+ *    - Upserts `public.commute_plans_today` stamped with `commute.user_id`.
+ *    - Enqueues idempotent staged alerts (`t30`, `t10`, `t0`, `scheduled`, or
+ *      `inactive_service`) strictly to THAT user's active & verified channels.
  * 5. Upserts `public.worker_heartbeats` for `worker_name = 'evaluator'`.
  */
 export async function runEvaluatorTick(
@@ -902,16 +907,40 @@ export async function runEvaluatorTick(
   const serviceDate = bogota.isoDate;
 
   const rawOverrides = await listHolidayOverrides(deps.sql);
-  const holidayOverrides: HolidayOverride[] = rawOverrides.map((row) => ({
-    holidayDate: row.holiday_date,
-    isHoliday: row.is_holiday,
-    reason: row.reason,
-    cicloviaOverride: row.ciclovia_override
-  }));
+  const overridesByUserId = new Map<string, HolidayOverride[]>();
+  for (const row of rawOverrides) {
+    const list = overridesByUserId.get(row.user_id) ?? [];
+    list.push({
+      holidayDate: row.holiday_date,
+      isHoliday: row.is_holiday,
+      reason: row.reason,
+      cicloviaOverride: row.ciclovia_override
+    });
+    overridesByUserId.set(row.user_id, list);
+  }
 
-  const serviceDay = resolveServiceDay(serviceDate, holidayOverrides);
-  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate);
+  const defaultServiceDay = resolveServiceDay(serviceDate, []);
+  const serviceDayByUserId = new Map<string, ServiceDayInfo>();
+  const distinctDayGroups = new Set<DayGroup>([defaultServiceDay.dayGroup]);
+  for (const [userId, userOverrides] of overridesByUserId.entries()) {
+    const userServiceDay = resolveServiceDay(serviceDate, userOverrides);
+    serviceDayByUserId.set(userId, userServiceDay);
+    distinctDayGroups.add(userServiceDay.dayGroup);
+  }
+
+  const ctx = await loadEvaluationContext(
+    deps.sql,
+    Array.from(distinctDayGroups),
+    serviceDate
+  );
   const skippedCommuteIds = new Set<string>(ctx.skippedCommuteIds);
+
+  const activeChannelsByUserId = new Map<string, NotificationChannelRow[]>();
+  for (const channel of ctx.activeChannels) {
+    const list = activeChannelsByUserId.get(channel.user_id) ?? [];
+    list.push(channel);
+    activeChannelsByUserId.set(channel.user_id, list);
+  }
 
   const profileMap = buildProfileSnapshotMap(ctx.legProfiles);
   const calibrationMap = buildCalibrationSnapshotMap(ctx.calibrationStates);
@@ -928,7 +957,7 @@ export async function runEvaluatorTick(
 
   const nowMs = now.getTime();
 
-  // Pass 1: compute deterministic baseline schedules and identify commutes inside pre-departure window.
+  // Pass 1: compute per-user deterministic baseline schedules and identify commutes inside pre-departure window.
   interface EvaluatedBaselineCommute {
     entry: CommuteWithLegs;
     baselineSchedule: ScheduleResult;
@@ -942,7 +971,10 @@ export async function runEvaluatorTick(
 
   for (const entry of ctx.commutes) {
     const { commute } = entry;
-    if (!isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek)) {
+    const userOverrides = overridesByUserId.get(commute.user_id) ?? [];
+    const userServiceDay = serviceDayByUserId.get(commute.user_id) ?? defaultServiceDay;
+
+    if (!isCommuteActiveOnDay(commute.active_days_mask, userServiceDay.dayOfWeek)) {
       continue;
     }
 
@@ -952,6 +984,7 @@ export async function runEvaluatorTick(
       skippedCommutesCount += 1;
       deps.logger?.warn("evaluator", "Skipping commute with incomplete leg definitions", {
         commuteId: commute.id,
+        userId: commute.user_id,
         commuteName: commute.name,
         reason: mappedLegsResult.reason
       });
@@ -962,7 +995,7 @@ export async function runEvaluatorTick(
       {
         targetArrivalSec: commute.target_arrival_sec,
         serviceDate,
-        holidayOverrides,
+        holidayOverrides: userOverrides,
         legs: mappedLegsResult.legs,
         safetyMarginMin: commute.safety_margin_min,
         zSkew: Number(commute.z_skew)
@@ -1137,6 +1170,7 @@ export async function runEvaluatorTick(
         : (schedule as unknown as JsonObject);
 
     const upsertedPlan = await upsertCommutePlanToday(deps.sql, {
+      userId: commute.user_id,
       commuteId: commute.id,
       serviceDate,
       computedLeaveAt,
@@ -1148,6 +1182,7 @@ export async function runEvaluatorTick(
     if (skippedCommuteIds.has(commute.id)) {
       deps.logger?.info("evaluator", "Skipping alerts for commute marked skipped today", {
         commuteId: commute.id,
+        userId: commute.user_id,
         planId: upsertedPlan.id,
         serviceDate
       });
@@ -1157,10 +1192,13 @@ export async function runEvaluatorTick(
     const pendingRows = await listPendingOutboxForCommuteDate(
       deps.sql,
       commute.id,
-      serviceDate
+      serviceDate,
+      commute.user_id
     );
 
-    if (ctx.activeChannels.length === 0) {
+    const userChannels = activeChannelsByUserId.get(commute.user_id) ?? [];
+
+    if (userChannels.length === 0) {
       if (pendingRows.length > 0) {
         await deletePendingOutboxRowsByIds(
           deps.sql,
@@ -1188,7 +1226,7 @@ export async function runEvaluatorTick(
 
     const retainedPendingIds = new Set<string>();
 
-    for (const channel of ctx.activeChannels) {
+    for (const channel of userChannels) {
       const channelPending = pendingByChannel.get(channel.id) ?? [];
       const pendingByDedupeKey = new Map<string, NotificationOutboxRow>();
       for (const row of channelPending) {
@@ -1307,6 +1345,7 @@ export async function runEvaluatorTick(
         if (dueNow) {
           notificationsEvaluatedCount += 1;
           const inserted = await enqueueNotification(deps.sql, {
+            userId: commute.user_id,
             dedupeKey,
             channelId: channel.id,
             payloadJson: payload as unknown as JsonObject,
@@ -1337,8 +1376,8 @@ export async function runEvaluatorTick(
     gtfsRtLive: liveTelemetryAppliedCount > 0,
     metaJson: {
       service_date: serviceDate,
-      day_group: serviceDay.dayGroup,
-      day_of_week: serviceDay.dayOfWeek,
+      day_group: defaultServiceDay.dayGroup,
+      day_of_week: defaultServiceDay.dayOfWeek,
       enabled_commutes: ctx.commutes.length,
       active_commutes: activeCommutesCount,
       plans_upserted: plansUpsertedCount,
@@ -1355,8 +1394,8 @@ export async function runEvaluatorTick(
 
   const summary: EvaluatorTickSummary = {
     serviceDate,
-    dayGroup: serviceDay.dayGroup,
-    dayOfWeek: serviceDay.dayOfWeek,
+    dayGroup: defaultServiceDay.dayGroup,
+    dayOfWeek: defaultServiceDay.dayOfWeek,
     enabledCommutesCount: ctx.commutes.length,
     activeCommutesCount,
     plansUpsertedCount,

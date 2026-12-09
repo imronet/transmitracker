@@ -37,6 +37,7 @@ export interface EvaluationContext {
 }
 
 export interface UpsertCommutePlanTodayInput {
+  userId?: string | undefined;
   commuteId: string;
   serviceDate: string;
   computedLeaveAt: Date;
@@ -45,28 +46,64 @@ export interface UpsertCommutePlanTodayInput {
 }
 
 /**
- * Lists all configured Colombia calendar holiday overrides ordered chronologically.
+ * Lists configured Colombia calendar holiday overrides ordered chronologically.
+ * When `userId` is provided, strictly scopes results to that user.
  */
-export async function listHolidayOverrides(sql: DbSql): Promise<HolidayOverrideRow[]> {
+export async function listHolidayOverrides(
+  sql: DbSql,
+  userId?: string
+): Promise<HolidayOverrideRow[]> {
+  if (userId !== undefined) {
+    return sql<HolidayOverrideRow[]>`
+      SELECT
+        user_id,
+        holiday_date::text AS holiday_date,
+        is_holiday,
+        reason,
+        ciclovia_override
+      FROM public.holiday_overrides
+      WHERE user_id = ${userId}::uuid
+      ORDER BY holiday_date ASC
+    `;
+  }
+
   return sql<HolidayOverrideRow[]>`
     SELECT
+      user_id,
       holiday_date::text AS holiday_date,
       is_holiday,
       reason,
       ciclovia_override
     FROM public.holiday_overrides
-    ORDER BY holiday_date ASC
+    ORDER BY user_id ASC, holiday_date ASC
   `;
 }
 
 /**
  * Lists commute IDs whose plan on `serviceDate` already has a `'skipped'`
  * check-in in `public.trip_checkins`.
+ * When `userId` is provided, strictly scopes results to that user.
  */
 export async function listSkippedCommuteIdsForDate(
   sql: DbSql,
-  serviceDate: string
+  serviceDate: string,
+  userId?: string
 ): Promise<string[]> {
+  if (userId !== undefined) {
+    const rows = await sql<{ commute_id: string }[]>`
+      SELECT DISTINCT p.commute_id
+      FROM public.commute_plans_today AS p
+      INNER JOIN public.trip_checkins AS tc
+        ON tc.plan_id = p.id
+      WHERE p.service_date = ${serviceDate}::date
+        AND p.user_id = ${userId}::uuid
+        AND tc.user_id = ${userId}::uuid
+        AND tc.event_key = 'skipped'
+      ORDER BY p.commute_id ASC
+    `;
+    return rows.map((row) => row.commute_id);
+  }
+
   const rows = await sql<{ commute_id: string }[]>`
     SELECT DISTINCT p.commute_id
     FROM public.commute_plans_today AS p
@@ -81,44 +118,118 @@ export async function listSkippedCommuteIdsForDate(
 
 /**
  * Loads all relational state required for a deterministic schedule evaluation tick
- * for the resolved `dayGroup` using compact, targeted queries:
- * - enabled commutes with ordered `commute_legs` (`seq ASC`)
- * - route system and short_name metadata from `tracked_routes`
- * - matching `route_leg_profiles` for `dayGroup`
- * - matching `leg_calibration_state` for those legs and `dayGroup`
- * - `holiday_overrides`
- * - active and verified `notification_channels`
+ * for the resolved `dayGroup` (or multiple `dayGroups` when users have differing
+ * per-user holiday overrides) using compact, targeted queries:
+ * - enabled commutes (excluding suspended users) with ordered `commute_legs` (`seq ASC`)
+ * - route system and short_name metadata from shared `tracked_routes`
+ * - matching `route_leg_profiles` for the requested day group(s)
+ * - matching `leg_calibration_state` for those legs and day group(s)
+ * - `holiday_overrides` (scoped to `userId` when provided)
+ * - active and verified `notification_channels` (excluding suspended users, scoped to `userId` when provided)
  * - commute IDs marked as `'skipped'` in `trip_checkins` for `serviceDate` (when provided)
  */
 export async function loadEvaluationContext(
   sql: DbSql,
-  dayGroup: DayGroup,
+  dayGroupOrGroups: DayGroup | readonly DayGroup[],
   serviceDate?: string,
-  includeDisabled = false
+  includeDisabled = false,
+  userId?: string
 ): Promise<EvaluationContext> {
-  const [commuteRows, holidayOverrides, rawActiveChannels, skippedCommuteIds] = await Promise.all([
-    includeDisabled
-      ? sql<CommuteRow[]>`
-          SELECT *
-          FROM public.commutes
-          ORDER BY created_at ASC, id ASC
+  const dayGroups: DayGroup[] = Array.isArray(dayGroupOrGroups)
+    ? Array.from(new Set(dayGroupOrGroups))
+    : [dayGroupOrGroups as DayGroup];
+  const primaryDayGroup: DayGroup = dayGroups[0] ?? "weekday";
+  const dayGroupsJson = toJsonbText(dayGroups);
+
+  const commutesPromise =
+    userId !== undefined
+      ? includeDisabled
+        ? sql<CommuteRow[]>`
+            SELECT c.*
+            FROM public.commutes AS c
+            WHERE c.user_id = ${userId}::uuid
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.authorized_users AS u
+                WHERE u.user_id = c.user_id
+                  AND u.status <> 'active'
+              )
+            ORDER BY c.created_at ASC, c.id ASC
+          `
+        : sql<CommuteRow[]>`
+            SELECT c.*
+            FROM public.commutes AS c
+            WHERE c.user_id = ${userId}::uuid
+              AND c.enabled = true
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.authorized_users AS u
+                WHERE u.user_id = c.user_id
+                  AND u.status <> 'active'
+              )
+            ORDER BY c.created_at ASC, c.id ASC
+          `
+      : includeDisabled
+        ? sql<CommuteRow[]>`
+            SELECT c.*
+            FROM public.commutes AS c
+            WHERE NOT EXISTS (
+              SELECT 1
+              FROM public.authorized_users AS u
+              WHERE u.user_id = c.user_id
+                AND u.status <> 'active'
+            )
+            ORDER BY c.user_id ASC, c.created_at ASC, c.id ASC
+          `
+        : sql<CommuteRow[]>`
+            SELECT c.*
+            FROM public.commutes AS c
+            WHERE c.enabled = true
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.authorized_users AS u
+                WHERE u.user_id = c.user_id
+                  AND u.status <> 'active'
+              )
+            ORDER BY c.user_id ASC, c.created_at ASC, c.id ASC
+          `;
+
+  const channelsPromise =
+    userId !== undefined
+      ? sql<NotificationChannelRow[]>`
+          SELECT nc.*
+          FROM public.notification_channels AS nc
+          WHERE nc.user_id = ${userId}::uuid
+            AND nc.active = true
+            AND nc.verified = true
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.authorized_users AS u
+              WHERE u.user_id = nc.user_id
+                AND u.status <> 'active'
+            )
+          ORDER BY nc.updated_at ASC, nc.id ASC
         `
-      : sql<CommuteRow[]>`
-          SELECT *
-          FROM public.commutes
-          WHERE enabled = true
-          ORDER BY created_at ASC, id ASC
-        `,
-    listHolidayOverrides(sql),
-    sql<NotificationChannelRow[]>`
-      SELECT *
-      FROM public.notification_channels
-      WHERE active = true
-        AND verified = true
-      ORDER BY updated_at ASC, id ASC
-    `,
+      : sql<NotificationChannelRow[]>`
+          SELECT nc.*
+          FROM public.notification_channels AS nc
+          WHERE nc.active = true
+            AND nc.verified = true
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.authorized_users AS u
+              WHERE u.user_id = nc.user_id
+                AND u.status <> 'active'
+            )
+          ORDER BY nc.user_id ASC, nc.updated_at ASC, nc.id ASC
+        `;
+
+  const [commuteRows, holidayOverrides, rawActiveChannels, skippedCommuteIds] = await Promise.all([
+    commutesPromise,
+    listHolidayOverrides(sql, userId),
+    channelsPromise,
     serviceDate !== undefined
-      ? listSkippedCommuteIdsForDate(sql, serviceDate)
+      ? listSkippedCommuteIdsForDate(sql, serviceDate, userId)
       : Promise.resolve([] as string[])
   ]);
 
@@ -129,7 +240,7 @@ export async function loadEvaluationContext(
 
   if (commuteRows.length === 0) {
     return {
-      dayGroup,
+      dayGroup: primaryDayGroup,
       commutes: [],
       routesById: {},
       legProfiles: [],
@@ -214,20 +325,26 @@ export async function loadEvaluationContext(
             ON p.route_id = t.route_id
            AND p.origin_stop_id = t.origin_stop_id
            AND p.dest_stop_id = t.dest_stop_id
-          WHERE p.day_group = ${dayGroup}
-          ORDER BY p.route_id ASC, p.origin_stop_id ASC, p.dest_stop_id ASC, p.hour_bucket ASC
+          WHERE p.day_group IN (
+            SELECT value
+            FROM jsonb_array_elements_text((${dayGroupsJson}::text)::jsonb)
+          )
+          ORDER BY p.route_id ASC, p.origin_stop_id ASC, p.dest_stop_id ASC, p.day_group ASC, p.hour_bucket ASC
         `
       : Promise.resolve([] as RouteLegProfileRow[]),
     legIds.length > 0
       ? sql<LegCalibrationStateRow[]>`
           SELECT *
           FROM public.leg_calibration_state
-          WHERE day_group = ${dayGroup}
+          WHERE day_group IN (
+            SELECT value
+            FROM jsonb_array_elements_text((${dayGroupsJson}::text)::jsonb)
+          )
             AND leg_id IN (
               SELECT value::uuid
               FROM jsonb_array_elements_text((${legIdsJson}::text)::jsonb)
             )
-          ORDER BY leg_id ASC, hour_bucket ASC
+          ORDER BY leg_id ASC, day_group ASC, hour_bucket ASC
         `
       : Promise.resolve([] as LegCalibrationStateRow[])
   ]);
@@ -243,7 +360,7 @@ export async function loadEvaluationContext(
   }));
 
   return {
-    dayGroup,
+    dayGroup: primaryDayGroup,
     commutes,
     routesById,
     legProfiles,
@@ -264,9 +381,11 @@ export async function upsertCommutePlanToday(
 ): Promise<CommutePlanTodayRow> {
   const computedLeaveIso = plan.computedLeaveAt.toISOString();
   const breakdownJson = toJsonbText(plan.breakdownJson);
+  const explicitUserId = plan.userId ?? null;
 
   const rows = await sql<CommutePlanTodayRow[]>`
     INSERT INTO public.commute_plans_today (
+      user_id,
       commute_id,
       service_date,
       computed_leave_at,
@@ -275,6 +394,10 @@ export async function upsertCommutePlanToday(
       updated_at
     )
     VALUES (
+      COALESCE(
+        ${explicitUserId}::uuid,
+        (SELECT c.user_id FROM public.commutes AS c WHERE c.id = ${plan.commuteId}::uuid)
+      ),
       ${plan.commuteId}::uuid,
       ${plan.serviceDate}::date,
       ${computedLeaveIso}::timestamptz,
@@ -289,6 +412,7 @@ export async function upsertCommutePlanToday(
       updated_at = now()
     RETURNING
       id,
+      user_id,
       commute_id,
       service_date::text AS service_date,
       computed_leave_at,
@@ -310,9 +434,22 @@ export async function upsertCommutePlanToday(
 }
 
 /**
- * Lists all configured commutes (enabled and paused) ordered by creation time.
+ * Lists configured commutes (enabled and paused) ordered by creation time.
+ * When `userId` is provided, strictly scopes results to that user.
  */
-export async function listAllCommutes(sql: DbSql): Promise<CommuteRow[]> {
+export async function listAllCommutes(
+  sql: DbSql,
+  userId?: string
+): Promise<CommuteRow[]> {
+  if (userId !== undefined) {
+    return sql<CommuteRow[]>`
+      SELECT *
+      FROM public.commutes
+      WHERE user_id = ${userId}::uuid
+      ORDER BY created_at ASC, id ASC
+    `;
+  }
+
   return sql<CommuteRow[]>`
     SELECT *
     FROM public.commutes
@@ -321,12 +458,24 @@ export async function listAllCommutes(sql: DbSql): Promise<CommuteRow[]> {
 }
 
 /**
- * Fetches a single commute by UUID, or `null` if it does not exist.
+ * Fetches a single commute by UUID (optionally scoped to `userId`), or `null` if not found.
  */
 export async function getCommuteById(
   sql: DbSql,
-  commuteId: string
+  commuteId: string,
+  userId?: string
 ): Promise<CommuteRow | null> {
+  if (userId !== undefined) {
+    const rows = await sql<CommuteRow[]>`
+      SELECT *
+      FROM public.commutes
+      WHERE id = ${commuteId}::uuid
+        AND user_id = ${userId}::uuid
+      LIMIT 1
+    `;
+    return rows[0] ?? null;
+  }
+
   const rows = await sql<CommuteRow[]>`
     SELECT *
     FROM public.commutes
@@ -337,25 +486,45 @@ export async function getCommuteById(
 }
 
 /**
- * Lists all persisted `public.commute_plans_today` rows for a Bogota `serviceDate`.
+ * Lists persisted `public.commute_plans_today` rows for a Bogota `serviceDate`.
+ * When `userId` is provided, strictly scopes results to that user.
  */
 export async function listCommutePlansForDate(
   sql: DbSql,
-  serviceDate: string
+  serviceDate: string,
+  userId?: string
 ): Promise<CommutePlanTodayRow[]> {
-  const rows = await sql<CommutePlanTodayRow[]>`
-    SELECT
-      id,
-      commute_id,
-      service_date::text AS service_date,
-      computed_leave_at,
-      mode,
-      breakdown_json,
-      updated_at
-    FROM public.commute_plans_today
-    WHERE service_date = ${serviceDate}::date
-    ORDER BY updated_at DESC, id ASC
-  `;
+  const rows =
+    userId !== undefined
+      ? await sql<CommutePlanTodayRow[]>`
+          SELECT
+            id,
+            user_id,
+            commute_id,
+            service_date::text AS service_date,
+            computed_leave_at,
+            mode,
+            breakdown_json,
+            updated_at
+          FROM public.commute_plans_today
+          WHERE service_date = ${serviceDate}::date
+            AND user_id = ${userId}::uuid
+          ORDER BY updated_at DESC, id ASC
+        `
+      : await sql<CommutePlanTodayRow[]>`
+          SELECT
+            id,
+            user_id,
+            commute_id,
+            service_date::text AS service_date,
+            computed_leave_at,
+            mode,
+            breakdown_json,
+            updated_at
+          FROM public.commute_plans_today
+          WHERE service_date = ${serviceDate}::date
+          ORDER BY updated_at DESC, id ASC
+        `;
   return rows.map((row) => ({
     ...row,
     breakdown_json: normalizeJsonObject(row.breakdown_json)
@@ -364,11 +533,26 @@ export async function listCommutePlansForDate(
 
 /**
  * Atomically toggles `enabled` (`true` <-> `false`) for a commute and updates `updated_at`.
+ * When `userId` is provided, strictly enforces ownership.
  */
 export async function toggleCommuteEnabled(
   sql: DbSql,
-  commuteId: string
+  commuteId: string,
+  userId?: string
 ): Promise<CommuteRow | null> {
+  if (userId !== undefined) {
+    const rows = await sql<CommuteRow[]>`
+      UPDATE public.commutes
+      SET
+        enabled = NOT enabled,
+        updated_at = now()
+      WHERE id = ${commuteId}::uuid
+        AND user_id = ${userId}::uuid
+      RETURNING *
+    `;
+    return rows[0] ?? null;
+  }
+
   const rows = await sql<CommuteRow[]>`
     UPDATE public.commutes
     SET
@@ -391,11 +575,13 @@ export interface UpdateCommuteAlertTimingInput {
 
 /**
  * Updates `target_arrival_sec` (0..86399) and `updated_at` for a commute.
+ * When `userId` is provided, strictly enforces ownership.
  */
 export async function updateCommuteTargetArrivalSec(
   sql: DbSql,
   commuteId: string,
-  targetArrivalSec: number
+  targetArrivalSec: number,
+  userId?: string
 ): Promise<CommuteRow | null> {
   if (
     !Number.isInteger(targetArrivalSec) ||
@@ -405,6 +591,19 @@ export async function updateCommuteTargetArrivalSec(
     throw new RangeError(
       `targetArrivalSec must be an integer 0..86399, received: ${String(targetArrivalSec)}`
     );
+  }
+
+  if (userId !== undefined) {
+    const rows = await sql<CommuteRow[]>`
+      UPDATE public.commutes
+      SET
+        target_arrival_sec = ${targetArrivalSec},
+        updated_at = now()
+      WHERE id = ${commuteId}::uuid
+        AND user_id = ${userId}::uuid
+      RETURNING *
+    `;
+    return rows[0] ?? null;
   }
 
   const rows = await sql<CommuteRow[]>`
@@ -421,11 +620,13 @@ export async function updateCommuteTargetArrivalSec(
 /**
  * Updates per-commute alert timing (`alert_lead_min` 0..180 and/or `alert_fixed_sec` 0..86399 | null)
  * and `updated_at` for a commute.
+ * When `userId` is provided, strictly enforces ownership.
  */
 export async function updateCommuteAlertTiming(
   sql: DbSql,
   commuteId: string,
-  input: UpdateCommuteAlertTimingInput
+  input: UpdateCommuteAlertTimingInput,
+  userId?: string
 ): Promise<CommuteRow | null> {
   const hasLead = input.alertLeadMin !== undefined;
   const hasFixed = input.alertFixedSec !== undefined;
@@ -457,37 +658,71 @@ export async function updateCommuteAlertTiming(
   }
 
   if (hasLead && hasFixed) {
-    const rows = await sql<CommuteRow[]>`
-      UPDATE public.commutes
-      SET
-        alert_lead_min = ${input.alertLeadMin!},
-        alert_fixed_sec = ${input.alertFixedSec ?? null},
-        updated_at = now()
-      WHERE id = ${commuteId}::uuid
-      RETURNING *
-    `;
+    const rows =
+      userId !== undefined
+        ? await sql<CommuteRow[]>`
+            UPDATE public.commutes
+            SET
+              alert_lead_min = ${input.alertLeadMin!},
+              alert_fixed_sec = ${input.alertFixedSec ?? null},
+              updated_at = now()
+            WHERE id = ${commuteId}::uuid
+              AND user_id = ${userId}::uuid
+            RETURNING *
+          `
+        : await sql<CommuteRow[]>`
+            UPDATE public.commutes
+            SET
+              alert_lead_min = ${input.alertLeadMin!},
+              alert_fixed_sec = ${input.alertFixedSec ?? null},
+              updated_at = now()
+            WHERE id = ${commuteId}::uuid
+            RETURNING *
+          `;
     return rows[0] ?? null;
   }
 
   if (hasLead) {
-    const rows = await sql<CommuteRow[]>`
-      UPDATE public.commutes
-      SET
-        alert_lead_min = ${input.alertLeadMin!},
-        updated_at = now()
-      WHERE id = ${commuteId}::uuid
-      RETURNING *
-    `;
+    const rows =
+      userId !== undefined
+        ? await sql<CommuteRow[]>`
+            UPDATE public.commutes
+            SET
+              alert_lead_min = ${input.alertLeadMin!},
+              updated_at = now()
+            WHERE id = ${commuteId}::uuid
+              AND user_id = ${userId}::uuid
+            RETURNING *
+          `
+        : await sql<CommuteRow[]>`
+            UPDATE public.commutes
+            SET
+              alert_lead_min = ${input.alertLeadMin!},
+              updated_at = now()
+            WHERE id = ${commuteId}::uuid
+            RETURNING *
+          `;
     return rows[0] ?? null;
   }
 
-  const rows = await sql<CommuteRow[]>`
-    UPDATE public.commutes
-    SET
-      alert_fixed_sec = ${input.alertFixedSec ?? null},
-      updated_at = now()
-    WHERE id = ${commuteId}::uuid
-    RETURNING *
-  `;
+  const rows =
+    userId !== undefined
+      ? await sql<CommuteRow[]>`
+          UPDATE public.commutes
+          SET
+            alert_fixed_sec = ${input.alertFixedSec ?? null},
+            updated_at = now()
+          WHERE id = ${commuteId}::uuid
+            AND user_id = ${userId}::uuid
+          RETURNING *
+        `
+      : await sql<CommuteRow[]>`
+          UPDATE public.commutes
+          SET
+            alert_fixed_sec = ${input.alertFixedSec ?? null},
+            updated_at = now()
+          WHERE id = ${commuteId}::uuid
+          RETURNING *
+        `;
   return rows[0] ?? null;
 }

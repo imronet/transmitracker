@@ -131,6 +131,17 @@ async function dispatchSingleItem(
     return "dead_lettered";
   }
 
+  if (item.user_id && channel.user_id && item.user_id !== channel.user_id) {
+    await markOutboxDeadLetter(deps.sql, item.id, "cross_tenant_channel_mismatch");
+    deps.logger?.error("outbox-dispatcher", "Dead-lettered outbox item: cross-tenant user_id mismatch", {
+      outboxId: item.id,
+      outboxUserId: item.user_id,
+      channelId: channel.id,
+      channelUserId: channel.user_id
+    });
+    return "dead_lettered";
+  }
+
   if (!channel.active) {
     await markOutboxDeadLetter(deps.sql, item.id, "channel_inactive");
     deps.logger?.warn("outbox-dispatcher", "Dead-lettered outbox item: channel inactive", {

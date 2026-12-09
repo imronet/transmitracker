@@ -1904,13 +1904,17 @@ export async function registerTelegramBotCommands(
   }
 }
 
-async function resolveBogotaServiceContext(sql: DbSql, now: Date): Promise<{
+async function resolveBogotaServiceContext(
+  sql: DbSql,
+  now: Date,
+  userId: string
+): Promise<{
   serviceDate: string;
   serviceDay: ServiceDayInfo;
 }> {
   const bogota = toBogotaDateParts(now);
   const serviceDate = bogota.isoDate;
-  const rawOverrides = await listHolidayOverrides(sql);
+  const rawOverrides = await listHolidayOverrides(sql, userId);
   const holidayOverrides: HolidayOverride[] = rawOverrides.map((row) => ({
     holidayDate: row.holiday_date,
     isHoliday: row.is_holiday,
@@ -1934,11 +1938,12 @@ async function triggerEvaluatorRefresh(
 
 async function loadTodayPlansView(
   deps: InteractiveCommandDependencies,
+  userId: string,
   now: Date
 ): Promise<TodayPlansViewInput> {
   const [{ serviceDate, serviceDay }, allCommutes] = await Promise.all([
-    resolveBogotaServiceContext(deps.sql, now),
-    listAllCommutes(deps.sql)
+    resolveBogotaServiceContext(deps.sql, now, userId),
+    listAllCommutes(deps.sql, userId)
   ]);
 
   const activeTodayCommutes = allCommutes.filter(
@@ -1952,14 +1957,15 @@ async function loadTodayPlansView(
     } catch (err: unknown) {
       deps.logger?.warn("telegram-poller", "Evaluator refresh before /hoy failed; using latest persisted plans", {
         serviceDate,
+        userId,
         error: err instanceof Error ? err.message : String(err)
       });
     }
   }
 
   const [plans, skippedIds] = await Promise.all([
-    listCommutePlansForDate(deps.sql, serviceDate),
-    listSkippedCommuteIdsForDate(deps.sql, serviceDate)
+    listCommutePlansForDate(deps.sql, serviceDate, userId),
+    listSkippedCommuteIdsForDate(deps.sql, serviceDate, userId)
   ]);
 
   const plansByCommuteId = new Map<string, CommutePlanTodayRow>();
@@ -1981,12 +1987,13 @@ async function loadTodayPlansView(
 
 async function loadNotifOverviewView(
   deps: InteractiveCommandDependencies,
+  userId: string,
   now: Date,
   refreshIfActive: boolean
 ): Promise<NotifOverviewViewInput> {
   const [{ serviceDate, serviceDay }, commutes] = await Promise.all([
-    resolveBogotaServiceContext(deps.sql, now),
-    listAllCommutes(deps.sql)
+    resolveBogotaServiceContext(deps.sql, now, userId),
+    listAllCommutes(deps.sql, userId)
   ]);
 
   const hasActiveToday = commutes.some(
@@ -2003,13 +2010,14 @@ async function loadNotifOverviewView(
         "Evaluator refresh before /notif failed; using latest persisted plans",
         {
           serviceDate,
+          userId,
           error: err instanceof Error ? err.message : String(err)
         }
       );
     }
   }
 
-  const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+  const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
   const plansByCommuteId = new Map<string, CommutePlanTodayRow>();
   for (const plan of plans) {
     if (!plansByCommuteId.has(plan.commute_id)) {
@@ -2075,6 +2083,7 @@ async function editOrSendHtmlMessage(
 
 async function computeAndFormatCommuteEta(
   deps: InteractiveCommandDependencies,
+  userId: string,
   commuteId: string,
   departureSec: number,
   now: Date
@@ -2084,7 +2093,7 @@ async function computeAndFormatCommuteEta(
 > {
   const bogota = toBogotaDateParts(now);
   const serviceDate = bogota.isoDate;
-  const rawOverrides = await listHolidayOverrides(deps.sql);
+  const rawOverrides = await listHolidayOverrides(deps.sql, userId);
   const holidayOverrides: HolidayOverride[] = rawOverrides.map((row) => ({
     holidayDate: row.holiday_date,
     isHoliday: row.is_holiday,
@@ -2092,7 +2101,13 @@ async function computeAndFormatCommuteEta(
     cicloviaOverride: row.ciclovia_override
   }));
   const serviceDay = resolveServiceDay(serviceDate, holidayOverrides);
-  const ctx = await loadEvaluationContext(deps.sql, serviceDay.dayGroup, serviceDate, true);
+  const ctx = await loadEvaluationContext(
+    deps.sql,
+    serviceDay.dayGroup,
+    serviceDate,
+    true,
+    userId
+  );
 
   const entry = ctx.commutes.find((item) => item.commute.id === commuteId);
   if (!entry) {
@@ -2147,11 +2162,13 @@ async function computeAndFormatCommuteEta(
 }
 
 /**
- * Handles a verified owner's interactive slash command (`/ayuda`, `/hoy`, `/llegada`, `/rutas`, `/hora`, `/notif`).
+ * Handles a verified user's interactive slash command (`/ayuda`, `/hoy`, `/llegada`, `/rutas`, `/hora`, `/notif`),
+ * strictly scoped to `userId` resolved from `public.notification_channels`.
  */
 export async function handleVerifiedInteractiveCommand(
   deps: InteractiveCommandDependencies,
   chatId: string,
+  userId: string,
   command: Exclude<ParsedTelegramCommand, { kind: "pair" } | { kind: "start" }>,
   now: Date
 ): Promise<void> {
@@ -2162,19 +2179,19 @@ export async function handleVerifiedInteractiveCommand(
     }
 
     case "today": {
-      const view = await loadTodayPlansView(deps, now);
+      const view = await loadTodayPlansView(deps, userId, now);
       await sendHtmlMessage(deps.api, chatId, formatTodayPlansMessage(view));
       return;
     }
 
     case "commutes": {
-      const commutes = await listAllCommutes(deps.sql);
+      const commutes = await listAllCommutes(deps.sql, userId);
       await sendHtmlMessage(deps.api, chatId, formatCommutesListMessage(commutes));
       return;
     }
 
     case "arrival_time": {
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       const parsed = parseArrivalTimeArgs(command.args, allCommutes);
       if (!parsed.ok) {
         await sendHtmlMessage(
@@ -2189,7 +2206,8 @@ export async function handleVerifiedInteractiveCommand(
       const updated = await updateCommuteTargetArrivalSec(
         deps.sql,
         parsed.commute.id,
-        parsed.targetArrivalSec
+        parsed.targetArrivalSec,
+        userId
       );
       if (!updated) {
         await sendHtmlMessage(deps.api, chatId, {
@@ -2199,8 +2217,12 @@ export async function handleVerifiedInteractiveCommand(
       }
 
       await triggerEvaluatorRefresh(deps, now);
-      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(deps.sql, now);
-      const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(
+        deps.sql,
+        now,
+        userId
+      );
+      const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
       const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
 
       await sendHtmlMessage(
@@ -2218,7 +2240,7 @@ export async function handleVerifiedInteractiveCommand(
     }
 
     case "notif": {
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       const parsed = parseNotifArgs(command.args, allCommutes);
       if (!parsed.ok) {
         await sendHtmlMessage(
@@ -2230,7 +2252,7 @@ export async function handleVerifiedInteractiveCommand(
       }
 
       if (parsed.kind === "list") {
-        const view = await loadNotifOverviewView(deps, now, true);
+        const view = await loadNotifOverviewView(deps, userId, now, true);
         await sendHtmlMessage(deps.api, chatId, formatNotifOverviewMessage(view));
         return;
       }
@@ -2245,7 +2267,8 @@ export async function handleVerifiedInteractiveCommand(
       const updated = await updateCommuteAlertTiming(
         deps.sql,
         parsed.commute.id,
-        updateInput
+        updateInput,
+        userId
       );
       if (!updated) {
         await sendHtmlMessage(deps.api, chatId, {
@@ -2255,8 +2278,12 @@ export async function handleVerifiedInteractiveCommand(
       }
 
       await triggerEvaluatorRefresh(deps, now);
-      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(deps.sql, now);
-      const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(
+        deps.sql,
+        now,
+        userId
+      );
+      const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
       const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
 
       await sendHtmlMessage(
@@ -2274,7 +2301,7 @@ export async function handleVerifiedInteractiveCommand(
     }
 
     case "eta": {
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       const nowDepartureSec = toBogotaDateParts(now).secondsOfDay;
       const parsed = parseEtaArgs(command.args, allCommutes, nowDepartureSec);
       if (!parsed.ok) {
@@ -2293,6 +2320,7 @@ export async function handleVerifiedInteractiveCommand(
 
       const computed = await computeAndFormatCommuteEta(
         deps,
+        userId,
         parsed.commute.id,
         parsed.departureSec,
         now
@@ -2329,12 +2357,14 @@ async function safeAnswerCallback(
 }
 
 /**
- * Handles a verified owner's interactive inline callback (`menu:*` and `cm:*`).
+ * Handles a verified user's interactive inline callback (`menu:*` and `cm:*`),
+ * strictly enforcing `userId` ownership on every commute read and mutation.
  */
 export async function handleVerifiedInteractiveCallback(
   deps: InteractiveCommandDependencies,
   callbackQuery: TelegramCallbackQuery,
   chatId: string,
+  userId: string,
   action: InteractiveCallbackAction,
   now: Date
 ): Promise<void> {
@@ -2342,28 +2372,28 @@ export async function handleVerifiedInteractiveCallback(
 
   switch (action.type) {
     case "menu_hoy": {
-      const view = await loadTodayPlansView(deps, now);
+      const view = await loadTodayPlansView(deps, userId, now);
       await safeAnswerCallback(deps, callbackQuery.id, "Plan de hoy actualizado.");
       await sendHtmlMessage(deps.api, chatId, formatTodayPlansMessage(view));
       return;
     }
 
     case "menu_rutas": {
-      const commutes = await listAllCommutes(deps.sql);
+      const commutes = await listAllCommutes(deps.sql, userId);
       await safeAnswerCallback(deps, callbackQuery.id, "Lista de viajes actualizada.");
       await sendHtmlMessage(deps.api, chatId, formatCommutesListMessage(commutes));
       return;
     }
 
     case "menu_notif": {
-      const view = await loadNotifOverviewView(deps, now, true);
+      const view = await loadNotifOverviewView(deps, userId, now, true);
       await safeAnswerCallback(deps, callbackQuery.id, "Alertas actualizadas.");
       await sendHtmlMessage(deps.api, chatId, formatNotifOverviewMessage(view));
       return;
     }
 
     case "menu_llegada": {
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       const nowDepartureSec = toBogotaDateParts(now).secondsOfDay;
       const parsed = parseEtaArgs("", allCommutes, nowDepartureSec);
       if (!parsed.ok) {
@@ -2382,6 +2412,7 @@ export async function handleVerifiedInteractiveCallback(
       }
       const computed = await computeAndFormatCommuteEta(
         deps,
+        userId,
         parsed.commute.id,
         parsed.departureSec,
         now
@@ -2396,6 +2427,7 @@ export async function handleVerifiedInteractiveCallback(
         action.departureSec === null ? toBogotaDateParts(now).secondsOfDay : action.departureSec;
       const computed = await computeAndFormatCommuteEta(
         deps,
+        userId,
         action.commuteId,
         departureSec,
         now
@@ -2406,7 +2438,7 @@ export async function handleVerifiedInteractiveCallback(
     }
 
     case "commute_toggle": {
-      const updated = await toggleCommuteEnabled(deps.sql, action.commuteId);
+      const updated = await toggleCommuteEnabled(deps.sql, action.commuteId, userId);
       if (!updated) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
@@ -2414,13 +2446,13 @@ export async function handleVerifiedInteractiveCallback(
 
       if (!updated.enabled) {
         const bogotaDate = toBogotaDateParts(now).isoDate;
-        await deletePendingOutboxForCommuteDate(deps.sql, updated.id, bogotaDate);
+        await deletePendingOutboxForCommuteDate(deps.sql, updated.id, bogotaDate, userId);
       }
       await triggerEvaluatorRefresh(deps, now);
       const statusText = updated.enabled ? "ACTIVO" : "PAUSADO";
       await safeAnswerCallback(deps, callbackQuery.id, `${updated.name}: ${statusText}.`);
 
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       await editOrSendHtmlMessage(
         deps,
         chatId,
@@ -2431,7 +2463,7 @@ export async function handleVerifiedInteractiveCallback(
     }
 
     case "commute_adjust_arrival": {
-      const existing = await getCommuteById(deps.sql, action.commuteId);
+      const existing = await getCommuteById(deps.sql, action.commuteId, userId);
       if (!existing) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
@@ -2444,7 +2476,8 @@ export async function handleVerifiedInteractiveCallback(
       const updated = await updateCommuteTargetArrivalSec(
         deps.sql,
         existing.id,
-        nextArrivalSec
+        nextArrivalSec,
+        userId
       );
       if (!updated) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
@@ -2452,8 +2485,8 @@ export async function handleVerifiedInteractiveCallback(
       }
 
       await triggerEvaluatorRefresh(deps, now);
-      const { serviceDate } = await resolveBogotaServiceContext(deps.sql, now);
-      const plans = await listCommutePlansForDate(deps.sql, serviceDate);
+      const { serviceDate } = await resolveBogotaServiceContext(deps.sql, now, userId);
+      const plans = await listCommutePlansForDate(deps.sql, serviceDate, userId);
       const updatedPlan = plans.find((plan) => plan.commute_id === updated.id) ?? null;
 
       const newClock = formatClockHHMM(updated.target_arrival_sec);
@@ -2466,7 +2499,7 @@ export async function handleVerifiedInteractiveCallback(
       }
       await safeAnswerCallback(deps, callbackQuery.id, toast);
 
-      const allCommutes = await listAllCommutes(deps.sql);
+      const allCommutes = await listAllCommutes(deps.sql, userId);
       await editOrSendHtmlMessage(
         deps,
         chatId,
@@ -2477,13 +2510,17 @@ export async function handleVerifiedInteractiveCallback(
     }
 
     case "commute_plan": {
-      const commute = await getCommuteById(deps.sql, action.commuteId);
+      const commute = await getCommuteById(deps.sql, action.commuteId, userId);
       if (!commute) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
       }
 
-      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(deps.sql, now);
+      const { serviceDate, serviceDay } = await resolveBogotaServiceContext(
+        deps.sql,
+        now,
+        userId
+      );
       const isScheduledToday =
         commute.enabled && isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek);
 
@@ -2493,6 +2530,7 @@ export async function handleVerifiedInteractiveCallback(
         } catch (err: unknown) {
           deps.logger?.warn("telegram-poller", "Evaluator refresh before cm:plan failed", {
             commuteId: commute.id,
+            userId,
             serviceDate,
             error: err instanceof Error ? err.message : String(err)
           });
@@ -2500,8 +2538,8 @@ export async function handleVerifiedInteractiveCallback(
       }
 
       const [plans, skippedIds] = await Promise.all([
-        listCommutePlansForDate(deps.sql, serviceDate),
-        listSkippedCommuteIdsForDate(deps.sql, serviceDate)
+        listCommutePlansForDate(deps.sql, serviceDate, userId),
+        listSkippedCommuteIdsForDate(deps.sql, serviceDate, userId)
       ]);
       const plan = plans.find((row) => row.commute_id === commute.id) ?? null;
 
@@ -2521,7 +2559,7 @@ export async function handleVerifiedInteractiveCallback(
     }
 
     case "commute_adjust_alert_lead": {
-      const existing = await getCommuteById(deps.sql, action.commuteId);
+      const existing = await getCommuteById(deps.sql, action.commuteId, userId);
       if (!existing) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
@@ -2543,14 +2581,19 @@ export async function handleVerifiedInteractiveCallback(
               alertFixedSec: null
             };
 
-      const updated = await updateCommuteAlertTiming(deps.sql, existing.id, updateInput);
+      const updated = await updateCommuteAlertTiming(
+        deps.sql,
+        existing.id,
+        updateInput,
+        userId
+      );
       if (!updated) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
       }
 
       await triggerEvaluatorRefresh(deps, now);
-      const view = await loadNotifOverviewView(deps, now, false);
+      const view = await loadNotifOverviewView(deps, userId, now, false);
       const updatedPlan = view.plansByCommuteId.get(updated.id) ?? null;
 
       let toast = `${updated.name}: ${formatAlertRuleEs(updated)}`;
@@ -2569,22 +2612,27 @@ export async function handleVerifiedInteractiveCallback(
     }
 
     case "commute_reset_alert_auto": {
-      const existing = await getCommuteById(deps.sql, action.commuteId);
+      const existing = await getCommuteById(deps.sql, action.commuteId, userId);
       if (!existing) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
       }
 
-      const updated = await updateCommuteAlertTiming(deps.sql, existing.id, {
-        alertFixedSec: null
-      });
+      const updated = await updateCommuteAlertTiming(
+        deps.sql,
+        existing.id,
+        {
+          alertFixedSec: null
+        },
+        userId
+      );
       if (!updated) {
         await safeAnswerCallback(deps, callbackQuery.id, "Viaje no encontrado.");
         return;
       }
 
       await triggerEvaluatorRefresh(deps, now);
-      const view = await loadNotifOverviewView(deps, now, false);
+      const view = await loadNotifOverviewView(deps, userId, now, false);
       const updatedPlan = view.plansByCommuteId.get(updated.id) ?? null;
 
       let toast = `${updated.name}: Automático (${formatAlertRuleEs(updated)})`;

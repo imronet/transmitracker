@@ -51,6 +51,8 @@ const MIGRATIONS_DIR = path.resolve(CURRENT_DIR, "../../../supabase/migrations")
 
 const OWNER_EMAIL = "owner@example.test";
 const OWNER_UID = "11111111-1111-4111-8111-111111111111";
+const MEMBER_EMAIL = "member@example.test";
+const MEMBER_UID = "44444444-4444-4444-8444-444444444444";
 const INTRUDER_EMAIL = "intruder@example.test";
 const INTRUDER_UID = "22222222-2222-4222-8222-222222222222";
 const INACTIVE_EMAIL = "inactive-owner@example.test";
@@ -130,6 +132,10 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0008_gtfsrt_leg_telemetry.sql"),
     "utf8"
   );
+  const migration0009 = await readFile(
+    path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
@@ -139,11 +145,20 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0006);
   await db.exec(migration0007);
   await db.exec(migration0008);
+  await db.exec(migration0009);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
      VALUES ($1, 'Primary Owner', true), ($2, 'Inactive Owner', false)`,
     [OWNER_EMAIL, INACTIVE_EMAIL]
+  );
+
+  await db.query(
+    `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+     VALUES
+       ($1::uuid, $2, 'owner', 'active', 20),
+       ($3::uuid, $4, 'owner', 'suspended', 5)`,
+    [OWNER_UID, OWNER_EMAIL, INACTIVE_UID, INACTIVE_EMAIL]
   );
 
   return db;
@@ -195,9 +210,10 @@ describe("US-002 SQL migrations on PGlite", () => {
   it("enforces single-owner RLS matrix across anon, unauthorized authenticated, inactive owner, and authorized owner", async () => {
     // Seed a commute and a worker heartbeat as superuser
     const seeded = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-       VALUES ('Morning Office', 28800, 31)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+       VALUES ($1::uuid, 'Morning Office', 28800, 31)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const commuteId = seeded.rows[0]?.id;
     assert.ok(commuteId);
@@ -393,39 +409,42 @@ describe("US-002 SQL migrations on PGlite", () => {
     // Reject target_arrival_sec >= 86400 or active_days_mask > 127
     await assert.rejects(
       db.query(
-        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-         VALUES ('Invalid Time', 86400, 31)`
+        `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+         VALUES ($1::uuid, 'Invalid Time', 86400, 31)`,
+        [OWNER_UID]
       ),
       /check constraint/i
     );
     await assert.rejects(
       db.query(
-        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-         VALUES ('Invalid Mask', 28800, 128)`
+        `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+         VALUES ($1::uuid, 'Invalid Mask', 28800, 128)`,
+        [OWNER_UID]
       ),
       /check constraint/i
     );
 
     // Verify unique dedupe_key on notification_outbox
     const channelRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"12345"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"12345"}'::jsonb, true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const channelId = channelRes.rows[0]?.id;
     assert.ok(channelId);
 
     await db.query(
-      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
-       VALUES ('constraint-test-key', $1, '{"text":"hello"}'::jsonb, now())`,
-      [channelId]
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for)
+       VALUES ($1::uuid, 'constraint-test-key', $2, '{"text":"hello"}'::jsonb, now())`,
+      [OWNER_UID, channelId]
     );
 
     await assert.rejects(
       db.query(
-        `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
-         VALUES ('constraint-test-key', $1, '{"text":"dup"}'::jsonb, now())`,
-        [channelId]
+        `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for)
+         VALUES ($1::uuid, 'constraint-test-key', $2, '{"text":"dup"}'::jsonb, now())`,
+        [OWNER_UID, channelId]
       ),
       /unique constraint|duplicate key/i
     );
@@ -433,9 +452,9 @@ describe("US-002 SQL migrations on PGlite", () => {
     // Reject invalid outbox status enum
     await assert.rejects(
       db.query(
-        `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for, status)
-         VALUES ('bad-status-key', $1, '{}'::jsonb, now(), 'queued')`,
-        [channelId]
+        `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for, status)
+         VALUES ($1::uuid, 'bad-status-key', $2, '{}'::jsonb, now(), 'queued')`,
+        [OWNER_UID, channelId]
       ),
       /check constraint/i
     );
@@ -446,31 +465,32 @@ describe("US-002 SQL migrations on PGlite", () => {
     await db.query("DELETE FROM public.notification_outbox");
 
     const channelRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"99999"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"99999"}'::jsonb, true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const channelId = channelRes.rows[0]?.id;
     assert.ok(channelId);
 
     // 1. Idempotent inserts (duplicate dedupe_key ignored with ON CONFLICT DO NOTHING)
     await db.query(
-      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for, max_attempts)
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for, max_attempts)
        VALUES
-         ('job-due-1', $1, '{"seq":1}'::jsonb, now() - interval '3 minutes', 2),
-         ('job-due-2', $1, '{"seq":2}'::jsonb, now() - interval '2 minutes', 1),
-         ('job-due-3', $1, '{"seq":3}'::jsonb, now() - interval '1 minute', 3),
-         ('job-future', $1, '{"seq":4}'::jsonb, now() + interval '10 minutes', 3)
+         ($1::uuid, 'job-due-1', $2, '{"seq":1}'::jsonb, now() - interval '3 minutes', 2),
+         ($1::uuid, 'job-due-2', $2, '{"seq":2}'::jsonb, now() - interval '2 minutes', 1),
+         ($1::uuid, 'job-due-3', $2, '{"seq":3}'::jsonb, now() - interval '1 minute', 3),
+         ($1::uuid, 'job-future', $2, '{"seq":4}'::jsonb, now() + interval '10 minutes', 3)
        ON CONFLICT (dedupe_key) DO NOTHING`,
-      [channelId]
+      [OWNER_UID, channelId]
     );
 
     const dupAttempt = await db.query(
-      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
-       VALUES ('job-due-1', $1, '{"seq":999}'::jsonb, now())
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for)
+       VALUES ($1::uuid, 'job-due-1', $2, '{"seq":999}'::jsonb, now())
        ON CONFLICT (dedupe_key) DO NOTHING
        RETURNING id`,
-      [channelId]
+      [OWNER_UID, channelId]
     );
     assert.equal(dupAttempt.rows.length, 0);
 
@@ -615,19 +635,20 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // 2. claimOutboxBatch, markOutboxSent, markOutboxFailed, requeueStaleOutbox
     const channelRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('webpush', '{"endpoint":"https://push.example.test/sub"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'webpush', '{"endpoint":"https://push.example.test/sub"}'::jsonb, true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const channelId = channelRes.rows[0]?.id;
     assert.ok(channelId);
 
     await db.query(
-      `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for, max_attempts)
+      `INSERT INTO public.notification_outbox (user_id, dedupe_key, channel_id, payload_json, scheduled_for, max_attempts)
        VALUES
-         ('helper-sent', $1, '{"title":"Leave now"}'::jsonb, now() - interval '2 minutes', 3),
-         ('helper-fail', $1, '{"title":"Retry me"}'::jsonb, now() - interval '1 minute', 2)`,
-      [channelId]
+         ($1::uuid, 'helper-sent', $2, '{"title":"Leave now"}'::jsonb, now() - interval '2 minutes', 3),
+         ($1::uuid, 'helper-fail', $2, '{"title":"Retry me"}'::jsonb, now() - interval '1 minute', 2)`,
+      [OWNER_UID, channelId]
     );
 
     const claimed = await claimOutboxBatch(pgliteSql, 5);
@@ -674,6 +695,7 @@ describe("US-002 SQL migrations on PGlite", () => {
     );
 
     const expectedTables = [
+      "authorized_users",
       "commute_legs",
       "commute_plans_today",
       "commutes",
@@ -692,7 +714,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "worker_heartbeats"
     ];
 
-    assert.equal(tablesRes.rows.length, 16);
+    assert.equal(tablesRes.rows.length, 17);
     assert.deepEqual(
       tablesRes.rows.map((r) => r.tablename),
       expectedTables
@@ -895,29 +917,31 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // Seed commute_legs (transit + walk) and verify getActiveTransitLegTargets deduplicates cleanly
     const commuteRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-       VALUES ('Catalog Target Commute', 28800, 31)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+       VALUES ($1::uuid, 'Catalog Target Commute', 28800, 31)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const commuteId = commuteRes.rows[0]?.id;
     assert.ok(commuteId);
 
     const commute2Res = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-       VALUES ('Duplicate Target Commute', 32400, 31)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+       VALUES ($1::uuid, 'Duplicate Target Commute', 32400, 31)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const commute2Id = commute2Res.rows[0]?.id;
     assert.ok(commute2Id);
 
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
        VALUES
-         ($1, 1, 'walk', NULL, NULL, NULL, 5),
-         ($1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
-         ($2, 1, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
-         ($2, 2, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15)`,
-      [commuteId, commute2Id]
+         ($3::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5),
+         ($3::uuid, $1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
+         ($3::uuid, $2, 1, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 25),
+         ($3::uuid, $2, 2, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15)`,
+      [commuteId, commute2Id, OWNER_UID]
     );
 
     const targets = await getActiveTransitLegTargets(pgliteSql);
@@ -992,19 +1016,22 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // Seed channels: one active+verified, one inactive, one unverified
     const chVerified = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"10001"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"10001"}'::jsonb, true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const chInactive = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"10002"}'::jsonb, true, false)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"10002"}'::jsonb, true, false)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const chUnverified = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'webpush', '{"endpoint":"https://push.test/unverified"}'::jsonb, false, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const verifiedChannelId = chVerified.rows[0]?.id;
     const inactiveChannelId = chInactive.rows[0]?.id;
@@ -1087,14 +1114,16 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // 4. loadEvaluationContext
     const enabledCommute = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Office Weekday', 28800, 62, 5, 1.40, true)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Office Weekday', 28800, 62, 5, 1.40, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const disabledCommute = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, enabled)
-       VALUES ('Disabled Commute', 32400, 62, false)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, enabled)
+       VALUES ($1::uuid, 'Disabled Commute', 32400, 62, false)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const enabledId = enabledCommute.rows[0]?.id;
     const disabledId = disabledCommute.rows[0]?.id;
@@ -1103,37 +1132,38 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // Insert legs out of seq order to verify seq ASC ordering
     const leg2Res = await db.query<{ id: string }>(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 24.5)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 2, 'transit', 'CAT-R1', 'CAT-S1', 'CAT-S3', 24.5)
        RETURNING id`,
-      [enabledId]
+      [enabledId, OWNER_UID]
     );
     const leg1Res = await db.query<{ id: string }>(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 1, 'walk', NULL, NULL, NULL, 6.0)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 1, 'walk', NULL, NULL, NULL, 6.0)
        RETURNING id`,
-      [enabledId]
+      [enabledId, OWNER_UID]
     );
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 1, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15.0)`,
-      [disabledId]
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 1, 'transit', 'CAT-R2', 'CAT-S1', 'CAT-S3', 15.0)`,
+      [disabledId, OWNER_UID]
     );
     const transitLegId = leg2Res.rows[0]?.id;
     assert.ok(transitLegId);
     assert.ok(leg1Res.rows[0]?.id);
 
     await db.query(
-      `INSERT INTO public.leg_calibration_state (leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min)
+      `INSERT INTO public.leg_calibration_state (user_id, leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min)
        VALUES
-         ($1, 'weekday', 7, 6, 2.50, 3.10),
-         ($1, 'saturday', 7, 2, 1.00, 2.00)`,
-      [transitLegId]
+         ($2::uuid, $1, 'weekday', 7, 6, 2.50, 3.10),
+         ($2::uuid, $1, 'saturday', 7, 2, 1.00, 2.00)`,
+      [transitLegId, OWNER_UID]
     );
 
     await db.query(
-      `INSERT INTO public.holiday_overrides (holiday_date, is_holiday, reason, ciclovia_override)
-       VALUES ('2026-07-15', true, 'Special Local Holiday', false)`
+      `INSERT INTO public.holiday_overrides (user_id, holiday_date, is_holiday, reason, ciclovia_override)
+       VALUES ($1::uuid, '2026-07-15', true, 'Special Local Holiday', false)`,
+      [OWNER_UID]
     );
 
     const overridesOnly = await listHolidayOverrides(pgliteSql);
@@ -1721,9 +1751,10 @@ describe("US-002 SQL migrations on PGlite", () => {
 
     // Insert a legacy stringified JSONB row directly into notification_channels and worker_heartbeats
     const legacyChannel = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', to_jsonb('{"chat_id":"777999","username":"legacy"}'::text), true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', to_jsonb('{"chat_id":"777999","username":"legacy"}'::text), true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const legacyChannelId = legacyChannel.rows[0]!.id;
     const legacyType = await db.query<{ t: string }>(
@@ -1800,13 +1831,18 @@ describe("US-002 SQL migrations on PGlite", () => {
     );
   });
 
-  it("verifies 0006_commute_builder_and_grants.sql least-privilege grants and idempotency", async () => {
-    // Re-applying 0006 must be strictly idempotent
+  it("verifies 0006_commute_builder_and_grants.sql least-privilege grants and 0009 multi-tenant grant overlay", async () => {
+    // Re-applying 0006 followed by 0009 must remain strictly idempotent
     const migration0006 = await readFile(
       path.join(MIGRATIONS_DIR, "0006_commute_builder_and_grants.sql"),
       "utf8"
     );
+    const migration0009 = await readFile(
+      path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
+      "utf8"
+    );
     await db.exec(migration0006);
+    await db.exec(migration0009);
 
     const readOnlyTables = [
       "gtfs_snapshots",
@@ -1886,7 +1922,7 @@ describe("US-002 SQL migrations on PGlite", () => {
              '{"name":"Intruder","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
              '[{"leg_type":"walk","default_minutes":5}]'::jsonb
            )`,
-          /row-level security/i
+          /row-level security|Unauthorized/i
         );
       }
     );
@@ -1984,10 +2020,10 @@ describe("US-002 SQL migrations on PGlite", () => {
     // 2. Attach EWMA calibration state to the transit leg (must survive reorder & edit!)
     await db.query(
       `INSERT INTO public.leg_calibration_state (
-         leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min
+         user_id, leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min
        )
-       VALUES ($1::uuid, 'weekday', 8, 12, 3.25, 1.85, 33.50)`,
-      [transitLegId]
+       VALUES ($1::uuid, $2::uuid, 'weekday', 8, 12, 3.25, 1.85, 33.50)`,
+      [OWNER_UID, transitLegId]
     );
 
     // 3. Edit commute: swap seq 1 <-> seq 2 (transit first, walk1 second), remove walk2, append new transfer leg
@@ -2156,9 +2192,10 @@ describe("US-002 SQL migrations on PGlite", () => {
       alert_lead_min: number;
       alert_fixed_sec: number | null;
     }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
-       VALUES ('Alert Timing Default', 28800, 62)
-       RETURNING id, alert_lead_min, alert_fixed_sec`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+       VALUES ($1::uuid, 'Alert Timing Default', 28800, 62)
+       RETURNING id, alert_lead_min, alert_fixed_sec`,
+      [OWNER_UID]
     );
     const commuteId = inserted.rows[0]!.id;
     assert.equal(inserted.rows[0]!.alert_lead_min, 30);
@@ -2250,9 +2287,10 @@ describe("US-002 SQL migrations on PGlite", () => {
     // Pending outbox rescheduling never alters sent rows and prevents duplicates
     await db.query("DELETE FROM public.notification_outbox");
     const chRes = await db.query<{ id: string }>(
-      `INSERT INTO public.notification_channels (type, destination_json, verified, active)
-       VALUES ('telegram', '{"chat_id":"777123"}'::jsonb, true, true)
-       RETURNING id`
+      `INSERT INTO public.notification_channels (user_id, type, destination_json, verified, active)
+       VALUES ($1::uuid, 'telegram', '{"chat_id":"777123"}'::jsonb, true, true)
+       RETURNING id`,
+      [OWNER_UID]
     );
     const channelId = chRes.rows[0]!.id;
     const serviceDate = "2026-07-14";
@@ -2333,12 +2371,17 @@ describe("US-002 SQL migrations on PGlite", () => {
   });
 
   it("verifies 0008_gtfsrt_leg_telemetry.sql idempotency, check constraints, RLS/grants double-gate, and typed DB helpers (US-017)", async () => {
-    // 1. Re-running 0008_gtfsrt_leg_telemetry.sql must be completely idempotent
+    // 1. Re-running 0008 followed by 0009 must be completely idempotent
     const migration0008 = await readFile(
       path.join(MIGRATIONS_DIR, "0008_gtfsrt_leg_telemetry.sql"),
       "utf8"
     );
+    const migration0009 = await readFile(
+      path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
+      "utf8"
+    );
     await db.exec(migration0008);
+    await db.exec(migration0009);
 
     // 2. Domain check constraints
     await assert.rejects(
@@ -2546,5 +2589,594 @@ describe("US-002 SQL migrations on PGlite", () => {
       assert.equal(res.rows.length, 1);
       assert.equal(res.rows[0]!.status, "live");
     });
+  });
+});
+
+describe("US-021 Multi-Tenant RLS, Legacy Backfill & Shared Global GTFS Catalog on PGlite", () => {
+  it("preserves 100% of existing single-owner data and calibration state when upgrading from 0008 to 0009", async () => {
+    const upgradeDb = new PGlite();
+    try {
+      await upgradeDb.exec(SUPABASE_TEST_HARNESS_SQL);
+      await upgradeDb.exec(`
+        CREATE TABLE auth.users (
+          id uuid PRIMARY KEY,
+          email text,
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+      `);
+
+      for (const fileName of [
+        "0001_initial_schema.sql",
+        "0002_rls_and_outbox_functions.sql",
+        "0003_route_patterns.sql",
+        "0004_trip_checkins.sql",
+        "0005_whoami_rpc.sql",
+        "0006_commute_builder_and_grants.sql",
+        "0007_commute_alert_timing.sql",
+        "0008_gtfsrt_leg_telemetry.sql"
+      ]) {
+        const sqlText = await readFile(path.join(MIGRATIONS_DIR, fileName), "utf8");
+        await upgradeDb.exec(sqlText);
+      }
+
+      // Seed legacy single-owner auth.users + app_private.authorized_accounts
+      await upgradeDb.query(
+        `INSERT INTO auth.users (id, email) VALUES ($1::uuid, $2)`,
+        [OWNER_UID, OWNER_EMAIL]
+      );
+      await upgradeDb.query(
+        `INSERT INTO app_private.authorized_accounts (email, display_name, active)
+         VALUES ($1, 'Legacy Owner', true)`,
+        [OWNER_EMAIL]
+      );
+
+      // Seed shared catalog + legacy single-owner rows across all 9 per-user tables
+      await upgradeDb.query(
+        `INSERT INTO public.tracked_routes (route_id, short_name, system) VALUES ('UPG-R1', 'B11', 'troncal')`
+      );
+      await upgradeDb.query(
+        `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+         VALUES ('UPG-S1', '1', 'Origin', 4.6, -74.0), ('UPG-S2', '2', 'Dest', 4.7, -74.0)`
+      );
+      const cRes = await upgradeDb.query<{ id: string }>(
+        `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
+         VALUES ('Legacy Office', 28800, 62) RETURNING id`
+      );
+      const commuteId = cRes.rows[0]!.id;
+      const lRes = await upgradeDb.query<{ id: string }>(
+        `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+         VALUES ($1::uuid, 1, 'transit', 'UPG-R1', 'UPG-S1', 'UPG-S2', 22) RETURNING id`,
+        [commuteId]
+      );
+      const legId = lRes.rows[0]!.id;
+      const pRes = await upgradeDb.query<{ id: string }>(
+        `INSERT INTO public.commute_plans_today (commute_id, service_date, computed_leave_at, mode, breakdown_json)
+         VALUES ($1::uuid, '2026-12-08', now(), 'calibrated_schedule', '{}'::jsonb) RETURNING id`,
+        [commuteId]
+      );
+      const planId = pRes.rows[0]!.id;
+      await upgradeDb.query(
+        `INSERT INTO public.trip_checkins (plan_id, event_key, leg_id)
+         VALUES ($1::uuid, 'departed', $2::uuid)`,
+        [planId, legId]
+      );
+      await upgradeDb.query(
+        `INSERT INTO public.leg_observations (plan_id, leg_id, day_group, hour_bucket, raw_minutes, sched_minutes, status)
+         VALUES ($1::uuid, $2::uuid, 'weekday', 7, 25.00, 22.00, 'accepted')`,
+        [planId, legId]
+      );
+      await upgradeDb.query(
+        `INSERT INTO public.leg_calibration_state (leg_id, day_group, hour_bucket, n_valid, ewma_bias_min, robust_sigma_min, rolling_p85_min)
+         VALUES ($1::uuid, 'weekday', 7, 9, 2.75, 1.90, 26.50)`,
+        [legId]
+      );
+      await upgradeDb.query(
+        `INSERT INTO public.holiday_overrides (holiday_date, is_holiday, reason, ciclovia_override)
+         VALUES ('2026-12-24', true, 'Owner Custom Holiday', false)`
+      );
+      const chRes = await upgradeDb.query<{ id: string }>(
+        `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+         VALUES ('telegram', '{"chat_id":"555001"}'::jsonb, true, true) RETURNING id`
+      );
+      const channelId = chRes.rows[0]!.id;
+      await upgradeDb.query(
+        `INSERT INTO public.notification_outbox (dedupe_key, channel_id, payload_json, scheduled_for)
+         VALUES ('legacy-outbox-1', $1::uuid, '{"stage":"t30"}'::jsonb, now())`,
+        [channelId]
+      );
+
+      // Apply 0009 migration on populated database
+      const migration0009 = await readFile(
+        path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
+        "utf8"
+      );
+      await upgradeDb.exec(migration0009);
+      // Re-running 0009 must also be strictly idempotent
+      await upgradeDb.exec(migration0009);
+
+      // Verify authorized_users seeded cleanly with owner role
+      const authUsers = await upgradeDb.query<{
+        user_id: string;
+        email: string;
+        role: string;
+        status: string;
+        max_commutes: number;
+      }>("SELECT user_id, email, role, status, max_commutes FROM public.authorized_users");
+      assert.equal(authUsers.rows.length, 1);
+      assert.equal(authUsers.rows[0]!.user_id, OWNER_UID);
+      assert.equal(authUsers.rows[0]!.email, OWNER_EMAIL);
+      assert.equal(authUsers.rows[0]!.role, "owner");
+      assert.equal(authUsers.rows[0]!.status, "active");
+
+      // Verify all 9 per-user tables preserved 100% of rows backfilled to OWNER_UID
+      for (const tbl of [
+        "commutes",
+        "commute_legs",
+        "commute_plans_today",
+        "trip_checkins",
+        "leg_observations",
+        "leg_calibration_state",
+        "holiday_overrides",
+        "notification_channels",
+        "notification_outbox"
+      ]) {
+        const rows = await upgradeDb.query<{ user_id: string }>(
+          `SELECT user_id FROM public.${tbl}`
+        );
+        assert.equal(rows.rows.length, 1, `Expected 1 preserved row in public.${tbl}`);
+        assert.equal(rows.rows[0]!.user_id, OWNER_UID, `Expected user_id = OWNER_UID in public.${tbl}`);
+      }
+
+      // Confirm calibration numbers were not altered
+      const cal = await upgradeDb.query<{ n_valid: number; ewma_bias_min: string }>(
+        `SELECT n_valid, ewma_bias_min FROM public.leg_calibration_state WHERE leg_id = $1::uuid`,
+        [legId]
+      );
+      assert.equal(cal.rows[0]!.n_valid, 9);
+      assert.equal(Number(cal.rows[0]!.ewma_bias_min), 2.75);
+    } finally {
+      await upgradeDb.close();
+    }
+  });
+
+  it("enforces strict 3-user multi-tenant RLS isolation across Owner (A), Member (B), Unauthorized (C), Suspended (D), and Anon", async () => {
+    const mtDb = await createMigratedPglite();
+    const createAdapter = (runner: { query: PGlite["query"] }): DbSql => {
+      const fn = async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+        const res = await runner.query(text, values);
+        return res.rows;
+      };
+      (fn as unknown as { begin?: unknown }).begin = async <T>(
+        cb: (txSql: DbSql) => Promise<T>
+      ): Promise<T> => mtDb.transaction(async (tx) => cb(createAdapter(tx)));
+      return fn as unknown as DbSql;
+    };
+    const mtSql = createAdapter(mtDb);
+
+    try {
+      // Seed shared global GTFS catalog + live telemetry + ops heartbeat
+      const snapRes = await mtDb.query<{ id: string }>(
+        `INSERT INTO public.gtfs_snapshots (version_date, source_url, sha256, is_active)
+         VALUES ('2026-12-08', 'https://gtfs.example.test/GTFS.zip', 'abc123', true) RETURNING id`
+      );
+      const snapId = snapRes.rows[0]!.id;
+      await mtDb.query(
+        `INSERT INTO public.tracked_routes (route_id, short_name, rider_codes, system)
+         VALUES ('MT-R1', 'B11', ARRAY['B11'], 'troncal')`
+      );
+      await mtDb.query(
+        `INSERT INTO public.tracked_stops (stop_id, code, name, lat, lon)
+         VALUES ('MT-S1', '101', 'Portal Norte', 4.75, -74.04), ('MT-S2', '102', 'Calle 72', 4.65, -74.06)`
+      );
+      await mtDb.query(
+        `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+         VALUES ('MT-R1', 0, 'Sur', ARRAY['MT-S1', 'MT-S2'])`
+      );
+      await mtDb.query(
+        `INSERT INTO public.route_leg_profiles (route_id, origin_stop_id, dest_stop_id, day_group, hour_bucket, sched_headway_min, sched_runtime_min, snapshot_id)
+         VALUES ('MT-R1', 'MT-S1', 'MT-S2', 'weekday', 7, 6.00, 20.00, $1::uuid)`,
+        [snapId]
+      );
+      await mtDb.query(
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status, active_vehicle_count)
+         VALUES ('MT-R1', 0, 'MT-S1', 'live', 4)`
+      );
+      await mtDb.query(
+        `INSERT INTO public.worker_heartbeats (worker_name, gtfs_version)
+         VALUES ('evaluator', '2026-12-08')`
+      );
+
+      // 1. User A (owner) invites User B (member, max_commutes = 2) via RLS INSERT on authorized_users
+      await runAsRole(
+        mtDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const insertedMember = await tx.query<{ user_id: string; role: string }>(
+            `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+             VALUES ($1::uuid, $2, 'member', 'active', 2)
+             RETURNING user_id, role`,
+            [MEMBER_UID, MEMBER_EMAIL]
+          );
+          assert.equal(insertedMember.rows[0]?.user_id, MEMBER_UID);
+          assert.equal(insertedMember.rows[0]?.role, "member");
+
+          // Owner can read worker_heartbeats
+          const hb = await tx.query("SELECT worker_name FROM public.worker_heartbeats");
+          assert.equal(hb.rows.length, 1);
+
+          // Owner creates their own commute via save_commute_with_legs, holiday override, and Telegram channel
+          const ownerCommuteRes = await tx.query<{ id: string }>(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Owner Office","target_arrival_sec":28800,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"transit","route_id":"MT-R1","origin_stop_id":"MT-S1","dest_stop_id":"MT-S2","default_minutes":20}]'::jsonb
+             ) AS id`
+          );
+          assert.ok(ownerCommuteRes.rows[0]?.id);
+
+          await tx.query(
+            `INSERT INTO public.holiday_overrides (holiday_date, is_holiday, reason, ciclovia_override)
+             VALUES ('2026-12-10', true, 'Owner Personal Off Day', false)`
+          );
+          await tx.query(
+            `INSERT INTO public.notification_channels (type, destination_json, verified, active)
+             VALUES ('telegram', '{"chat_id":"111000"}'::jsonb, true, true)`
+          );
+        }
+      );
+
+      // Seed worker-written rows for User A (plan, checkin, observation, calibration, outbox)
+      const ownerCommuteRow = await mtDb.query<{ id: string }>(
+        `SELECT id FROM public.commutes WHERE user_id = $1::uuid`,
+        [OWNER_UID]
+      );
+      const ownerCommuteId = ownerCommuteRow.rows[0]!.id;
+      const ownerLegRow = await mtDb.query<{ id: string }>(
+        `SELECT id FROM public.commute_legs WHERE commute_id = $1::uuid`,
+        [ownerCommuteId]
+      );
+      const ownerLegId = ownerLegRow.rows[0]!.id;
+      const ownerChannelRow = await mtDb.query<{ id: string }>(
+        `SELECT id FROM public.notification_channels WHERE user_id = $1::uuid`,
+        [OWNER_UID]
+      );
+      const ownerChannelId = ownerChannelRow.rows[0]!.id;
+
+      const ownerPlan = await upsertCommutePlanToday(mtSql, {
+        userId: OWNER_UID,
+        commuteId: ownerCommuteId,
+        serviceDate: "2026-12-08",
+        computedLeaveAt: new Date("2026-12-08T12:15:00.000Z"),
+        mode: "theoretical_schedule",
+        breakdownJson: { serviceDay: { dayGroup: "weekday" } }
+      });
+      await recordTripCheckin(mtSql, {
+        userId: OWNER_UID,
+        planId: ownerPlan.id,
+        eventKey: "departed"
+      });
+      await recordLegObservationAndRecalibrate(mtSql, {
+        userId: OWNER_UID,
+        planId: ownerPlan.id,
+        legId: ownerLegId,
+        dayGroup: "weekday",
+        hourBucket: 7,
+        rawMinutes: 22,
+        schedMinutes: 20
+      });
+      await enqueueNotification(mtSql, {
+        userId: OWNER_UID,
+        dedupeKey: `${ownerCommuteId}:2026-12-08:t30:${ownerChannelId}`,
+        channelId: ownerChannelId,
+        payloadJson: { stage: "t30" },
+        scheduledFor: new Date("2026-12-08T11:45:00.000Z")
+      });
+
+      // 2. User B (active member): full CRUD on own data, reads shared GTFS, STRICTLY ISOLATED from User A & worker_heartbeats
+      let memberCommuteId = "";
+      let memberLegId = "";
+
+      await runAsRole(
+        mtDb,
+        "authenticated",
+        { sub: MEMBER_UID, email: MEMBER_EMAIL },
+        async (tx) => {
+          // is_current_user_authorized() is true for active member
+          const whoami = await tx.query<{ ok: boolean }>(
+            "SELECT public.is_current_user_authorized() AS ok"
+          );
+          assert.equal(whoami.rows[0]?.ok, true);
+
+          // Member sees ONLY their own row in authorized_users and cannot insert/update directory
+          const dirRows = await tx.query<{ user_id: string }>(
+            "SELECT user_id FROM public.authorized_users"
+          );
+          assert.deepEqual(
+            dirRows.rows.map((r) => r.user_id),
+            [MEMBER_UID]
+          );
+          await expectTxError(
+            tx,
+            `INSERT INTO public.authorized_users (user_id, email, role)
+             VALUES ('55555555-5555-4555-8555-555555555555'::uuid, 'rogue@example.test', 'owner')`,
+            /row-level security/i
+          );
+          const roleEscalation = await tx.query(
+            `UPDATE public.authorized_users SET role = 'owner' WHERE user_id = $1::uuid RETURNING user_id`,
+            [MEMBER_UID]
+          );
+          assert.equal(roleEscalation.rows.length, 0);
+
+          // Member CAN read all 6 shared global GTFS & live telemetry tables
+          for (const sharedTbl of [
+            "gtfs_snapshots",
+            "tracked_routes",
+            "tracked_stops",
+            "tracked_route_patterns",
+            "route_leg_profiles",
+            "gtfsrt_leg_telemetry"
+          ]) {
+            const sharedRead = await tx.query(`SELECT * FROM public.${sharedTbl}`);
+            assert.equal(sharedRead.rows.length, sharedTbl === "tracked_stops" ? 2 : 1);
+          }
+
+          // Member CANNOT read ops worker_heartbeats (0 rows via owner-only RLS)
+          const hbRead = await tx.query("SELECT * FROM public.worker_heartbeats");
+          assert.equal(hbRead.rows.length, 0);
+
+          // Member sees ZERO of User A's rows across ALL 9 per-user tables
+          for (const userTbl of [
+            "commutes",
+            "commute_legs",
+            "commute_plans_today",
+            "trip_checkins",
+            "leg_observations",
+            "leg_calibration_state",
+            "holiday_overrides",
+            "notification_channels",
+            "notification_outbox"
+          ]) {
+            const read = await tx.query(`SELECT * FROM public.${userTbl}`);
+            assert.equal(read.rows.length, 0, `Member must see 0 rows of Owner data in public.${userTbl}`);
+          }
+
+          // Member CANNOT update or delete User A's commute (direct SQL or RPC)
+          const crossUpdate = await tx.query(
+            `UPDATE public.commutes SET name = 'Hacked' WHERE id = $1::uuid RETURNING id`,
+            [ownerCommuteId]
+          );
+          assert.equal(crossUpdate.rows.length, 0);
+
+          const crossDelete = await tx.query(
+            `DELETE FROM public.commutes WHERE id = $1::uuid RETURNING id`,
+            [ownerCommuteId]
+          );
+          assert.equal(crossDelete.rows.length, 0);
+
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               '${ownerCommuteId}'::uuid,
+               '{"name":"Hijack","target_arrival_sec":32400,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb
+             )`,
+            /not found or not accessible/i
+          );
+
+          // Member CANNOT spoof user_id = OWNER_UID or attach a leg to User A's commute
+          await expectTxError(
+            tx,
+            `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask)
+             VALUES ('${OWNER_UID}'::uuid, 'Spoof', 28800, 62)`,
+            /row-level security/i
+          );
+          await expectTxError(
+            tx,
+            `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, default_minutes)
+             VALUES ('${MEMBER_UID}'::uuid, '${ownerCommuteId}'::uuid, 9, 'walk', 5)`,
+            /row-level security/i
+          );
+
+          // Member CAN CRUD own holiday override on the SAME date as Owner (per-user composite PK!)
+          await tx.query(
+            `INSERT INTO public.holiday_overrides (holiday_date, is_holiday, reason, ciclovia_override)
+             VALUES ('2026-12-10', false, 'Member Works Today', null)`
+          );
+          const memberOverrides = await tx.query<{ holiday_date: string; is_holiday: boolean }>(
+            `SELECT holiday_date::text AS holiday_date, is_holiday FROM public.holiday_overrides`
+          );
+          assert.equal(memberOverrides.rows.length, 1);
+          assert.equal(memberOverrides.rows[0]?.is_holiday, false);
+
+          // Member CAN create up to max_commutes (2) via save_commute_with_legs, and 3rd is rejected by quota!
+          const c1 = await tx.query<{ id: string }>(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Morning","target_arrival_sec":30600,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"transit","route_id":"MT-R1","origin_stop_id":"MT-S1","dest_stop_id":"MT-S2","default_minutes":20}]'::jsonb
+             ) AS id`
+          );
+          memberCommuteId = c1.rows[0]!.id;
+
+          const c1Legs = await tx.query<{ id: string }>(
+            `SELECT id FROM public.commute_legs WHERE commute_id = $1::uuid`,
+            [memberCommuteId]
+          );
+          memberLegId = c1Legs.rows[0]!.id;
+
+          const c2 = await tx.query<{ id: string }>(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Evening","target_arrival_sec":64800,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":10}]'::jsonb
+             ) AS id`
+          );
+          assert.ok(c2.rows[0]?.id);
+
+          // 3rd commute exceeds member's max_commutes = 2 quota
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Member Over Quota","target_arrival_sec":70000,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb
+             )`,
+            /quota exceeded/i
+          );
+
+          // Updating existing commute still succeeds at quota and preserves leg ID in place
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               $1::uuid,
+               '{"name":"Member Morning Edited","target_arrival_sec":31200,"active_days_mask":62}'::jsonb,
+               $2::jsonb
+             )`,
+            [
+              memberCommuteId,
+              JSON.stringify([
+                {
+                  id: memberLegId,
+                  leg_type: "transit",
+                  route_id: "MT-R1",
+                  origin_stop_id: "MT-S1",
+                  dest_stop_id: "MT-S2",
+                  default_minutes: 21
+                }
+              ])
+            ]
+          );
+          const editedLeg = await tx.query<{ id: string }>(
+            `SELECT id FROM public.commute_legs WHERE commute_id = $1::uuid`,
+            [memberCommuteId]
+          );
+          assert.equal(editedLeg.rows[0]?.id, memberLegId);
+        }
+      );
+
+      // 3. Verify User A (owner) CANNOT see User B's commutes or holiday overrides under RLS
+      await runAsRole(
+        mtDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const ownerVisibleCommutes = await tx.query<{ id: string; user_id: string }>(
+            "SELECT id, user_id FROM public.commutes"
+          );
+          assert.deepEqual(
+            ownerVisibleCommutes.rows.map((r) => r.id),
+            [ownerCommuteId]
+          );
+
+          const ownerVisibleOverrides = await tx.query<{ reason: string }>(
+            "SELECT reason FROM public.holiday_overrides"
+          );
+          assert.deepEqual(
+            ownerVisibleOverrides.rows.map((r) => r.reason),
+            ["Owner Personal Off Day"]
+          );
+        }
+      );
+
+      // 4. Verify Telegram pairing strictly blocks cross-tenant chat_id hijacking
+      const memberPairReq = await createTelegramPairingRequest(
+        mtSql,
+        15,
+        new Date("2026-12-08T12:00:00.000Z"),
+        MEMBER_UID
+      );
+      const hijackAttempt = await completeTelegramPairing(
+        mtSql,
+        memberPairReq.pairingCode,
+        { chatId: "111000", username: "hijacker" },
+        new Date("2026-12-08T12:01:00.000Z")
+      );
+      assert.equal(hijackAttempt, null);
+
+      // Pairing with User B's own distinct chat_id succeeds
+      const memberPaired = await completeTelegramPairing(
+        mtSql,
+        memberPairReq.pairingCode,
+        { chatId: "222000", username: "member_chat" },
+        new Date("2026-12-08T12:02:00.000Z")
+      );
+      assert.ok(memberPaired);
+      assert.equal(memberPaired.user_id, MEMBER_UID);
+
+      // 5. User C (unauthorized authenticated) is denied everywhere (0 rows on shared + user tables, rejected on writes)
+      await runAsRole(
+        mtDb,
+        "authenticated",
+        { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+        async (tx) => {
+          const whoami = await tx.query<{ ok: boolean }>(
+            "SELECT public.is_current_user_authorized() AS ok"
+          );
+          assert.equal(whoami.rows[0]?.ok, false);
+
+          for (const tbl of [
+            "authorized_users",
+            "gtfs_snapshots",
+            "tracked_routes",
+            "tracked_stops",
+            "tracked_route_patterns",
+            "route_leg_profiles",
+            "gtfsrt_leg_telemetry",
+            "worker_heartbeats",
+            "commutes",
+            "commute_legs",
+            "commute_plans_today",
+            "trip_checkins",
+            "leg_observations",
+            "leg_calibration_state",
+            "holiday_overrides",
+            "notification_channels",
+            "notification_outbox"
+          ]) {
+            const read = await tx.query(`SELECT * FROM public.${tbl}`);
+            assert.equal(read.rows.length, 0, `Unauthorized user must see 0 rows in public.${tbl}`);
+          }
+
+          await expectTxError(
+            tx,
+            `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask)
+             VALUES ('Intruder Commute', 28800, 62)`,
+            /row-level security/i
+          );
+        }
+      );
+
+      // 6. Legacy owner auto-binding via ensure_authorized_user_binding()
+      const legacyBootUid = "66666666-6666-4666-8666-666666666666";
+      const legacyBootEmail = "legacy-boot@example.test";
+      await mtDb.query(
+        `INSERT INTO app_private.authorized_accounts (email, display_name, active)
+         VALUES ($1, 'Bootstrap Owner', true)`,
+        [legacyBootEmail]
+      );
+      await runAsRole(
+        mtDb,
+        "authenticated",
+        { sub: legacyBootUid, email: legacyBootEmail },
+        async (tx) => {
+          const bound = await tx.query<{ user_id: string; role: string; status: string }>(
+            "SELECT user_id, role, status FROM public.ensure_authorized_user_binding()"
+          );
+          assert.equal(bound.rows.length, 1);
+          assert.equal(bound.rows[0]!.user_id, legacyBootUid);
+          assert.equal(bound.rows[0]!.role, "owner");
+          assert.equal(bound.rows[0]!.status, "active");
+        }
+      );
+    } finally {
+      await mtDb.close();
+    }
   });
 });

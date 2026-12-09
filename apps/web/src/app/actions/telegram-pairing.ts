@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getOwnerAuthState } from "@/lib/auth";
+import { requireAuthorizedUserApi } from "@/lib/auth";
 import {
   createTelegramPairingPayload,
   DEFAULT_PAIRING_TTL_MINUTES,
@@ -28,14 +28,14 @@ export type GeneratePairingResult =
 
 /**
  * Generates a one-time Telegram pairing code (8 chars, 15-minute TTL) and persists
- * ONLY its SHA-256 hash into public.notification_channels under the owner's RLS session.
+ * ONLY its SHA-256 hash into public.notification_channels under the user's RLS session.
  */
 export async function generateTelegramPairingCodeAction(): Promise<GeneratePairingResult> {
-  const auth = await getOwnerAuthState();
-  if (auth.status !== "authorized") {
+  const auth = await requireAuthorizedUserApi();
+  if (!auth.ok) {
     return {
       ok: false,
-      error: "Unauthorized: only the active owner account can generate pairing codes."
+      error: auth.error
     };
   }
 
@@ -45,6 +45,7 @@ export async function generateTelegramPairingCodeAction(): Promise<GeneratePairi
   const { data, error } = await supabase
     .from("notification_channels")
     .insert({
+      user_id: auth.user.id,
       type: "telegram",
       destination_json: {},
       pairing_code_hash: payload.pairingCodeHash,

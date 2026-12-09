@@ -8,7 +8,7 @@ import {
   type DbSql
 } from "@transmitracker/db";
 import { runEvaluatorTick } from "../evaluator.js";
-import { createWorkerTestDb } from "../testDbHelper.js";
+import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import { TelegramBotClient, type TelegramUpdate } from "./api.js";
 import { encodeCallbackData } from "./callbacks.js";
 import { runPairTelegramCli } from "./pair-cli.js";
@@ -128,22 +128,23 @@ describe("Telegram Long Poller, Pairing, 1-Tap Calibration & Skip Flow (US-008)"
     }
 
     const commuteRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commutes (name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
-       VALUES ('Morning Office B11', 28800, 62, 5, 1.40, true)
-       RETURNING id`
+      `INSERT INTO public.commutes (user_id, name, target_arrival_sec, active_days_mask, safety_margin_min, z_skew, enabled)
+       VALUES ($1::uuid, 'Morning Office B11', 28800, 62, 5, 1.40, true)
+       RETURNING id`,
+      [DEFAULT_TEST_OWNER_ID]
     );
     const commuteId = commuteRes.rows[0]!.id;
 
     await db.query(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 1, 'walk', NULL, NULL, NULL, 5.0)`,
-      [commuteId]
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 1, 'walk', NULL, NULL, NULL, 5.0)`,
+      [commuteId, DEFAULT_TEST_OWNER_ID]
     );
     const transitLegRes = await db.query<{ id: string }>(
-      `INSERT INTO public.commute_legs (commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
-       VALUES ($1, 2, 'transit', 'R-B11', 'S-ORIG', 'S-DEST', 20.0)
+      `INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes)
+       VALUES ($2::uuid, $1, 2, 'transit', 'R-B11', 'S-ORIG', 'S-DEST', 20.0)
        RETURNING id`,
-      [commuteId]
+      [commuteId, DEFAULT_TEST_OWNER_ID]
     );
     const transitLegId = transitLegRes.rows[0]!.id;
 

@@ -316,6 +316,7 @@ async function handleIncomingMessage(
         refreshEvaluator: deps.refreshEvaluator
       },
       chatId,
+      verified.user_id,
       effectiveCommand,
       now
     );
@@ -364,6 +365,7 @@ async function handleIncomingCallbackQuery(
         },
         callbackQuery,
         chatId,
+        verified.user_id,
         interactiveAction,
         now
       );
@@ -389,7 +391,12 @@ async function handleIncomingCallbackQuery(
   }
 
   try {
-    const planCtx = await getPlanContextForCheckin(deps.sql, action.planId);
+    // Strictly scope plan lookup to the verified Telegram chat's owning user_id
+    const planCtx = await getPlanContextForCheckin(
+      deps.sql,
+      action.planId,
+      verified.user_id
+    );
     if (!planCtx) {
       await safeAnswerCallbackQuery(deps, callbackQuery.id, "Trip plan not found.");
       return;
@@ -411,6 +418,7 @@ async function handleIncomingCallbackQuery(
 
     const eventKey = callbackActionToEventKey(action);
     const checkin = await recordTripCheckin(deps.sql, {
+      userId: verified.user_id,
       planId: action.planId,
       eventKey,
       legId: matchedLeg?.id ?? null,
@@ -418,7 +426,7 @@ async function handleIncomingCallbackQuery(
       telegramCallbackId: callbackQuery.id
     });
 
-    const allCheckins = await listTripCheckins(deps.sql, action.planId);
+    const allCheckins = await listTripCheckins(deps.sql, action.planId, verified.user_id);
     let toastText: string;
 
     if (!checkin.inserted) {
@@ -453,6 +461,7 @@ async function handleIncomingCallbackQuery(
           );
 
           const recal = await recordLegObservationAndRecalibrate(deps.sql, {
+            userId: verified.user_id,
             planId: action.planId,
             legId: matchedLeg.id,
             dayGroup: planCtx.dayGroup,

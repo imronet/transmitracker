@@ -107,6 +107,7 @@ export {
 } from "./gtfsrt.js";
 
 export type {
+  AuthorizedUserRow,
   CommuteLegRow,
   CommutePlanTodayRow,
   CommuteRow,
@@ -133,5 +134,7 @@ export type {
   TrackedStopRow,
   TransitSystem,
   TripCheckinRow,
+  UserRole,
+  UserStatus,
   WorkerHeartbeatRow
 } from "./schema.js";
