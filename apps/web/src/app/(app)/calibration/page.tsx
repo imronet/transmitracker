@@ -23,6 +23,7 @@ import {
 } from "@/lib/plans";
 import { formatBogotaTimestamp } from "@/lib/status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { summarizeCalibrationLegInsight } from "@/lib/ux-copy";
 
 export const metadata: Metadata = {
   title: "Calibration"
@@ -226,74 +227,43 @@ export default async function CalibrationPage() {
         </div>
 
         <span className="self-start rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs tabular-nums text-muted sm:self-auto">
-          {t("cal.sigmaThreshold", { count: CALIBRATION_SIGMA_MIN_SAMPLES })}
+          {t("cal.calibratedSummaryPill", {
+            calibrated: summary.calibratedLegsCount,
+            total: summary.totalTransitLegs
+          })}
         </span>
       </div>
 
-      {/* Top Summary Metrics */}
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-faint">
-            {t("cal.trackedLegs")}
-          </p>
-          <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
-            {summary.totalTransitLegs}
-          </p>
-          <p className="mt-1 text-[11px] text-faint">
-            {t("cal.acrossCommutes", { count: commutesWithTransitLegs.length })}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-faint">
-            {t("cal.calibratedLegs")}
-          </p>
-          <p className="mt-1.5 text-2xl font-semibold text-emerald-ink">
-            {summary.calibratedLegsCount}
-            <span className="ml-1.5 text-sm font-normal text-faint">
-              / {summary.totalTransitLegs}
+      {/* Friendly 2-Step Explainer Card */}
+      <section className="rounded-xl border border-line bg-surface p-5">
+        <p className="text-sm font-semibold tracking-tight text-ink-strong">
+          {t("cal.explainerTitle")}
+        </p>
+        <p className="mt-1 text-xs leading-relaxed text-muted">
+          {t("cal.explainerSubtitle")}
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded border border-emerald-border bg-emerald-bg font-mono text-[11px] font-semibold text-emerald-ink">
+              1
             </span>
-          </p>
-          <p className="mt-1 text-[11px] text-faint">
-            {t("cal.warmingUp", {
-              min: summary.minSamplesThreshold,
-              warming: summary.warmingLegsCount
-            })}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <p className="text-[10px] uppercase tracking-wider text-faint">
-            {t("cal.observationsRecorded")}
-          </p>
-          <p className="mt-1.5 text-2xl font-semibold text-ink-strong">
-            {summary.totalObservationsCount}
-          </p>
-          <p className="mt-1 text-[11px] text-faint">
-            {t("cal.showingLatest", { count: recentObservations.length })}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-line bg-surface p-4 font-mono tabular-nums">
-          <div className="flex items-center gap-1.5">
-            <p className="text-[10px] uppercase tracking-wider text-faint">
-              {t("cal.recentClassifications")}
+            <p className="mt-2 text-xs font-semibold text-ink-strong">
+              {t("cal.step1Title")}
             </p>
-            <InfoTooltip
-              label={t("cal.recentClassifications")}
-              content={t("tooltip.observationStatuses")}
-            />
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
+              {t("cal.step1Body")}
+            </p>
           </div>
-          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-            <span className="rounded border border-emerald-border bg-emerald-bg px-2 py-0.5 text-emerald-ink">
-              {t("cal.accepted")}: {summary.statusCounts.accepted}
+          <div className="rounded-lg border border-line-subtle bg-subtle p-3.5">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded border border-emerald-border bg-emerald-bg font-mono text-[11px] font-semibold text-emerald-ink">
+              2
             </span>
-            <span className="rounded border border-amber-border bg-amber-bg px-2 py-0.5 text-amber-ink">
-              {t("cal.clamped")}: {summary.statusCounts.clamped}
-            </span>
-            <span className="rounded border border-crimson-border bg-crimson-bg px-2 py-0.5 text-crimson-ink">
-              {t("cal.rejected")}: {summary.statusCounts.rejected_outlier}
-            </span>
+            <p className="mt-2 text-xs font-semibold text-ink-strong">
+              {t("cal.step2Title")}
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
+              {t("cal.step2Body")}
+            </p>
           </div>
         </div>
       </section>
@@ -355,8 +325,25 @@ export default async function CalibrationPage() {
                     {legs.map((leg) => {
                       const display = buildLegDisplay(leg);
                       const states = statesByLegId.get(leg.id) ?? [];
-                      const bestN = states.reduce((acc, s) => Math.max(acc, s.n_valid), 0);
-                      const isCalibrated = bestN >= CALIBRATION_SIGMA_MIN_SAMPLES;
+                      const insight = summarizeCalibrationLegInsight(
+                        states,
+                        CALIBRATION_SIGMA_MIN_SAMPLES
+                      );
+                      const progressPct = Math.round(insight.progressRatio * 100);
+
+                      const insightText =
+                        insight.kind === "empty"
+                          ? t("cal.insightEmpty")
+                          : insight.kind === "learning"
+                            ? t("cal.insightLearning", {
+                                count: insight.bestSamples,
+                                min: insight.minSamples
+                              })
+                            : insight.kind === "on_schedule"
+                              ? t("cal.insightOnSchedule")
+                              : insight.kind === "slower"
+                                ? t("cal.insightSlower", { min: insight.roundedDeltaMin })
+                                : t("cal.insightFaster", { min: insight.roundedDeltaMin });
 
                       return (
                         <div
@@ -365,9 +352,6 @@ export default async function CalibrationPage() {
                         >
                           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="flex min-w-0 flex-wrap items-center gap-2">
-                              <span className="font-mono text-[10px] tabular-nums text-faint">
-                                {t("cal.legNumber", { seq: leg.seq })}
-                              </span>
                               <span className="rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 font-mono text-[10px] text-emerald-ink">
                                 {display.systemLabel}
                               </span>
@@ -379,131 +363,158 @@ export default async function CalibrationPage() {
                               </span>
                             </div>
 
-                            <span
-                              className={`self-start rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider sm:self-auto ${
-                                isCalibrated
-                                  ? "border-emerald-border bg-emerald-bg text-emerald-ink"
-                                  : "border-amber-border bg-amber-bg text-amber-ink"
-                              }`}
-                            >
-                              {isCalibrated
-                                ? t("cal.calibratedObs", { count: bestN })
-                                : t("cal.theoreticalObs", {
-                                    count: bestN,
-                                    min: CALIBRATION_SIGMA_MIN_SAMPLES
-                                  })}
-                            </span>
+                            {insight.latestUpdatedAt ? (
+                              <span className="font-mono text-[10px] tabular-nums text-faint">
+                                {t("cal.lastUpdated", {
+                                  time: formatBogotaTimestamp(insight.latestUpdatedAt)
+                                })}
+                              </span>
+                            ) : null}
                           </div>
 
-                          {states.length === 0 ? (
-                            <p className="mt-3 border-t border-line-subtle pt-2.5 text-xs text-faint">
-                              {t("cal.noObservationsLeg")}
-                            </p>
-                          ) : (
-                            <div className="mt-3 space-y-2 border-t border-line-subtle pt-3">
-                              {states.map((state) => {
-                                const bucketCalibrated =
-                                  state.n_valid >= CALIBRATION_SIGMA_MIN_SAMPLES;
-                                const ewmaBias = Number(state.ewma_bias_min);
-                                const robustSigma = Number(state.robust_sigma_min);
-                                const rollingP85 =
-                                  state.rolling_p85_min !== null
-                                    ? Number(state.rolling_p85_min)
-                                    : null;
-
-                                return (
-                                  <div
-                                    key={`${state.leg_id}-${state.day_group}-${state.hour_bucket}`}
-                                    className="grid grid-cols-2 gap-3 rounded-md border border-line-subtle bg-surface px-3 py-2.5 font-mono text-xs tabular-nums sm:grid-cols-6"
-                                  >
-                                    <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        {t("cal.bucket")}
-                                      </p>
-                                      <p className="mt-0.5 text-ink-strong">
-                                        {formatDayGroupShort(state.day_group, t)}{" "}
-                                        {formatHourBucket(state.hour_bucket)}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        n_valid
-                                      </p>
-                                      <p
-                                        className={`mt-0.5 font-medium ${
-                                          bucketCalibrated
-                                            ? "text-emerald-ink"
-                                            : "text-amber-ink"
-                                        }`}
-                                      >
-                                        {state.n_valid} / {CALIBRATION_SIGMA_MIN_SAMPLES}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <div className="flex items-center gap-1">
-                                        <p className="text-[10px] uppercase text-faint">
-                                          {t("cal.ewmaBias")}
-                                        </p>
-                                        <InfoTooltip
-                                          label={t("cal.ewmaBias")}
-                                          content={t("tooltip.ewmaBias")}
-                                        />
-                                      </div>
-                                      <p
-                                        className={`mt-0.5 font-medium ${
-                                          ewmaBias > 0.05
-                                            ? "text-amber-ink"
-                                            : ewmaBias < -0.05
-                                              ? "text-emerald-ink"
-                                              : "text-ink"
-                                        }`}
-                                      >
-                                        {formatSignedMinutes(ewmaBias)}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <div className="flex items-center gap-1">
-                                        <p className="text-[10px] uppercase text-faint">
-                                          {t("cal.robustSigma")}
-                                        </p>
-                                        <InfoTooltip
-                                          label={t("cal.robustSigma")}
-                                          content={t("tooltip.madRobustSigma")}
-                                        />
-                                      </div>
-                                      <p className="mt-0.5 text-ink">
-                                        {formatMinutesDecimal(robustSigma)}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <div className="flex items-center gap-1">
-                                        <p className="text-[10px] uppercase text-faint">
-                                          {t("cal.rollingP85")}
-                                        </p>
-                                        <InfoTooltip
-                                          label={t("cal.rollingP85")}
-                                          content={t("tooltip.rollingP85")}
-                                        />
-                                      </div>
-                                      <p className="mt-0.5 text-ink">
-                                        {rollingP85 !== null
-                                          ? formatMinutesDecimal(rollingP85)
-                                          : "--"}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <p className="text-[10px] uppercase text-faint">
-                                        {t("cal.updatedCot")}
-                                      </p>
-                                      <p className="mt-0.5 text-[11px] text-muted">
-                                        {formatBogotaTimestamp(state.updated_at)}
-                                      </p>
-                                    </div>
-                                  </div>
-                                );
-                              })}
+                          {/* Plain-Language Insight & Confidence Progress Bar */}
+                          <div className="mt-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p
+                                className={`text-xs font-medium ${
+                                  insight.kind === "slower"
+                                    ? "text-amber-ink"
+                                    : insight.isCalibrated
+                                      ? "text-emerald-ink"
+                                      : "text-ink"
+                                }`}
+                              >
+                                {insightText}
+                              </p>
+                              <span className="font-mono text-[10px] tabular-nums text-faint">
+                                {progressPct}%
+                              </span>
                             </div>
-                          )}
+
+                            <div
+                              aria-hidden="true"
+                              className="h-1.5 w-full overflow-hidden rounded-full bg-elevated"
+                            >
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  insight.isCalibrated ? "bg-emerald-signal" : "bg-amber-signal"
+                                }`}
+                                style={{ width: `${Math.max(progressPct, insight.bestSamples > 0 ? 12 : 0)}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Progressive Disclosure: Technical EWMA/MAD Details */}
+                          {states.length > 0 ? (
+                            <details className="mt-3 border-t border-line-subtle pt-2.5">
+                              <summary className="cursor-pointer select-none font-mono text-[11px] text-muted transition hover:text-ink-strong">
+                                {t("cal.viewTechnicalDetails")}
+                              </summary>
+                              <div className="mt-2.5 space-y-2">
+                                {states.map((state) => {
+                                  const bucketCalibrated =
+                                    state.n_valid >= CALIBRATION_SIGMA_MIN_SAMPLES;
+                                  const ewmaBias = Number(state.ewma_bias_min);
+                                  const robustSigma = Number(state.robust_sigma_min);
+                                  const rollingP85 =
+                                    state.rolling_p85_min !== null
+                                      ? Number(state.rolling_p85_min)
+                                      : null;
+
+                                  return (
+                                    <div
+                                      key={`${state.leg_id}-${state.day_group}-${state.hour_bucket}`}
+                                      className="grid grid-cols-2 gap-3 rounded-md border border-line-subtle bg-surface px-3 py-2.5 font-mono text-xs tabular-nums sm:grid-cols-6"
+                                    >
+                                      <div>
+                                        <p className="text-[10px] uppercase text-faint">
+                                          {t("cal.bucket")}
+                                        </p>
+                                        <p className="mt-0.5 text-ink-strong">
+                                          {formatDayGroupShort(state.day_group, t)}{" "}
+                                          {formatHourBucket(state.hour_bucket)}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <p className="text-[10px] uppercase text-faint">
+                                          n_valid
+                                        </p>
+                                        <p
+                                          className={`mt-0.5 font-medium ${
+                                            bucketCalibrated
+                                              ? "text-emerald-ink"
+                                              : "text-amber-ink"
+                                          }`}
+                                        >
+                                          {state.n_valid} / {CALIBRATION_SIGMA_MIN_SAMPLES}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <div className="flex items-center gap-1">
+                                          <p className="text-[10px] uppercase text-faint">
+                                            {t("cal.ewmaBias")}
+                                          </p>
+                                          <InfoTooltip
+                                            label={t("cal.ewmaBias")}
+                                            content={t("tooltip.ewmaBias")}
+                                          />
+                                        </div>
+                                        <p
+                                          className={`mt-0.5 font-medium ${
+                                            ewmaBias > 0.05
+                                              ? "text-amber-ink"
+                                              : ewmaBias < -0.05
+                                                ? "text-emerald-ink"
+                                                : "text-ink"
+                                          }`}
+                                        >
+                                          {formatSignedMinutes(ewmaBias)}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <div className="flex items-center gap-1">
+                                          <p className="text-[10px] uppercase text-faint">
+                                            {t("cal.robustSigma")}
+                                          </p>
+                                          <InfoTooltip
+                                            label={t("cal.robustSigma")}
+                                            content={t("tooltip.madRobustSigma")}
+                                          />
+                                        </div>
+                                        <p className="mt-0.5 text-ink">
+                                          {formatMinutesDecimal(robustSigma)}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <div className="flex items-center gap-1">
+                                          <p className="text-[10px] uppercase text-faint">
+                                            {t("cal.rollingP85")}
+                                          </p>
+                                          <InfoTooltip
+                                            label={t("cal.rollingP85")}
+                                            content={t("tooltip.rollingP85")}
+                                          />
+                                        </div>
+                                        <p className="mt-0.5 text-ink">
+                                          {rollingP85 !== null
+                                            ? formatMinutesDecimal(rollingP85)
+                                            : "--"}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <p className="text-[10px] uppercase text-faint">
+                                          {t("cal.updatedCot")}
+                                        </p>
+                                        <p className="mt-0.5 text-[11px] text-muted">
+                                          {formatBogotaTimestamp(state.updated_at)}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </details>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -515,13 +526,13 @@ export default async function CalibrationPage() {
         )}
       </section>
 
-      {/* Recent Observations Log */}
-      <section className="rounded-xl border border-line bg-surface p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      {/* Collapsible Recent Observations Audit Log */}
+      <details className="rounded-xl border border-line bg-surface p-5">
+        <summary className="flex cursor-pointer select-none flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
+            <span className="text-sm font-semibold tracking-tight text-ink-strong">
               {t("cal.recentLogTitle")}
-            </h2>
+            </span>
             <p className="mt-0.5 text-xs text-muted">{t("cal.recentLogSubtitle")}</p>
           </div>
           <span className="font-mono text-xs tabular-nums text-faint">
@@ -530,10 +541,12 @@ export default async function CalibrationPage() {
               total: summary.totalObservationsCount
             })}
           </span>
-        </div>
+        </summary>
 
-        <CalibrationObservationsTable rows={observationRows} />
-      </section>
+        <div className="mt-4">
+          <CalibrationObservationsTable rows={observationRows} />
+        </div>
+      </details>
     </div>
   );
 }

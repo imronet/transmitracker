@@ -105,6 +105,20 @@ export const es = {
   "days.summary.weekends": "Fines de semana",
   "days.summary.none": "Sin días",
 
+  // Months
+  "month.1": "Enero",
+  "month.2": "Febrero",
+  "month.3": "Marzo",
+  "month.4": "Abril",
+  "month.5": "Mayo",
+  "month.6": "Junio",
+  "month.7": "Julio",
+  "month.8": "Agosto",
+  "month.9": "Septiembre",
+  "month.10": "Octubre",
+  "month.11": "Noviembre",
+  "month.12": "Diciembre",
+
   // Day groups & Service regimes
   "dayGroup.weekday": "Día hábil",
   "dayGroup.saturday": "Sábado",
@@ -169,7 +183,7 @@ export const es = {
   "overview.title": "Resumen",
   "overview.cicloviaBadge": "CICLOVÍA 07:00-14:00",
   "overview.todayPlansTitle": "Planes de salida de hoy",
-  "overview.todayPlansSubtitle": "Horarios deterministas de salida y llegada para {date} ({holidayPrefix}servicio {source})",
+  "overview.todayPlansSubtitle": "Horarios calculados para {date} ({holidayPrefix}{source})",
   "overview.holidayOverridesLink": "Excepciones de festivos",
   "overview.emptyNoCommutesBefore": "Aún no hay trayectos configurados.",
   "overview.emptyNoCommutesLink": "Crea tu primer trayecto",
@@ -247,10 +261,28 @@ export const es = {
 
   // Departure Plan Card & Schedule Breakdown
   "plan.notScheduledToday": "No programado hoy",
+  "plan.notScheduledHint": "Hoy es día no programado para este trayecto.",
   "plan.calibrated": "Calibrado",
   "plan.theoretical": "Teórico",
-  "plan.inactiveService": "Servicio inactivo",
-  "plan.livePreviewBadge": "Vista previa en vivo (esperando plan del worker)",
+  "plan.inactiveService": "Sin servicio",
+  "plan.inactiveServiceTitle": "Servicio no disponible a esta hora",
+  "plan.inactiveAfterHoursRoute":
+    "La ruta {route} no tiene servicio programado a esa hora. Prueba una hora más temprana o usa el simulador.",
+  "plan.inactiveAfterHoursGeneric":
+    "Uno de los tramos no tiene servicio programado a esa hora. Prueba una hora más temprana o usa el simulador.",
+  "plan.inactiveBeforeHoursRoute":
+    "La ruta {route} aún no ha iniciado operación a esa hora. Prueba una hora más tarde o usa el simulador.",
+  "plan.inactiveBeforeHoursGeneric":
+    "Uno de los tramos aún no ha iniciado operación a esa hora. Prueba una hora más tarde o usa el simulador.",
+  "plan.inactiveSyncingRoute":
+    "Los horarios de la ruta {route} se están actualizando. Intenta de nuevo en unos minutos.",
+  "plan.inactiveSyncingGeneric":
+    "Los horarios de este trayecto se están actualizando. Intenta de nuevo en unos minutos.",
+  "plan.inactiveGenericRoute":
+    "La ruta {route} no tiene servicio programado en este horario. Puedes probar otra hora en el simulador.",
+  "plan.inactiveGeneric":
+    "No hay servicio programado para este horario. Puedes probar otra hora en el simulador.",
+  "plan.livePreviewBadge": "Vista previa",
   "plan.targetArrival": "Llegada objetivo",
   "plan.scheduledDeparture": "Salida programada",
   "plan.estimatedArrival": "Llegada estimada",
@@ -319,7 +351,8 @@ export const es = {
     "Define tus trayectos puerta a puerta en Bogotá con tramos de caminata, TransMilenio/SITP y transbordo. Al guardar, el worker del Plano 3 extrae perfiles GTFS parada a parada y evalúa alertas deterministas automáticamente.",
   "commutes.createFirst": "+ Crear primer trayecto",
   "commutes.profilesSynced": "Perfiles sincronizados",
-  "commutes.pendingSync": "Pendiente próximo sync GTFS",
+  "commutes.statusReady": "Listo",
+  "commutes.pendingSync": "Sincronizando horarios...",
   "commutes.walkTransferOnly": "Solo caminata / transbordo",
   "commutes.modeForwardBadge": "Salir a una hora",
   "commutes.modeBackwardBadge": "Llegar a una hora",
@@ -530,11 +563,41 @@ export const es = {
   "holidays.defaultStatus": "domingo/festivo / Ciclovía ACTIVA",
   "holidays.editOverrideBtn": "Editar excepción",
   "holidays.addOverrideBtn": "+ Excepción",
+  "holidays.addOverrideForDate": "+ Agregar excepción para esta fecha",
   "holidays.prefillReason": "Excepción: {name} ({rule})",
+  "holidays.viewSwitcherLabel": "Cambiar vista de calendario",
+  "holidays.viewCalendar": "Calendario",
+  "holidays.viewList": "Lista",
+  "holidays.calendarTitle": "Calendario mensual de Colombia",
+  "holidays.calendarSubtitle":
+    "Festivos oficiales, Ciclovía dominical/festiva y tus excepciones personales mes a mes",
+  "holidays.prevMonth": "Anterior",
+  "holidays.nextMonth": "Siguiente",
+  "holidays.legendHoliday": "Festivo oficial",
+  "holidays.legendCiclovia": "Ciclovía",
+  "holidays.legendOverride": "Tu excepción",
+  "holidays.detailServiceDay": "Tipo de día",
+  "holidays.detailCiclovia": "Ciclovía (07:00-14:00)",
 
   // Calibration Page & Table
-  "cal.eyebrow": "Telemetría EWMA + MAD / Calibración empírica por tramo",
-  "cal.title": "Historial de calibración",
+  "cal.eyebrow": "Aprendizaje de tiempos reales",
+  "cal.title": "Calibración de trayectos",
+  "cal.calibratedSummaryPill": "{calibrated} / {total} tramos calibrados",
+  "cal.explainerTitle": "Cómo aprende TransMiTracker tus tiempos reales",
+  "cal.explainerSubtitle":
+    "Al inicio usamos los horarios oficiales de TransMilenio y SITP. Con unos pocos reportes tuyos en Telegram, ajustamos automáticamente cada tramo a tu ritmo real.",
+  "cal.step1Title": "Recibe tu recordatorio en Telegram",
+  "cal.step1Body": "Cada alerta de salida incluye botones rápidos para registrar tu viaje sin usar GPS.",
+  "cal.step2Title": "Toca \"Abordé\" y \"Me bajé\" de vez en cuando",
+  "cal.step2Body":
+    "Con 5 viajes registrados por tramo, tus horarios se calibran automáticamente y descartan retrasos extremos.",
+  "cal.lastUpdated": "Actualizado: {time}",
+  "cal.insightEmpty": "Usando horario oficial (aún sin viajes registrados)",
+  "cal.insightLearning": "Aún aprendiendo ({count}/{min} viajes registrados)",
+  "cal.insightOnSchedule": "En línea con el horario oficial",
+  "cal.insightSlower": "Suele tomar ~{min} min más que el horario oficial",
+  "cal.insightFaster": "Suele ser ~{min} min más rápido que el horario oficial",
+  "cal.viewTechnicalDetails": "Ver detalles estadísticos",
   "cal.sigmaThreshold": "Umbral sigma robusto: {count} obs. válidas",
   "cal.trackedLegs": "Tramos de transporte",
   "cal.acrossCommutes": "En {count} trayecto(s)",

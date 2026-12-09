@@ -51,72 +51,81 @@ export function CommuteCardActions({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={handleToggleEnabled}
-          disabled={isPending}
-          className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {enabled ? t("common.pause") : t("common.enable")}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/commutes/${commuteId}/simulator?mode=forward&now=1`}
+            className="rounded-md border border-emerald-border bg-emerald-bg px-3 py-1.5 font-mono text-[11px] font-semibold text-emerald-ink transition hover:bg-emerald-bg/80"
+          >
+            {t("common.estimateArrival")}
+          </Link>
 
-        <Link
-          href={`/commutes/${commuteId}/simulator`}
-          className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-ink transition hover:border-emerald-border hover:bg-emerald-bg"
-        >
-          {t("common.simulateWhatIf")}
-        </Link>
+          <Link
+            href={`/commutes/${commuteId}/simulator`}
+            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] font-medium text-ink transition hover:border-line-strong hover:bg-elevated"
+          >
+            {t("common.simulateWhatIf")}
+          </Link>
 
-        <Link
-          href={`/commutes/${commuteId}/simulator?mode=forward&now=1`}
-          className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] font-medium text-ink transition hover:border-line-strong hover:bg-elevated"
-        >
-          {t("common.estimateArrival")}
-        </Link>
+          <span
+            aria-hidden="true"
+            className="hidden h-4 w-px bg-line-subtle sm:inline-block"
+          />
 
-        <Link
-          href={`/commutes/${commuteId}/edit`}
-          className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
-        >
-          {t("common.edit")}
-        </Link>
+          <Link
+            href={`/commutes/${commuteId}/edit`}
+            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
+          >
+            {t("common.edit")}
+          </Link>
 
-        {confirmingDelete ? (
-          <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
-            <span className="font-mono text-[10px] text-crimson-ink">
-              {t("commutes.deleteConfirm", { name: commuteName })}
-            </span>
-            <button
-              type="button"
-              onClick={handleConfirmDelete}
-              disabled={isPending}
-              className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white transition hover:bg-crimson disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isPending ? t("common.deleting") : t("common.confirm")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(false)}
-              disabled={isPending}
-              className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted transition hover:text-ink-strong"
-            >
-              {t("common.cancel")}
-            </button>
-          </div>
-        ) : (
           <button
             type="button"
-            onClick={() => {
-              setError(null);
-              setConfirmingDelete(true);
-            }}
+            onClick={handleToggleEnabled}
             disabled={isPending}
-            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink transition hover:border-crimson-border hover:bg-crimson-bg disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {t("common.delete")}
+            {enabled ? t("common.pause") : t("common.enable")}
           </button>
-        )}
+        </div>
+
+        <div className="flex items-center">
+          {confirmingDelete ? (
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-crimson-border bg-crimson-bg px-2 py-1">
+              <span className="font-mono text-[10px] text-crimson-ink">
+                {t("commutes.deleteConfirm", { name: commuteName })}
+              </span>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isPending}
+                className="rounded border border-crimson-border bg-crimson px-2 py-0.5 font-mono text-[10px] font-medium text-white transition hover:bg-crimson disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isPending ? t("common.deleting") : t("common.confirm")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                disabled={isPending}
+                className="rounded border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-muted transition hover:text-ink-strong"
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setConfirmingDelete(true);
+              }}
+              disabled={isPending}
+              className="rounded-md border border-transparent px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink/85 transition hover:border-crimson-border hover:bg-crimson-bg hover:text-crimson-ink disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t("common.delete")}
+            </button>
+          )}
+        </div>
       </div>
 
       {error ? (

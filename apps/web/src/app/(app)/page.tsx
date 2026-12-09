@@ -9,6 +9,7 @@ import {
   type ForwardEtaResult,
   type ScheduleResult
 } from "@transmitracker/core";
+import type { CommuteLegStripItem } from "@/components/commute-leg-strip";
 import {
   DeparturePlanCard,
   type DeparturePlanCardProps
@@ -264,6 +265,29 @@ export default async function OverviewPage() {
     const targetArrivalClock = secondsToClock(commute.target_arrival_sec);
     const targetDepartureClock = isForward ? secondsToClock(commute.target_departure_sec!) : null;
     const activeDaysSummary = formatActiveDaysSummaryLocalized(commute.active_days_mask, locale);
+    const commuteLegs = legsByCommuteId.get(commute.id) ?? [];
+    const legStripItems: CommuteLegStripItem[] = commuteLegs.map((leg) => {
+      if (leg.leg_type === "walk" || leg.leg_type === "transfer") {
+        return {
+          id: leg.id,
+          seq: leg.seq,
+          legType: leg.leg_type,
+          durationMin: Number(leg.default_minutes)
+        };
+      }
+      const route = leg.route_id ? routesById[leg.route_id] : undefined;
+      const originStop = leg.origin_stop_id ? stopsById[leg.origin_stop_id] : undefined;
+      const destStop = leg.dest_stop_id ? stopsById[leg.dest_stop_id] : undefined;
+      return {
+        id: leg.id,
+        seq: leg.seq,
+        legType: "transit",
+        routeShortName: route?.short_name ?? leg.route_id ?? "?",
+        system: route?.system ?? null,
+        originName: originStop?.name ?? leg.origin_stop_id ?? "?",
+        destName: destStop?.name ?? leg.dest_stop_id ?? "?"
+      };
+    });
 
     if (!activeToday) {
       return {
@@ -279,6 +303,7 @@ export default async function OverviewPage() {
         schedule: null,
         forwardEta: null,
         stopNamesById,
+        legStripItems,
         defaultExpanded: false
       };
     }
@@ -308,6 +333,7 @@ export default async function OverviewPage() {
             schedule: null,
             forwardEta: parsedForward,
             stopNamesById,
+            legStripItems,
             liveTelemetry,
             defaultExpanded: idx === 0
           };
@@ -335,6 +361,7 @@ export default async function OverviewPage() {
             schedule: parsedBreakdown,
             forwardEta: null,
             stopNamesById,
+            legStripItems,
             liveTelemetry,
             defaultExpanded: idx === 0
           };
@@ -342,7 +369,6 @@ export default async function OverviewPage() {
       }
     }
 
-    const commuteLegs = legsByCommuteId.get(commute.id) ?? [];
     const mapped = buildSchedulerLegsFromRecords(commuteLegs, routesById, stopsById);
     if (!mapped.ok) {
       return {
@@ -358,6 +384,7 @@ export default async function OverviewPage() {
         schedule: null,
         forwardEta: null,
         stopNamesById,
+        legStripItems,
         errorMessage: mapped.reason,
         defaultExpanded: false
       };
@@ -392,6 +419,7 @@ export default async function OverviewPage() {
           schedule: null,
           forwardEta: null,
           stopNamesById,
+          legStripItems,
           errorMessage: t("overview.livePreviewError"),
           defaultExpanded: false
         };
@@ -418,6 +446,7 @@ export default async function OverviewPage() {
         schedule: null,
         forwardEta: previewForwardEta,
         stopNamesById,
+        legStripItems,
         liveTelemetry,
         defaultExpanded: idx === 0
       };
@@ -451,6 +480,7 @@ export default async function OverviewPage() {
         schedule: null,
         forwardEta: null,
         stopNamesById,
+        legStripItems,
         errorMessage: t("overview.livePreviewError"),
         defaultExpanded: false
       };
@@ -477,6 +507,7 @@ export default async function OverviewPage() {
       schedule: previewSchedule,
       forwardEta: null,
       stopNamesById,
+      legStripItems,
       liveTelemetry,
       defaultExpanded: idx === 0
     };
@@ -537,8 +568,8 @@ export default async function OverviewPage() {
             <p className="mt-0.5 text-xs text-muted">
               {t("overview.todayPlansSubtitle", {
                 date: bogotaNow.isoDate,
-                holidayPrefix: serviceDay.holidayName ? `${serviceDay.holidayName} / ` : "",
-                source: serviceDay.source
+                holidayPrefix: serviceDay.holidayName ? `${serviceDay.holidayName} · ` : "",
+                source: dayGroupLabel(serviceDay.dayGroup, t).toLowerCase()
               })}
             </p>
           </div>

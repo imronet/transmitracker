@@ -1,7 +1,7 @@
 export type ReleaseStage = "alpha" | "beta" | "rc" | "stable";
 
 export const APP_NAME = "TransMiTracker";
-export const WEB_VERSION = "0.5.0-alpha.1";
+export const WEB_VERSION = "0.6.0-beta.1";
 export const WEB_VERSION_LABEL = `v${WEB_VERSION}`;
 
 /**

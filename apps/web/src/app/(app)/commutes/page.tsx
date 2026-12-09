@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CommuteCardActions } from "@/components/commute-card-actions";
+import { CommuteLegStrip, type CommuteLegStripItem } from "@/components/commute-leg-strip";
 import {
   TelegramPairingPanel,
   type LinkedTelegramChannelInfo
@@ -11,7 +12,6 @@ import {
   DAY_OF_WEEK_SPECS,
   resolveCommuteAnchorSec,
   secondsToClock,
-  TRANSIT_SYSTEM_LABELS,
   zSkewToPreset,
   type CommuteScheduleMode,
   type LegType,
@@ -83,14 +83,6 @@ interface NotificationChannelRecord {
   active: boolean;
   last_error: string | null;
   updated_at: string;
-}
-
-function formatMinutesCompact(value: number | string): string {
-  const num = Number(value);
-  if (!Number.isFinite(num)) {
-    return "0m";
-  }
-  return Number.isInteger(num) ? `${num}m` : `${num.toFixed(1)}m`;
 }
 
 function profileTupleKey(routeId: string, originStopId: string, destStopId: string): string {
@@ -314,21 +306,27 @@ export default async function CommutesPage() {
                   )
               );
 
-            const legSummaries = legs.map((leg) => {
-              if (leg.leg_type === "walk") {
-                return `${t("common.walk")} ${formatMinutesCompact(leg.default_minutes)}`;
-              }
-              if (leg.leg_type === "transfer") {
-                return `${t("common.transfer")} ${formatMinutesCompact(leg.default_minutes)}`;
+            const legStripItems: CommuteLegStripItem[] = legs.map((leg) => {
+              if (leg.leg_type === "walk" || leg.leg_type === "transfer") {
+                return {
+                  id: leg.id,
+                  seq: leg.seq,
+                  legType: leg.leg_type,
+                  durationMin: Number(leg.default_minutes)
+                };
               }
               const route = leg.route_id ? routesById.get(leg.route_id) : undefined;
               const originStop = leg.origin_stop_id ? stopsById.get(leg.origin_stop_id) : undefined;
               const destStop = leg.dest_stop_id ? stopsById.get(leg.dest_stop_id) : undefined;
-              const sysLabel = route ? TRANSIT_SYSTEM_LABELS[route.system] : t("common.transitBadge");
-              const routeLabel = route?.short_name ?? leg.route_id ?? "?";
-              const originLabel = originStop?.name ?? leg.origin_stop_id ?? "?";
-              const destLabel = destStop?.name ?? leg.dest_stop_id ?? "?";
-              return `[${sysLabel}] ${routeLabel} (${originLabel} -> ${destLabel})`;
+              return {
+                id: leg.id,
+                seq: leg.seq,
+                legType: "transit",
+                routeShortName: route?.short_name ?? leg.route_id ?? "?",
+                system: route?.system ?? null,
+                originName: originStop?.name ?? leg.origin_stop_id ?? "?",
+                destName: destStop?.name ?? leg.dest_stop_id ?? "?"
+              };
             });
 
             const isForward =
@@ -380,17 +378,13 @@ export default async function CommutesPage() {
                           : t("commutes.modeBackwardBadge")}
                       </span>
 
-                      {transitLegs.length > 0 ? (
-                        <span
-                          className={`rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wider ${
-                            allProfilesSynced
-                              ? "border-emerald-border bg-emerald-bg text-emerald-ink"
-                              : "border-amber-border bg-amber-bg text-amber-ink"
-                          }`}
-                        >
-                          {allProfilesSynced
-                            ? t("commutes.profilesSynced")
-                            : t("commutes.pendingSync")}
+                      {transitLegs.length > 0 && !allProfilesSynced ? (
+                        <span className="rounded-md border border-amber-border bg-amber-bg px-2 py-0.5 font-mono text-[10px] tracking-wider text-amber-ink">
+                          {t("commutes.pendingSync")}
+                        </span>
+                      ) : transitLegs.length > 0 ? (
+                        <span className="rounded-md border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] tracking-wider text-muted">
+                          {t("commutes.statusReady")}
                         </span>
                       ) : (
                         <span className="rounded-md border border-line bg-subtle px-2 py-0.5 font-mono text-[10px] text-faint">
@@ -439,14 +433,9 @@ export default async function CommutesPage() {
                   </div>
                 </div>
 
-                {/* Ordered Leg Chain Summary */}
-                <div className="mt-4 rounded-lg border border-line-subtle bg-subtle px-3.5 py-2.5">
-                  <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-                    {t("commutes.legChain", { count: legs.length })}
-                  </p>
-                  <p className="mt-1 font-mono text-xs leading-relaxed text-ink">
-                    {legSummaries.length > 0 ? legSummaries.join(" -> ") : t("commutes.noLegs")}
-                  </p>
+                {/* Horizontal Full-Width Modular Leg Chain */}
+                <div className="mt-4">
+                  <CommuteLegStrip legs={legStripItems} />
                 </div>
 
                 {/* Quick Actions */}

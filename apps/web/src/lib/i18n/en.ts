@@ -107,6 +107,20 @@ export const en: Dictionary = {
   "days.summary.weekends": "Weekends",
   "days.summary.none": "No days",
 
+  // Months
+  "month.1": "January",
+  "month.2": "February",
+  "month.3": "March",
+  "month.4": "April",
+  "month.5": "May",
+  "month.6": "June",
+  "month.7": "July",
+  "month.8": "August",
+  "month.9": "September",
+  "month.10": "October",
+  "month.11": "November",
+  "month.12": "December",
+
   // Day groups & Service regimes
   "dayGroup.weekday": "Weekday",
   "dayGroup.saturday": "Saturday",
@@ -171,7 +185,7 @@ export const en: Dictionary = {
   "overview.title": "Overview",
   "overview.cicloviaBadge": "CICLOVIA 07:00-14:00",
   "overview.todayPlansTitle": "Today's Departure Plans",
-  "overview.todayPlansSubtitle": "Deterministic departure and arrival schedules for {date} ({holidayPrefix}{source} service day)",
+  "overview.todayPlansSubtitle": "Computed schedules for {date} ({holidayPrefix}{source})",
   "overview.holidayOverridesLink": "Holiday Overrides",
   "overview.emptyNoCommutesBefore": "No commutes configured yet.",
   "overview.emptyNoCommutesLink": "Create your first commute",
@@ -249,10 +263,28 @@ export const en: Dictionary = {
 
   // Departure Plan Card & Schedule Breakdown
   "plan.notScheduledToday": "Not Scheduled Today",
+  "plan.notScheduledHint": "Today is not a scheduled day for this commute.",
   "plan.calibrated": "Calibrated",
   "plan.theoretical": "Theoretical",
-  "plan.inactiveService": "Inactive Service",
-  "plan.livePreviewBadge": "Live Preview (awaiting worker plan)",
+  "plan.inactiveService": "No Service",
+  "plan.inactiveServiceTitle": "Service unavailable at this time",
+  "plan.inactiveAfterHoursRoute":
+    "Route {route} has no scheduled service at this hour. Try an earlier time or use the simulator.",
+  "plan.inactiveAfterHoursGeneric":
+    "One of the transit legs has no scheduled service at this hour. Try an earlier time or use the simulator.",
+  "plan.inactiveBeforeHoursRoute":
+    "Route {route} has not started service yet at this hour. Try a later time or use the simulator.",
+  "plan.inactiveBeforeHoursGeneric":
+    "One of the transit legs has not started service yet at this hour. Try a later time or use the simulator.",
+  "plan.inactiveSyncingRoute":
+    "Schedules for route {route} are still syncing. Please check back in a few minutes.",
+  "plan.inactiveSyncingGeneric":
+    "Schedules for this commute are still syncing. Please check back in a few minutes.",
+  "plan.inactiveGenericRoute":
+    "Route {route} has no scheduled service for this time window. Try another time in the simulator.",
+  "plan.inactiveGeneric":
+    "No scheduled service is available for this time window. Try another time in the simulator.",
+  "plan.livePreviewBadge": "Live preview",
   "plan.targetArrival": "Target Arrival",
   "plan.scheduledDeparture": "Scheduled Departure",
   "plan.estimatedArrival": "Estimated Arrival",
@@ -321,7 +353,8 @@ export const en: Dictionary = {
     "Define your door-to-door Bogota commutes with walk, TransMilenio/SITP transit, and transfer legs. Once saved, the Plane 3 worker extracts stop-to-stop GTFS profiles on the next sync and evaluates deterministic departure alerts automatically.",
   "commutes.createFirst": "+ Create First Commute",
   "commutes.profilesSynced": "Profiles synced",
-  "commutes.pendingSync": "Pending next GTFS sync",
+  "commutes.statusReady": "Ready",
+  "commutes.pendingSync": "Syncing schedules...",
   "commutes.walkTransferOnly": "Walk / transfer only",
   "commutes.modeForwardBadge": "Leave at",
   "commutes.modeBackwardBadge": "Arrive by",
@@ -532,11 +565,41 @@ export const en: Dictionary = {
   "holidays.defaultStatus": "sunday_holiday / Ciclovia ON",
   "holidays.editOverrideBtn": "Edit Override",
   "holidays.addOverrideBtn": "+ Override",
+  "holidays.addOverrideForDate": "+ Add override for this date",
   "holidays.prefillReason": "Override: {name} ({rule})",
+  "holidays.viewSwitcherLabel": "Switch calendar view",
+  "holidays.viewCalendar": "Calendar",
+  "holidays.viewList": "List",
+  "holidays.calendarTitle": "Colombia Monthly Calendar",
+  "holidays.calendarSubtitle":
+    "Official holidays, Sunday/holiday Ciclovia, and your personal overrides month by month",
+  "holidays.prevMonth": "Prev",
+  "holidays.nextMonth": "Next",
+  "holidays.legendHoliday": "Official holiday",
+  "holidays.legendCiclovia": "Ciclovia",
+  "holidays.legendOverride": "Your override",
+  "holidays.detailServiceDay": "Service day",
+  "holidays.detailCiclovia": "Ciclovia (07:00-14:00)",
 
   // Calibration Page & Table
-  "cal.eyebrow": "EWMA + MAD Telemetry / Empirical Leg Calibration",
-  "cal.title": "Calibration History",
+  "cal.eyebrow": "Real Travel-Time Learning",
+  "cal.title": "Commute Calibration",
+  "cal.calibratedSummaryPill": "{calibrated} / {total} legs calibrated",
+  "cal.explainerTitle": "How TransMiTracker learns your real travel times",
+  "cal.explainerSubtitle":
+    "We start from official TransMilenio and SITP schedules. With a few quick check-ins in Telegram, each leg automatically adapts to your real pace.",
+  "cal.step1Title": "Receive your Telegram reminder",
+  "cal.step1Body": "Each departure alert includes quick buttons to log your ride with zero GPS tracking.",
+  "cal.step2Title": "Tap \"Boarded\" and \"Alighted\" once in a while",
+  "cal.step2Body":
+    "After 5 logged trips per leg, your schedules calibrate automatically while filtering out extreme delays.",
+  "cal.lastUpdated": "Updated: {time}",
+  "cal.insightEmpty": "Using official schedule (no logged trips yet)",
+  "cal.insightLearning": "Still learning ({count}/{min} trips logged)",
+  "cal.insightOnSchedule": "In line with the official schedule",
+  "cal.insightSlower": "Usually takes ~{min} min longer than official schedule",
+  "cal.insightFaster": "Usually ~{min} min faster than official schedule",
+  "cal.viewTechnicalDetails": "View statistical details",
   "cal.sigmaThreshold": "Robust sigma threshold: {count} valid obs",
   "cal.trackedLegs": "Tracked Transit Legs",
   "cal.acrossCommutes": "Across {count} commute(s)",
