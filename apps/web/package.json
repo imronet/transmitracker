@@ -1,6 +1,6 @@
 {
   "name": "@transmitracker/web",
-  "version": "0.5.0-alpha.1",
+  "version": "0.6.0-beta.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs tests/theme-and-version.test.mjs tests/i18n-and-presets.test.mjs tests/pwa-manifest.test.mjs tests/oss-and-privacy.test.mjs tests/gtfsrt-live-telemetry.test.mjs tests/invite-portal-and-admin.test.mjs"
+    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs tests/theme-and-version.test.mjs tests/i18n-and-presets.test.mjs tests/pwa-manifest.test.mjs tests/oss-and-privacy.test.mjs tests/gtfsrt-live-telemetry.test.mjs tests/invite-portal-and-admin.test.mjs tests/closed-beta-ux.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

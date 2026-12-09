@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { ForwardEtaResult, ScheduleResult } from "@transmitracker/core";
+import { CommuteLegStrip, type CommuteLegStripItem } from "@/components/commute-leg-strip";
 import { InfoTooltip } from "@/components/info-tooltip";
 import { ScheduleBreakdown } from "@/components/schedule-breakdown";
 import type { CommuteScheduleMode } from "@/lib/commutes";
@@ -14,6 +15,7 @@ import {
 import type { TranslationKey, Translator } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
 import { formatClockWithDayOffset, formatMinutesDecimal } from "@/lib/plans";
+import { formatHumanInactiveReason } from "@/lib/ux-copy";
 
 export type PlanCardSource = "worker_plan" | "live_preview" | "not_scheduled" | "incomplete";
 
@@ -30,6 +32,7 @@ export interface DeparturePlanCardProps {
   schedule: ScheduleResult | null;
   forwardEta?: ForwardEtaResult | null;
   stopNamesById: Readonly<Record<string, string>>;
+  legStripItems?: readonly CommuteLegStripItem[];
   liveTelemetry?: CommuteLiveTelemetryView | null;
   errorMessage?: string | null;
   defaultExpanded?: boolean;
@@ -132,6 +135,7 @@ export function DeparturePlanCard({
   schedule,
   forwardEta = null,
   stopNamesById,
+  legStripItems,
   liveTelemetry,
   errorMessage,
   defaultExpanded = false
@@ -176,11 +180,21 @@ export function DeparturePlanCard({
       : null;
 
   const hasBreakdown = activeResult !== null && source !== "not_scheduled";
-  const isForwardCutoff =
-    isForward &&
+  const isInactiveService =
     source !== "not_scheduled" &&
-    forwardEta !== null &&
-    forwardEta.mode === "inactive_service";
+    activeResult !== null &&
+    activeResult.mode === "inactive_service";
+
+  const humanInactiveMessages =
+    isInactiveService && activeResult
+      ? Array.from(
+          new Set(
+            activeResult.inactiveReasons.map((reason) =>
+              formatHumanInactiveReason(reason, activeResult.legs, t)
+            )
+          )
+        )
+      : [];
 
   return (
     <article className="rounded-xl border border-line bg-surface p-4 sm:p-5">
@@ -301,30 +315,33 @@ export function DeparturePlanCard({
             )}
           </div>
 
-          {isForwardCutoff && forwardEta ? (
+          {source === "not_scheduled" ? (
+            <p className="text-xs text-muted">{t("plan.notScheduledHint")}</p>
+          ) : null}
+
+          {isInactiveService ? (
             <div
               role="status"
-              className="rounded-lg border border-crimson-border bg-crimson-bg px-3 py-2 text-xs text-crimson-ink"
+              className="rounded-lg border border-crimson-border bg-crimson-bg px-3 py-2.5 text-xs text-crimson-ink"
             >
               <p className="font-mono text-[10px] uppercase tracking-wider">
-                {t("plan.forwardCutoffTitle")}
+                {isForward ? t("plan.forwardCutoffTitle") : t("plan.inactiveServiceTitle")}
               </p>
-              <p className="mt-1 leading-snug">
-                {t("plan.forwardCutoffBody", { departure: forwardDepartureClockDisplay })}
-              </p>
-              {forwardEta.inactiveReasons.length > 0 ? (
-                <ul className="mt-1.5 space-y-0.5 font-mono text-[11px]">
-                  {forwardEta.inactiveReasons.map((reason) => (
-                    <li key={`${reason.seq}-${reason.code}`} className="leading-snug">
-                      {t("breakdown.legInactiveItem", {
-                        seq: reason.seq,
-                        code: reason.code,
-                        message: reason.message
-                      })}
+              {humanInactiveMessages.length > 0 ? (
+                <ul className="mt-1 space-y-1">
+                  {humanInactiveMessages.map((msg) => (
+                    <li key={msg} className="leading-snug">
+                      {msg}
                     </li>
                   ))}
                 </ul>
-              ) : null}
+              ) : (
+                <p className="mt-1 leading-snug">
+                  {isForward
+                    ? t("plan.forwardCutoffBody", { departure: forwardDepartureClockDisplay })
+                    : t("plan.inactiveGeneric")}
+                </p>
+              )}
             </div>
           ) : null}
 
@@ -441,6 +458,13 @@ export function DeparturePlanCard({
           ) : null}
         </div>
       </div>
+
+      {/* Horizontal Leg Strip */}
+      {legStripItems && legStripItems.length > 0 ? (
+        <div className="mt-4">
+          <CommuteLegStrip legs={legStripItems} />
+        </div>
+      ) : null}
 
       {/* Action Bar */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3">

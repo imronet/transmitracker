@@ -195,3 +195,86 @@ export function buildColombiaCalendarPreview(
     };
   });
 }
+
+export interface MonthlyCalendarCell {
+  isoDate: string;
+  dayOfMonth: number;
+  inCurrentMonth: boolean;
+  isToday: boolean;
+  dayOfWeek: number;
+  effectiveDayGroup: DayGroup;
+  effectiveIsHoliday: boolean;
+  effectiveCicloviaActive: boolean;
+  statutoryHolidayName: string | null;
+  statutoryHolidayRule: ColombiaHolidayRule | null;
+  override: HolidayOverrideRecord | null;
+}
+
+function formatUtcIsoDate(date: Date): string {
+  const y = String(date.getUTCFullYear()).padStart(4, "0");
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Builds a Monday-to-Sunday monthly calendar grid (35 or 42 cells) for `year`/`month` (1..12),
+ * classifying each cell with Colombia statutory holidays, Ciclovia status, and personal overrides.
+ */
+export function buildMonthlyCalendarGrid(
+  year: number,
+  month: number,
+  overrides: readonly HolidayOverrideRecord[],
+  todayIsoDate: string
+): MonthlyCalendarCell[] {
+  const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mondayBasedOffset = (firstOfMonth.getUTCDay() + 6) % 7;
+  const totalCells = Math.ceil((mondayBasedOffset + daysInMonth) / 7) * 7;
+
+  const gridStart = new Date(Date.UTC(year, month - 1, 1 - mondayBasedOffset));
+  const gridEnd = new Date(Date.UTC(year, month - 1, 1 - mondayBasedOffset + totalCells - 1));
+
+  const yearsNeeded = new Set<number>([
+    gridStart.getUTCFullYear(),
+    year,
+    gridEnd.getUTCFullYear()
+  ]);
+
+  const statutoryByDate = new Map<string, { name: string; rule: ColombiaHolidayRule }>();
+  for (const y of yearsNeeded) {
+    for (const h of getColombiaHolidays(y)) {
+      statutoryByDate.set(h.date, { name: h.name, rule: h.rule });
+    }
+  }
+
+  const coreOverrides = mapOverrideRecordsToCore(overrides);
+  const overrideByDate = new Map(overrides.map((row) => [row.holiday_date, row]));
+
+  const cells: MonthlyCalendarCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(Date.UTC(year, month - 1, 1 - mondayBasedOffset + i));
+    const isoDate = formatUtcIsoDate(cellDate);
+    const inCurrentMonth =
+      cellDate.getUTCFullYear() === year && cellDate.getUTCMonth() + 1 === month;
+    const statutory = statutoryByDate.get(isoDate) ?? null;
+    const override = overrideByDate.get(isoDate) ?? null;
+    const resolved = resolveServiceDay(isoDate, coreOverrides);
+
+    cells.push({
+      isoDate,
+      dayOfMonth: cellDate.getUTCDate(),
+      inCurrentMonth,
+      isToday: isoDate === todayIsoDate,
+      dayOfWeek: cellDate.getUTCDay(),
+      effectiveDayGroup: resolved.dayGroup,
+      effectiveIsHoliday: resolved.isHoliday,
+      effectiveCicloviaActive: resolved.defaultCicloviaActive,
+      statutoryHolidayName: statutory?.name ?? null,
+      statutoryHolidayRule: statutory?.rule ?? null,
+      override
+    });
+  }
+
+  return cells;
+}

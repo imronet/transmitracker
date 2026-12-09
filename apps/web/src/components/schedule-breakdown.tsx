@@ -17,6 +17,7 @@ import {
   formatNormalizedClockHHMM,
   formatSignedMinutes
 } from "@/lib/plans";
+import { formatHumanInactiveReason } from "@/lib/ux-copy";
 
 type AnyLegBreakdown = LegBreakdown | ForwardLegBreakdown;
 
@@ -257,13 +258,15 @@ export function ScheduleBreakdown({
             {t("breakdown.inactiveDiagnostics")}
           </p>
           <ul className="mt-1.5 space-y-1">
-            {schedule.inactiveReasons.map((reason) => (
-              <li key={`${reason.seq}-${reason.code}`} className="leading-relaxed">
-                {t("breakdown.legInactiveItem", {
-                  seq: reason.seq,
-                  code: reason.code,
-                  message: reason.message
-                })}
+            {Array.from(
+              new Set(
+                schedule.inactiveReasons.map((reason) =>
+                  formatHumanInactiveReason(reason, schedule.legs, t)
+                )
+              )
+            ).map((message) => (
+              <li key={message} className="leading-relaxed">
+                {message}
               </li>
             ))}
           </ul>

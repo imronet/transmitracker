@@ -8,10 +8,13 @@ import {
 } from "@/app/actions/holidays";
 import {
   buildColombiaCalendarPreview,
+  buildMonthlyCalendarGrid,
+  COLOMBIA_HOLIDAY_RULE_LABELS,
   getIsoDateWeekdayInfo,
   MAX_HOLIDAY_REASON_LENGTH,
   type ColombiaCalendarPreviewRow,
-  type HolidayOverrideRecord
+  type HolidayOverrideRecord,
+  type MonthlyCalendarCell
 } from "@/lib/holidays";
 import type { TranslationKey } from "@/lib/i18n";
 import { useLocale } from "@/lib/i18n/locale-context";
@@ -84,7 +87,20 @@ export function HolidaysManager({
   // Inline two-step delete state
   const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
 
-  // Statutory preview year tabs
+  // View switcher & calendar navigation
+  const [viewMode, setViewMode] = useState<"calendar" | "list">("calendar");
+  const initialMonth = useMemo(() => {
+    const parts = todayIsoDate.split("-");
+    const parsedMonth = Number(parts[1]);
+    return Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
+      ? parsedMonth
+      : 1;
+  }, [todayIsoDate]);
+  const [calendarYear, setCalendarYear] = useState<number>(defaultYear);
+  const [calendarMonth, setCalendarMonth] = useState<number>(initialMonth);
+  const [selectedIsoDate, setSelectedIsoDate] = useState<string>(todayIsoDate);
+
+  // Statutory preview year tabs (List view)
   const selectableYears = useMemo(
     () => [defaultYear, defaultYear + 1],
     [defaultYear]
@@ -95,6 +111,69 @@ export function HolidaysManager({
     () => buildColombiaCalendarPreview(selectedYear, overrides),
     [selectedYear, overrides]
   );
+
+  const monthCells = useMemo(
+    () => buildMonthlyCalendarGrid(calendarYear, calendarMonth, overrides, todayIsoDate),
+    [calendarYear, calendarMonth, overrides, todayIsoDate]
+  );
+
+  const selectedCell: MonthlyCalendarCell | null = useMemo(() => {
+    const direct = monthCells.find((cell) => cell.isoDate === selectedIsoDate);
+    if (direct) {
+      return direct;
+    }
+    return monthCells.find((cell) => cell.inCurrentMonth) ?? monthCells[0] ?? null;
+  }, [monthCells, selectedIsoDate]);
+
+  function goToPrevMonth() {
+    if (calendarMonth === 1) {
+      setCalendarYear((y) => y - 1);
+      setCalendarMonth(12);
+    } else {
+      setCalendarMonth((m) => m - 1);
+    }
+  }
+
+  function goToNextMonth() {
+    if (calendarMonth === 12) {
+      setCalendarYear((y) => y + 1);
+      setCalendarMonth(1);
+    } else {
+      setCalendarMonth((m) => m + 1);
+    }
+  }
+
+  function goToToday() {
+    setCalendarYear(defaultYear);
+    setCalendarMonth(initialMonth);
+    setSelectedIsoDate(todayIsoDate);
+  }
+
+  function prefillFromCalendarCell(cell: MonthlyCalendarCell) {
+    if (cell.override) {
+      startEditOverride(cell.override);
+      return;
+    }
+    setEditingDate(null);
+    setHolidayDate(cell.isoDate);
+    if (cell.statutoryHolidayName) {
+      setIsHoliday(false);
+      setCicloviaMode("off");
+      const ruleLabel = cell.statutoryHolidayRule
+        ? COLOMBIA_HOLIDAY_RULE_LABELS[cell.statutoryHolidayRule]
+        : "Colombia";
+      setReason(t("holidays.prefillReason", { name: cell.statutoryHolidayName, rule: ruleLabel }));
+    } else {
+      setIsHoliday(true);
+      setCicloviaMode("auto");
+      setReason("");
+    }
+    setFormError(null);
+    setFieldErrors({});
+    setStatusMessage(null);
+    setConfirmDeleteDate(null);
+    formSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   function resetForm() {
     setEditingDate(null);
@@ -513,110 +592,359 @@ export function HolidaysManager({
         </section>
       </div>
 
-      {/* Section B: Colombian Official Holiday Calendar Preview */}
+      {/* Section B: Colombian Official Holiday Calendar & Monthly Grid */}
       <section className="rounded-xl border border-line bg-surface p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
-              {t("holidays.officialCalendarTitle", { year: selectedYear })}
+              {viewMode === "calendar"
+                ? t("holidays.calendarTitle")
+                : t("holidays.officialCalendarTitle", { year: selectedYear })}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              {t("holidays.officialCalendarSubtitle", { year: selectedYear })}
+              {viewMode === "calendar"
+                ? t("holidays.calendarSubtitle")
+                : t("holidays.officialCalendarSubtitle", { year: selectedYear })}
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
-            {selectableYears.map((year) => {
-              const active = year === selectedYear;
-              return (
-                <button
-                  key={year}
-                  type="button"
-                  onClick={() => setSelectedYear(year)}
-                  className={`rounded-md border px-3 py-1.5 transition ${
-                    active
-                      ? "border-line-strong bg-cta-bg font-semibold text-cta-ink"
-                      : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink-strong"
-                  }`}
-                >
-                  {year}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Segmented Calendar / List Switcher */}
+            <div
+              role="tablist"
+              aria-label={t("holidays.viewSwitcherLabel")}
+              className="inline-flex rounded-lg border border-line bg-subtle p-0.5 font-mono text-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "calendar"}
+                onClick={() => setViewMode("calendar")}
+                className={`rounded-md px-3 py-1 transition ${
+                  viewMode === "calendar"
+                    ? "bg-cta-bg font-semibold text-cta-ink"
+                    : "text-muted hover:text-ink-strong"
+                }`}
+              >
+                {t("holidays.viewCalendar")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+                className={`rounded-md px-3 py-1 transition ${
+                  viewMode === "list"
+                    ? "bg-cta-bg font-semibold text-cta-ink"
+                    : "text-muted hover:text-ink-strong"
+                }`}
+              >
+                {t("holidays.viewList")}
+              </button>
+            </div>
+
+            {viewMode === "list" ? (
+              <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
+                {selectableYears.map((year) => {
+                  const active = year === selectedYear;
+                  return (
+                    <button
+                      key={year}
+                      type="button"
+                      onClick={() => setSelectedYear(year)}
+                      className={`rounded-md border px-3 py-1.5 transition ${
+                        active
+                          ? "border-line-strong bg-cta-bg font-semibold text-cta-ink"
+                          : "border-line bg-subtle text-muted hover:border-line-strong hover:text-ink-strong"
+                      }`}
+                    >
+                      {year}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </div>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-line font-mono text-[10px] uppercase tracking-wider text-faint">
-                <th className="py-2.5 pr-4">{t("holidays.colDate")}</th>
-                <th className="py-2.5 pr-4">{t("holidays.colDay")}</th>
-                <th className="py-2.5 pr-4">{t("holidays.colHoliday")}</th>
-                <th className="py-2.5 pr-4">{t("holidays.colRule")}</th>
-                <th className="py-2.5 pr-4">{t("holidays.colStatus")}</th>
-                <th className="py-2.5 text-right">{t("holidays.colAction")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line-subtle">
-              {calendarRows.map((row) => {
-                const isToday = row.date === todayIsoDate;
-                return (
-                  <tr
-                    key={row.date}
-                    className={`transition hover:bg-elevated/60 ${
-                      isToday ? "bg-emerald-bg" : ""
-                    }`}
+        {viewMode === "calendar" ? (
+          <div className="mt-4 grid gap-5 lg:grid-cols-12">
+            {/* Monthly Calendar Grid */}
+            <div className="space-y-3 lg:col-span-8">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-subtle px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={goToPrevMonth}
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
                   >
-                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono tabular-nums text-ink-strong">
-                      {row.date}
-                      {isToday ? (
-                        <span className="ml-2 rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 text-[9px] uppercase text-emerald-ink">
+                    &lt; {t("holidays.prevMonth")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={goToNextMonth}
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
+                  >
+                    {t("holidays.nextMonth")} &gt;
+                  </button>
+                </div>
+
+                <p className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
+                  {t(`month.${calendarMonth}` as TranslationKey)} {calendarYear}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={goToToday}
+                  className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 font-mono text-xs font-medium text-emerald-ink transition hover:bg-emerald-bg/80"
+                >
+                  {t("holidays.todayBadge")}
+                </button>
+              </div>
+
+              {/* Monday-to-Sunday Column Headers */}
+              <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] uppercase tracking-wider text-faint">
+                {[1, 2, 3, 4, 5, 6, 0].map((dow) => (
+                  <div key={dow} className="py-1">
+                    {t(`day.short.${dow}` as TranslationKey)}
+                  </div>
+                ))}
+              </div>
+
+              {/* Calendar Day Cells */}
+              <div className="grid grid-cols-7 gap-1">
+                {monthCells.map((cell) => {
+                  const isSelected = selectedCell?.isoDate === cell.isoDate;
+                  const hasOfficialHoliday = cell.statutoryHolidayName !== null;
+                  const hasOverride = cell.override !== null;
+
+                  return (
+                    <button
+                      key={cell.isoDate}
+                      type="button"
+                      onClick={() => setSelectedIsoDate(cell.isoDate)}
+                      aria-pressed={isSelected}
+                      title={cell.statutoryHolidayName ?? cell.isoDate}
+                      className={`group relative flex min-h-[3.5rem] flex-col justify-between rounded-lg border p-1.5 text-left transition ${
+                        isSelected
+                          ? "border-emerald-signal bg-emerald-bg/35 ring-1 ring-emerald-signal"
+                          : cell.isToday
+                            ? "border-emerald-border bg-subtle"
+                            : cell.inCurrentMonth
+                              ? "border-line-subtle bg-subtle hover:border-line-strong hover:bg-elevated"
+                              : "border-transparent bg-subtle/40 opacity-45 hover:opacity-75"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`font-mono text-xs tabular-nums ${
+                            cell.isToday
+                              ? "font-bold text-emerald-ink"
+                              : cell.effectiveIsHoliday
+                                ? "font-semibold text-crimson-ink"
+                                : "font-medium text-ink"
+                          }`}
+                        >
+                          {cell.dayOfMonth}
+                        </span>
+                        {hasOverride ? (
+                          <span
+                            aria-label={t("holidays.legendOverride")}
+                            className="h-1.5 w-1.5 rounded-full bg-emerald-signal"
+                          />
+                        ) : null}
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {hasOfficialHoliday ? (
+                          <span
+                            aria-label={t("holidays.legendHoliday")}
+                            className="h-1.5 w-1.5 rounded-full bg-crimson"
+                          />
+                        ) : null}
+                        {cell.effectiveCicloviaActive ? (
+                          <span
+                            aria-label={t("holidays.legendCiclovia")}
+                            className="h-1.5 w-1.5 rounded-full bg-amber-signal"
+                          />
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Compact Legend */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 font-mono text-[11px] text-muted">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-crimson" />
+                  {t("holidays.legendHoliday")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-amber-signal" />
+                  {t("holidays.legendCiclovia")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-signal" />
+                  {t("holidays.legendOverride")}
+                </span>
+              </div>
+            </div>
+
+            {/* Selected Date Detail Panel */}
+            <aside className="flex flex-col justify-between rounded-xl border border-line-subtle bg-subtle p-4 lg:col-span-4">
+              {selectedCell ? (
+                <div className="space-y-3">
+                  <div className="border-b border-line-subtle pb-3">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
+                      {t(`day.full.${selectedCell.dayOfWeek}` as TranslationKey)}
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-2">
+                      <p className="font-mono text-lg font-semibold tabular-nums text-ink-strong">
+                        {selectedCell.isoDate}
+                      </p>
+                      {selectedCell.isToday ? (
+                        <span className="rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 font-mono text-[9px] uppercase text-emerald-ink">
                           {t("holidays.todayBadge")}
                         </span>
                       ) : null}
-                    </td>
-                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-muted">
-                      {t(`day.short.${getIsoDateWeekdayInfo(row.date).dayOfWeek}` as TranslationKey)}
-                    </td>
-                    <td className="py-2.5 pr-4 font-medium text-ink">{row.name}</td>
-                    <td className="whitespace-nowrap py-2.5 pr-4">
-                      <span
-                        className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] tracking-wider ${ruleBadgeClasses(row)}`}
-                      >
-                        {row.ruleLabel}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted">{t("holidays.detailServiceDay")}</span>
+                      <span className="font-mono font-semibold text-ink-strong">
+                        {t(`dayGroup.${selectedCell.effectiveDayGroup}` as TranslationKey)}
                       </span>
-                    </td>
-                    <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-[10px]">
-                      {row.isOverridden ? (
-                        <span className="inline-flex rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 uppercase tracking-wider text-amber-ink">
-                          {t("holidays.overriddenBadge", {
-                            type: row.effectiveIsHoliday
-                              ? t("holidays.holidayBtn")
-                              : t("holidays.regularBtn")
-                          })}
-                        </span>
-                      ) : (
-                        <span className="text-faint">{t("holidays.defaultStatus")}</span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => prefillFromStatutoryHoliday(row)}
-                        className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted">{t("holidays.detailCiclovia")}</span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                          selectedCell.effectiveCicloviaActive
+                            ? "border-amber-border bg-amber-bg text-amber-ink"
+                            : "border-line bg-surface text-muted"
+                        }`}
                       >
-                        {row.isOverridden
-                          ? t("holidays.editOverrideBtn")
-                          : t("holidays.addOverrideBtn")}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                        {selectedCell.effectiveCicloviaActive
+                          ? t("holidays.cicloviaOn")
+                          : t("holidays.cicloviaOff")}
+                      </span>
+                    </div>
+                  </div>
+
+                  {selectedCell.statutoryHolidayName ? (
+                    <div className="rounded-lg border border-crimson-border/60 bg-crimson-bg/40 p-2.5 text-xs">
+                      <p className="font-semibold text-crimson-ink">
+                        {selectedCell.statutoryHolidayName}
+                      </p>
+                      {selectedCell.statutoryHolidayRule ? (
+                        <p className="mt-0.5 font-mono text-[10px] text-muted">
+                          {COLOMBIA_HOLIDAY_RULE_LABELS[selectedCell.statutoryHolidayRule]}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {selectedCell.override ? (
+                    <div className="rounded-lg border border-emerald-border/60 bg-emerald-bg/40 p-2.5 text-xs">
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-emerald-ink">
+                        {t("holidays.legendOverride")}
+                      </p>
+                      <p className="mt-0.5 text-ink">{selectedCell.override.reason}</p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {selectedCell ? (
+                <button
+                  type="button"
+                  onClick={() => prefillFromCalendarCell(selectedCell)}
+                  className="mt-4 w-full rounded-lg border border-line-strong bg-cta-bg px-3 py-2 font-mono text-xs font-semibold text-cta-ink transition hover:bg-cta-hover"
+                >
+                  {selectedCell.override
+                    ? t("holidays.editOverrideBtn")
+                    : t("holidays.addOverrideForDate")}
+                </button>
+              ) : null}
+            </aside>
+          </div>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-line font-mono text-[10px] uppercase tracking-wider text-faint">
+                  <th className="py-2.5 pr-4">{t("holidays.colDate")}</th>
+                  <th className="py-2.5 pr-4">{t("holidays.colDay")}</th>
+                  <th className="py-2.5 pr-4">{t("holidays.colHoliday")}</th>
+                  <th className="py-2.5 pr-4">{t("holidays.colRule")}</th>
+                  <th className="py-2.5 pr-4">{t("holidays.colStatus")}</th>
+                  <th className="py-2.5 text-right">{t("holidays.colAction")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-subtle">
+                {calendarRows.map((row) => {
+                  const isToday = row.date === todayIsoDate;
+                  return (
+                    <tr
+                      key={row.date}
+                      className={`transition hover:bg-elevated/60 ${
+                        isToday ? "bg-emerald-bg" : ""
+                      }`}
+                    >
+                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono tabular-nums text-ink-strong">
+                        {row.date}
+                        {isToday ? (
+                          <span className="ml-2 rounded border border-emerald-border bg-emerald-bg px-1.5 py-0.5 text-[9px] uppercase text-emerald-ink">
+                            {t("holidays.todayBadge")}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-muted">
+                        {t(`day.short.${getIsoDateWeekdayInfo(row.date).dayOfWeek}` as TranslationKey)}
+                      </td>
+                      <td className="py-2.5 pr-4 font-medium text-ink">{row.name}</td>
+                      <td className="whitespace-nowrap py-2.5 pr-4">
+                        <span
+                          className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] tracking-wider ${ruleBadgeClasses(row)}`}
+                        >
+                          {row.ruleLabel}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono text-[10px]">
+                        {row.isOverridden ? (
+                          <span className="inline-flex rounded border border-amber-border bg-amber-bg px-1.5 py-0.5 uppercase tracking-wider text-amber-ink">
+                            {t("holidays.overriddenBadge", {
+                              type: row.effectiveIsHoliday
+                                ? t("holidays.holidayBtn")
+                                : t("holidays.regularBtn")
+                            })}
+                          </span>
+                        ) : (
+                          <span className="text-faint">{t("holidays.defaultStatus")}</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => prefillFromStatutoryHoliday(row)}
+                          className="rounded-md border border-line bg-subtle px-2.5 py-1 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
+                        >
+                          {row.isOverridden
+                            ? t("holidays.editOverrideBtn")
+                            : t("holidays.addOverrideBtn")}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );

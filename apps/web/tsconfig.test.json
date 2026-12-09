@@ -18,6 +18,7 @@
     "src/lib/plans.ts",
     "src/lib/gtfsrt.ts",
     "src/lib/theme.ts",
+    "src/lib/ux-copy.ts",
     "src/lib/version.ts",
     "src/lib/i18n/es.ts",
     "src/lib/i18n/en.ts",
