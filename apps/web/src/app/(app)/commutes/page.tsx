@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CommuteCardActions } from "@/components/commute-card-actions";
+import {
+  TelegramPairingPanel,
+  type LinkedTelegramChannelInfo
+} from "@/components/telegram-pairing-panel";
+import { evaluateCommuteQuota } from "@/lib/access-portal";
 import { requireAuthorizedUser } from "@/lib/auth";
 import {
   DAY_OF_WEEK_SPECS,
@@ -16,6 +21,7 @@ import {
   type TranslationKey
 } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n/server";
+import { formatBogotaTimestamp, formatChannelDestination } from "@/lib/status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -65,6 +71,16 @@ interface RouteLegProfileTuple {
   dest_stop_id: string;
 }
 
+interface NotificationChannelRecord {
+  id: string;
+  type: string;
+  destination_json: unknown;
+  verified: boolean;
+  active: boolean;
+  last_error: string | null;
+  updated_at: string;
+}
+
 function formatMinutesCompact(value: number | string): string {
   const num = Number(value);
   if (!Number.isFinite(num)) {
@@ -78,13 +94,13 @@ function profileTupleKey(routeId: string, originStopId: string, destStopId: stri
 }
 
 export default async function CommutesPage() {
-  await requireAuthorizedUser();
+  const { maxCommutes } = await requireAuthorizedUser();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
 
   const supabase = await createSupabaseServerClient();
 
-  const [commutesRes, legsRes] = await Promise.all([
+  const [commutesRes, legsRes, channelsRes] = await Promise.all([
     supabase
       .from("commutes")
       .select(
@@ -99,11 +115,36 @@ export default async function CommutesPage() {
         "id, commute_id, seq, leg_type, route_id, origin_stop_id, dest_stop_id, default_minutes"
       )
       .order("commute_id", { ascending: true })
-      .order("seq", { ascending: true })
+      .order("seq", { ascending: true }),
+    supabase
+      .from("notification_channels")
+      .select("id, type, destination_json, verified, active, last_error, updated_at")
+      .eq("type", "telegram")
+      .eq("verified", true)
+      .eq("active", true)
+      .order("updated_at", { ascending: false })
+      .limit(1)
   ]);
 
   const commutes = (commutesRes.data ?? []) as CommuteRecord[];
   const allLegs = (legsRes.data ?? []) as CommuteLegRecord[];
+  const activeChannel = ((channelsRes.data ?? []) as NotificationChannelRecord[])[0] ?? null;
+  const linkedTelegram: LinkedTelegramChannelInfo | null = activeChannel
+    ? (() => {
+        const formatted = formatChannelDestination(
+          activeChannel.type,
+          activeChannel.destination_json
+        );
+        return {
+          id: activeChannel.id,
+          label: formatted.label,
+          maskedTarget: formatted.maskedTarget,
+          updatedAtLabel: formatBogotaTimestamp(activeChannel.updated_at),
+          lastError: activeChannel.last_error
+        };
+      })()
+    : null;
+  const quota = evaluateCommuteQuota(commutes.length, maxCommutes);
 
   const legsByCommuteId = new Map<string, CommuteLegRecord[]>();
   const referencedRouteIds = new Set<string>();
@@ -178,16 +219,50 @@ export default async function CommutesPage() {
             <span className="font-mono text-xs tabular-nums text-muted">
               {t("commutes.countSummary", { active: enabledCount, total: commutes.length })}
             </span>
+            <span
+              className={`rounded-md border px-2 py-0.5 font-mono text-[11px] tabular-nums ${
+                quota.reached
+                  ? "border-amber-border bg-amber-bg text-amber-ink"
+                  : "border-line bg-surface text-muted"
+              }`}
+            >
+              {t("commutes.quotaSummary", { used: quota.used, max: quota.max })}
+            </span>
           </div>
         </div>
 
-        <Link
-          href="/commutes/new"
-          className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal"
-        >
-          {t("common.newCommute")}
-        </Link>
+        {quota.reached ? (
+          <button
+            type="button"
+            disabled
+            aria-disabled="true"
+            className="inline-flex shrink-0 cursor-not-allowed items-center justify-center rounded-lg border border-line bg-subtle px-4 py-2 text-xs font-semibold text-faint opacity-80"
+          >
+            {t("commutes.quotaReachedButton", { used: quota.used, max: quota.max })}
+          </button>
+        ) : (
+          <Link
+            href="/commutes/new"
+            className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal"
+          >
+            {t("common.newCommute")}
+          </Link>
+        )}
       </div>
+
+      {quota.reached ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-border bg-amber-bg/50 px-4 py-3 text-xs text-amber-ink"
+        >
+          <p className="font-semibold">
+            {t("commutes.quotaReachedTitle", { used: quota.used, max: quota.max })}
+          </p>
+          <p className="mt-1 leading-relaxed text-ink">
+            {t("commutes.quotaReachedBody")}
+          </p>
+        </div>
+      ) : null}
 
       {commutes.length === 0 ? (
         <section className="rounded-xl border border-line bg-surface p-6 sm:p-8">
@@ -359,6 +434,9 @@ export default async function CommutesPage() {
           })}
         </div>
       )}
+
+      {/* Self-Service Telegram Notifications Panel */}
+      <TelegramPairingPanel linkedChannel={linkedTelegram} />
     </div>
   );
 }

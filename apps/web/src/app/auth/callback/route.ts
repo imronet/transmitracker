@@ -56,9 +56,37 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const { error } = await supabase.auth.exchangeCodeForSession(code);
 
-  const destination = error
-    ? `${origin}/login?error=exchange_failed`
-    : `${origin}${nextPath}`;
+  let destination: string;
+  if (error) {
+    destination = `${origin}/login?error=exchange_failed`;
+  } else {
+    let isActiveAuthorized = false;
+    const {
+      data: { user }
+    } = await supabase.auth.getUser();
+
+    if (user) {
+      const { data: profileRow } = await supabase
+        .from("authorized_users")
+        .select("status")
+        .eq("user_id", user.id)
+        .maybeSingle<{ status: string }>();
+
+      if (profileRow) {
+        isActiveAuthorized = profileRow.status === "active";
+      } else {
+        const { data: boundRows } = await supabase.rpc("ensure_authorized_user_binding");
+        const boundList = Array.isArray(boundRows)
+          ? (boundRows as Array<{ status?: string }>)
+          : boundRows
+            ? [boundRows as { status?: string }]
+            : [];
+        isActiveAuthorized = boundList[0]?.status === "active";
+      }
+    }
+
+    destination = isActiveAuthorized ? `${origin}${nextPath}` : `${origin}/request-access`;
+  }
 
   const response = NextResponse.redirect(destination);
   for (const { name, value, options } of pendingCookies) {

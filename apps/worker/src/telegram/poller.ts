@@ -34,6 +34,7 @@ import {
   UNAUTHORIZED_CHAT_REPLY,
   handleVerifiedInteractiveCallback,
   handleVerifiedInteractiveCommand,
+  handleVincularCommand,
   parseTelegramCommand,
   registerTelegramBotCommands
 } from "./commands.js";
@@ -264,6 +265,27 @@ async function handleIncomingMessage(
   const chatId = String(message.chat.id);
   const text = (message.text ?? "").trim();
   const parsed = parseTelegramCommand(text);
+
+  if (parsed?.kind === "link") {
+    const result = await handleVincularCommand(
+      {
+        sql: deps.sql,
+        api: deps.api,
+        logger: deps.logger
+      },
+      {
+        chatId,
+        username: message.from?.username ?? message.chat.username ?? null,
+        firstName: message.from?.first_name ?? message.chat.first_name ?? null
+      },
+      parsed.code,
+      now
+    );
+    if (result.linked) {
+      counters.pairingCompletedCount += 1;
+    }
+    return;
+  }
 
   if (parsed?.kind === "pair") {
     if (parsed.code.length === 0) {

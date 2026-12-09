@@ -8,6 +8,8 @@ import {
   buildGtfsRtTelemetryKey,
   claimOutboxBatch,
   completeTelegramPairing,
+  consumeTelegramPairToken,
+  createTelegramPairToken,
   createTelegramPairingRequest,
   deletePendingOutboxForCommuteDate,
   deletePendingOutboxRowsByIds,
@@ -136,6 +138,10 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0009_multi_tenant_rls.sql"),
     "utf8"
   );
+  const migration0010 = await readFile(
+    path.join(MIGRATIONS_DIR, "0010_invite_portal_and_telegram_tokens.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
@@ -146,6 +152,7 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0007);
   await db.exec(migration0008);
   await db.exec(migration0009);
+  await db.exec(migration0010);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -186,11 +193,15 @@ async function runAsRole<T>(
 async function expectTxError(
   tx: Transaction,
   sqlText: string,
-  pattern: RegExp
+  pattern: RegExp,
+  params?: unknown[]
 ): Promise<void> {
   await tx.exec("SAVEPOINT expect_err;");
   try {
-    await assert.rejects(tx.query(sqlText), pattern);
+    await assert.rejects(
+      params ? tx.query(sqlText, params) : tx.query(sqlText),
+      pattern
+    );
   } finally {
     await tx.exec("ROLLBACK TO SAVEPOINT expect_err; RELEASE SAVEPOINT expect_err;");
   }
@@ -695,6 +706,7 @@ describe("US-002 SQL migrations on PGlite", () => {
     );
 
     const expectedTables = [
+      "access_requests",
       "authorized_users",
       "commute_legs",
       "commute_plans_today",
@@ -707,6 +719,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "notification_channels",
       "notification_outbox",
       "route_leg_profiles",
+      "telegram_pair_tokens",
       "tracked_route_patterns",
       "tracked_routes",
       "tracked_stops",
@@ -714,7 +727,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "worker_heartbeats"
     ];
 
-    assert.equal(tablesRes.rows.length, 17);
+    assert.equal(tablesRes.rows.length, 19);
     assert.deepEqual(
       tablesRes.rows.map((r) => r.tablename),
       expectedTables
@@ -3177,6 +3190,403 @@ describe("US-021 Multi-Tenant RLS, Legacy Backfill & Shared Global GTFS Catalog 
       );
     } finally {
       await mtDb.close();
+    }
+  });
+});
+
+describe("US-022 Invite-Only Access Requests, Owner Review RPC, Quotas & Telegram Pair Tokens RLS on PGlite", () => {
+  it("enforces waitlist RLS, owner-only review_access_request RPC, quota enforcement, owner self-lockout protection, and telegram_pair_tokens lifecycle", async () => {
+    const portalDb = await createMigratedPglite();
+    const createAdapter = (runner: { query: PGlite["query"] }): DbSql => {
+      const fn = async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
+        let text = strings[0] ?? "";
+        for (let i = 0; i < values.length; i += 1) {
+          text += `$${i + 1}${strings[i + 1] ?? ""}`;
+        }
+        const res = await runner.query(text, values);
+        return res.rows;
+      };
+      (fn as unknown as { begin?: unknown }).begin = async <T>(
+        cb: (txSql: DbSql) => Promise<T>
+      ): Promise<T> => portalDb.transaction(async (tx) => cb(createAdapter(tx)));
+      return fn as unknown as DbSql;
+    };
+    const portalSql = createAdapter(portalDb);
+
+    const APPLICANT_A_UID = "77777777-7777-4777-8777-777777777771";
+    const APPLICANT_A_EMAIL = "beta.ana@example.test";
+    const APPLICANT_B_UID = "77777777-7777-4777-8777-777777777772";
+    const APPLICANT_B_EMAIL = "beta.carlos@example.test";
+
+    try {
+      // 1. Re-running 0010 migration must remain strictly idempotent
+      const migration0010 = await readFile(
+        path.join(MIGRATIONS_DIR, "0010_invite_portal_and_telegram_tokens.sql"),
+        "utf8"
+      );
+      await portalDb.exec(migration0010);
+
+      // 2. anon is completely denied on access_requests, telegram_pair_tokens, and admin RPCs
+      await runAsRole(portalDb, "anon", null, async (tx) => {
+        await expectTxError(tx, "SELECT * FROM public.access_requests", /permission denied/i);
+        await expectTxError(tx, "SELECT * FROM public.telegram_pair_tokens", /permission denied/i);
+        await expectTxError(
+          tx,
+          "SELECT * FROM public.review_access_request('00000000-0000-4000-8000-000000000000'::uuid, 'approved', 5)",
+          /permission denied/i
+        );
+        await expectTxError(
+          tx,
+          "SELECT * FROM public.admin_list_authorized_users()",
+          /permission denied/i
+        );
+      });
+
+      // 3. Authenticated unauthorized user A can submit ONE pending request for themselves
+      let reqAId = "";
+      await runAsRole(
+        portalDb,
+        "authenticated",
+        { sub: APPLICANT_A_UID, email: APPLICANT_A_EMAIL },
+        async (tx) => {
+          // Cannot spoof status='approved' or mismatched email
+          await expectTxError(
+            tx,
+            `INSERT INTO public.access_requests (user_id, email, display_name, status)
+             VALUES ($1::uuid, $2, 'Ana', 'approved')`,
+            /row-level security/i,
+            [APPLICANT_A_UID, APPLICANT_A_EMAIL]
+          );
+          await expectTxError(
+            tx,
+            `INSERT INTO public.access_requests (user_id, email, display_name)
+             VALUES ($1::uuid, 'spoof@example.test', 'Ana')`,
+            /row-level security/i,
+            [APPLICANT_A_UID]
+          );
+
+          // Valid pending submission succeeds
+          const ins = await tx.query<{ id: string; status: string }>(
+            `INSERT INTO public.access_requests (user_id, email, display_name, note)
+             VALUES ($1::uuid, $2, 'Ana Torres', 'Uso TransMilenio por NQS todos los dias')
+             RETURNING id, status`,
+            [APPLICANT_A_UID, APPLICANT_A_EMAIL]
+          );
+          assert.equal(ins.rows.length, 1);
+          assert.equal(ins.rows[0]!.status, "pending");
+          reqAId = ins.rows[0]!.id;
+
+          // Duplicate submission blocked by UNIQUE(user_id)
+          await expectTxError(
+            tx,
+            `INSERT INTO public.access_requests (user_id, email, display_name)
+             VALUES ($1::uuid, $2, 'Ana Duplicate')`,
+            /unique constraint|duplicate key/i,
+            [APPLICANT_A_UID, APPLICANT_A_EMAIL]
+          );
+
+          // Applicant can read own row, cannot UPDATE own status, and cannot call owner RPCs
+          const ownRead = await tx.query<{ id: string }>("SELECT id FROM public.access_requests");
+          assert.deepEqual(
+            ownRead.rows.map((r) => r.id),
+            [reqAId]
+          );
+
+          const selfUpdate = await tx.query(
+            `UPDATE public.access_requests SET status = 'approved' WHERE id = $1::uuid RETURNING id`,
+            [reqAId]
+          );
+          assert.equal(selfUpdate.rows.length, 0);
+
+          await expectTxError(
+            tx,
+            `SELECT * FROM public.review_access_request($1::uuid, 'approved', 5)`,
+            /Forbidden/i,
+            [reqAId]
+          );
+          await expectTxError(
+            tx,
+            `SELECT * FROM public.admin_list_authorized_users()`,
+            /Forbidden/i
+          );
+
+          // Unauthorized user cannot create telegram_pair_tokens
+          const dummyHash = hashPairingCode("ABC234");
+          await expectTxError(
+            tx,
+            `INSERT INTO public.telegram_pair_tokens (token_hash, user_id, expires_at)
+             VALUES ($1, $2::uuid, now() + interval '10 minutes')`,
+            /row-level security/i,
+            [dummyHash, APPLICANT_A_UID]
+          );
+        }
+      );
+
+      // 4. Applicant B submits a second request and CANNOT see Applicant A's request
+      let reqBId = "";
+      await runAsRole(
+        portalDb,
+        "authenticated",
+        { sub: APPLICANT_B_UID, email: APPLICANT_B_EMAIL },
+        async (tx) => {
+          const beforeRead = await tx.query("SELECT id FROM public.access_requests");
+          assert.equal(beforeRead.rows.length, 0);
+
+          const ins = await tx.query<{ id: string }>(
+            `INSERT INTO public.access_requests (user_id, email, display_name, note)
+             VALUES ($1::uuid, $2, 'Carlos Ruiz', 'Ruta alimentadora Suba')
+             RETURNING id`,
+            [APPLICANT_B_UID, APPLICANT_B_EMAIL]
+          );
+          reqBId = ins.rows[0]!.id;
+
+          const afterRead = await tx.query<{ id: string }>("SELECT id FROM public.access_requests");
+          assert.deepEqual(
+            afterRead.rows.map((r) => r.id),
+            [reqBId]
+          );
+        }
+      );
+
+      // 5. Owner reviews requests atomically: approves A (quota=2), rejects B
+      await runAsRole(
+        portalDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const allReqs = await tx.query<{ id: string }>(
+            "SELECT id FROM public.access_requests ORDER BY created_at ASC"
+          );
+          assert.equal(allReqs.rows.length, 2);
+
+          const approved = await tx.query<{ status: string; reviewed_by: string | null }>(
+            `SELECT status, reviewed_by FROM public.review_access_request($1::uuid, 'approved', 2)`,
+            [reqAId]
+          );
+          assert.equal(approved.rows[0]?.status, "approved");
+          assert.equal(approved.rows[0]?.reviewed_by, OWNER_UID);
+
+          const rejected = await tx.query<{ status: string; reviewed_by: string | null }>(
+            `SELECT status, reviewed_by FROM public.review_access_request($1::uuid, 'rejected', 5)`,
+            [reqBId]
+          );
+          assert.equal(rejected.rows[0]?.status, "rejected");
+          assert.equal(rejected.rows[0]?.reviewed_by, OWNER_UID);
+
+          // Owner cannot suspend or demote themselves
+          await expectTxError(
+            tx,
+            `UPDATE public.authorized_users SET status = 'suspended' WHERE user_id = $1::uuid`,
+            /cannot suspend or demote/i,
+            [OWNER_UID]
+          );
+          await expectTxError(
+            tx,
+            `UPDATE public.authorized_users SET role = 'member' WHERE user_id = $1::uuid`,
+            /cannot suspend or demote/i,
+            [OWNER_UID]
+          );
+        }
+      );
+
+      // Verify Applicant A is active member with max_commutes=2 and Applicant B is NOT in authorized_users
+      const authA = await portalDb.query<{ role: string; status: string; max_commutes: number }>(
+        `SELECT role, status, max_commutes FROM public.authorized_users WHERE user_id = $1::uuid`,
+        [APPLICANT_A_UID]
+      );
+      assert.equal(authA.rows.length, 1);
+      assert.equal(authA.rows[0]!.role, "member");
+      assert.equal(authA.rows[0]!.status, "active");
+      assert.equal(authA.rows[0]!.max_commutes, 2);
+
+      const authB = await portalDb.query(
+        `SELECT user_id FROM public.authorized_users WHERE user_id = $1::uuid`,
+        [APPLICANT_B_UID]
+      );
+      assert.equal(authB.rows.length, 0);
+
+      // 6. Newly approved Member A: enforces quota (2 commutes max), cannot access owner RPCs,
+      //    and can INSERT/SELECT/DELETE own unexpired telegram_pair_tokens
+      const memberTokenHash = hashPairingCode("M234AB");
+      await runAsRole(
+        portalDb,
+        "authenticated",
+        { sub: APPLICANT_A_UID, email: APPLICANT_A_EMAIL },
+        async (tx) => {
+          // Cannot call owner RPCs even after approval
+          await expectTxError(
+            tx,
+            `SELECT * FROM public.review_access_request($1::uuid, 'approved', 5)`,
+            /Forbidden/i,
+            [reqBId]
+          );
+          await expectTxError(
+            tx,
+            `SELECT * FROM public.admin_list_authorized_users()`,
+            /Forbidden/i
+          );
+
+          // Create 2 commutes (allowed by quota = 2)
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Commute 1","target_arrival_sec":28800,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":10}]'::jsonb
+             )`
+          );
+          await tx.query(
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Commute 2","target_arrival_sec":64800,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":12}]'::jsonb
+             )`
+          );
+
+          // 3rd commute exceeds member quota = 2
+          await expectTxError(
+            tx,
+            `SELECT public.save_commute_with_legs(
+               NULL,
+               '{"name":"Commute 3","target_arrival_sec":70000,"active_days_mask":62}'::jsonb,
+               '[{"leg_type":"walk","default_minutes":5}]'::jsonb
+             )`,
+            /quota exceeded/i
+          );
+
+          // Member can INSERT/SELECT/DELETE own unexpired telegram_pair_tokens
+          await tx.query(
+            `INSERT INTO public.telegram_pair_tokens (token_hash, user_id, expires_at)
+             VALUES ($1, $2::uuid, now() + interval '10 minutes')`,
+            [memberTokenHash, APPLICANT_A_UID]
+          );
+          const sel = await tx.query<{ token_hash: string }>(
+            "SELECT token_hash FROM public.telegram_pair_tokens"
+          );
+          assert.deepEqual(
+            sel.rows.map((r) => r.token_hash),
+            [memberTokenHash]
+          );
+
+          // Member cannot UPDATE tokens (minimal GRANT: SELECT, INSERT, DELETE only)
+          await expectTxError(
+            tx,
+            `UPDATE public.telegram_pair_tokens SET used_at = now() WHERE token_hash = $1`,
+            /permission denied/i,
+            [memberTokenHash]
+          );
+
+          // Member cannot insert already-expired token or spoof another user_id
+          await expectTxError(
+            tx,
+            `INSERT INTO public.telegram_pair_tokens (token_hash, user_id, expires_at)
+             VALUES ($1, $2::uuid, now() - interval '1 minute')`,
+            /row-level security/i,
+            [hashPairingCode("EXPRD2"), APPLICANT_A_UID]
+          );
+          await expectTxError(
+            tx,
+            `INSERT INTO public.telegram_pair_tokens (token_hash, user_id, expires_at)
+             VALUES ($1, $2::uuid, now() + interval '10 minutes')`,
+            /row-level security/i,
+            [hashPairingCode("SPOOF2"), OWNER_UID]
+          );
+
+          // Member can DELETE own unexpired token
+          const del = await tx.query<{ token_hash: string }>(
+            `DELETE FROM public.telegram_pair_tokens WHERE token_hash = $1 RETURNING token_hash`,
+            [memberTokenHash]
+          );
+          assert.equal(del.rows.length, 1);
+        }
+      );
+
+      // 7. Owner calls admin_list_authorized_users() and sees exact commute counts without private commute leaks
+      await runAsRole(
+        portalDb,
+        "authenticated",
+        { sub: OWNER_UID, email: OWNER_EMAIL },
+        async (tx) => {
+          const users = await tx.query<{
+            user_id: string;
+            role: string;
+            status: string;
+            max_commutes: number;
+            commute_count: number;
+          }>("SELECT user_id, role, status, max_commutes, commute_count FROM public.admin_list_authorized_users()");
+
+          const memberSummary = users.rows.find((r) => r.user_id === APPLICANT_A_UID);
+          assert.ok(memberSummary);
+          assert.equal(memberSummary.role, "member");
+          assert.equal(memberSummary.status, "active");
+          assert.equal(memberSummary.max_commutes, 2);
+          assert.equal(memberSummary.commute_count, 2);
+        }
+      );
+
+      // 8. Worker self-service token consumption via createTelegramPairToken & consumeTelegramPairToken
+      const baseNow = new Date("2026-12-09T12:00:00.000Z");
+      const ownerToken = await createTelegramPairToken(portalSql, OWNER_UID, 10, baseNow);
+      assert.equal(ownerToken.code.length, 6);
+
+      const memberToken = await createTelegramPairToken(portalSql, APPLICANT_A_UID, 10, baseNow);
+      assert.equal(memberToken.code.length, 6);
+
+      // Owner links chat 900111 cleanly
+      const linkedOwner = await consumeTelegramPairToken(
+        portalSql,
+        ownerToken.code.toLowerCase(),
+        { chatId: "900111", username: "owner_tg", firstName: "Owner" },
+        new Date("2026-12-09T12:02:00.000Z")
+      );
+      assert.ok(linkedOwner);
+      assert.equal(linkedOwner.user_id, OWNER_UID);
+      assert.equal(linkedOwner.verified, true);
+      assert.equal(linkedOwner.active, true);
+      assert.equal(linkedOwner.destination_json.chat_id, "900111");
+
+      // Reusing owner's token fails
+      const reused = await consumeTelegramPairToken(
+        portalSql,
+        ownerToken.code,
+        { chatId: "900111" },
+        new Date("2026-12-09T12:03:00.000Z")
+      );
+      assert.equal(reused, null);
+
+      // Cross-user safety: Member trying to claim Owner's already-linked chat_id 900111 fails
+      const crossUserHijack = await consumeTelegramPairToken(
+        portalSql,
+        memberToken.code,
+        { chatId: "900111", username: "hijacker" },
+        new Date("2026-12-09T12:04:00.000Z")
+      );
+      assert.equal(crossUserHijack, null);
+
+      // Member linking their own distinct chat 900222 succeeds (token was not burned by failed hijack)
+      const linkedMember = await consumeTelegramPairToken(
+        portalSql,
+        memberToken.code,
+        { chatId: "900222", username: "ana_tg", firstName: "Ana" },
+        new Date("2026-12-09T12:05:00.000Z")
+      );
+      assert.ok(linkedMember);
+      assert.equal(linkedMember.user_id, APPLICANT_A_UID);
+      assert.equal(linkedMember.destination_json.chat_id, "900222");
+
+      // Expired token fails
+      const expiredToken = await createTelegramPairToken(portalSql, APPLICANT_A_UID, 10, baseNow);
+      const expiredAttempt = await consumeTelegramPairToken(
+        portalSql,
+        expiredToken.code,
+        { chatId: "900333" },
+        new Date("2026-12-09T12:11:00.000Z")
+      );
+      assert.equal(expiredAttempt, null);
+    } finally {
+      await portalDb.close();
     }
   });
 });

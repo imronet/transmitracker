@@ -9,7 +9,11 @@ export default async function AuthenticatedAppLayout({
 }: {
   children: ReactNode;
 }) {
-  const { user } = await requireAuthorizedUser();
+  const { user, isOwner } = await requireAuthorizedUser();
 
-  return <AppShell userEmail={user.email ?? "authorized-user"}>{children}</AppShell>;
+  return (
+    <AppShell userEmail={user.email ?? "authorized-user"} isOwner={isOwner}>
+      {children}
+    </AppShell>
+  );
 }

@@ -13,10 +13,10 @@ interface NavItem {
   href: string;
   labelKey: TranslationKey;
   shortLabelKey: TranslationKey;
-  icon: "overview" | "commutes" | "holidays" | "calibration";
+  icon: "overview" | "commutes" | "holidays" | "calibration" | "admin";
 }
 
-const NAV_ITEMS: readonly NavItem[] = [
+const BASE_NAV_ITEMS: readonly NavItem[] = [
   { href: "/", labelKey: "nav.overview", shortLabelKey: "nav.overviewShort", icon: "overview" },
   {
     href: "/commutes",
@@ -37,6 +37,13 @@ const NAV_ITEMS: readonly NavItem[] = [
     icon: "calibration"
   }
 ];
+
+const OWNER_ADMIN_NAV_ITEM: NavItem = {
+  href: "/admin",
+  labelKey: "nav.admin",
+  shortLabelKey: "nav.adminShort",
+  icon: "admin"
+};
 
 function NavIcon({ kind }: { kind: NavItem["icon"] }) {
   switch (kind) {
@@ -74,6 +81,13 @@ function NavIcon({ kind }: { kind: NavItem["icon"] }) {
           <path d="M15 7h6v6" />
         </svg>
       );
+    case "admin":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+          <path d="M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6l7-3z" />
+          <path d="M9.5 12l1.8 1.8 3.7-3.8" />
+        </svg>
+      );
   }
 }
 
@@ -97,12 +111,16 @@ function isRouteActive(pathname: string, href: string): boolean {
 
 interface AppShellProps {
   userEmail: string;
+  isOwner?: boolean;
   children: ReactNode;
 }
 
-export function AppShell({ userEmail, children }: AppShellProps) {
+export function AppShell({ userEmail, isOwner = false, children }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
+  const navItems: readonly NavItem[] = isOwner
+    ? [...BASE_NAV_ITEMS, OWNER_ADMIN_NAV_ITEM]
+    : BASE_NAV_ITEMS;
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
@@ -129,7 +147,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
         </div>
 
         <nav aria-label={t("nav.primaryLabel")} className="flex-1 space-y-1 px-3 py-4">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = isRouteActive(pathname, item.href);
             return (
               <Link
@@ -159,7 +177,7 @@ export function AppShell({ userEmail, children }: AppShellProps) {
 
         <div className="border-t border-line p-4">
           <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
-            {t("shell.authorizedOwner")}
+            {isOwner ? t("shell.authorizedOwner") : t("shell.authorizedMember")}
           </p>
           <p className="mt-1 truncate font-mono text-xs text-muted" title={userEmail}>
             {userEmail}
@@ -269,8 +287,8 @@ export function AppShell({ userEmail, children }: AppShellProps) {
         aria-label={t("nav.mobileLabel")}
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-nav backdrop-blur md:hidden pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-4">
-          {NAV_ITEMS.map((item) => {
+        <div className={isOwner ? "grid grid-cols-5" : "grid grid-cols-4"}>
+          {navItems.map((item) => {
             const active = isRouteActive(pathname, item.href);
             return (
               <Link

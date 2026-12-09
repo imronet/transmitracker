@@ -10,8 +10,11 @@ export const es = {
   "nav.holidaysShort": "Festivos",
   "nav.calibration": "Calibración",
   "nav.calibrationShort": "Calibrar",
+  "nav.admin": "Admin",
+  "nav.adminShort": "Admin",
   "shell.timezone": "Bogotá / UTC-5",
   "shell.authorizedOwner": "Propietario autorizado",
+  "shell.authorizedMember": "Miembro Beta",
   "shell.signOut": "Cerrar sesión",
   "shell.themeSwitchToLight": "Cambiar a tema claro",
   "shell.themeSwitchToDark": "Cambiar a tema oscuro",
@@ -40,6 +43,39 @@ export const es = {
   "unauthorized.rpcError":
     "No se pudo completar la verificación de propietario. Confirma que la migración 0005_whoami_rpc.sql haya sido aplicada.",
   "unauthorized.signOut": "Cerrar sesión",
+
+  // Invite-Only Access Request Portal (/request-access)
+  "accessRequest.badge": "Beta cerrada",
+  "accessRequest.title": "Solicita acceso a TransMiTracker",
+  "accessRequest.description":
+    "TransMiTracker está operando en beta cerrada por invitación. Completa tu solicitud para que el administrador revise y active tu cuenta.",
+  "accessRequest.signedInAccount": "Cuenta de Google autenticada",
+  "accessRequest.displayNameLabel": "Nombre o apodo",
+  "accessRequest.displayNamePlaceholder": "ej. Camila Gómez",
+  "accessRequest.noteLabel": "Nota breve (opcional)",
+  "accessRequest.notePlaceholder":
+    "Cuéntanos brevemente qué rutas o trayectos usas en Bogotá...",
+  "accessRequest.noteCounter": "{count} / 280",
+  "accessRequest.submit": "Enviar solicitud de acceso",
+  "accessRequest.submitting": "Enviando solicitud...",
+  "accessRequest.pendingBadge": "En revisión",
+  "accessRequest.pendingTitle": "Solicitud en revisión",
+  "accessRequest.pendingBody":
+    "Recibimos tu solicitud de acceso a la beta cerrada. Cuando el administrador la apruebe, podrás entrar directamente con tu misma cuenta de Google.",
+  "accessRequest.submittedAt": "Enviada el",
+  "accessRequest.yourNote": "Tu nota",
+  "accessRequest.checkAgain": "Verificar estado",
+  "accessRequest.rejectedBadge": "Solicitud no aprobada",
+  "accessRequest.rejectedTitle": "No fue posible aprobar tu acceso en este momento",
+  "accessRequest.rejectedBody":
+    "Actualmente los cupos de la beta cerrada son limitados y tu solicitud no pudo ser habilitada. Gracias por tu interés en TransMiTracker.",
+  "accessRequest.suspendedBadge": "Cuenta suspendida",
+  "accessRequest.suspendedTitle": "Tu cuenta está temporalmente suspendida",
+  "accessRequest.suspendedBody":
+    "El acceso de esta cuenta fue pausado por el administrador de la instancia. Ninguno de tus datos se ha eliminado; contacta al administrador si necesitas reactivarla.",
+  "accessRequest.rpcError":
+    "No se pudo verificar el estado de autorización en este momento. Intenta de nuevo en unos segundos.",
+  "accessRequest.signOut": "Cerrar sesión",
 
   // Days of week & Active days
   "day.letter.0": "D",
@@ -127,6 +163,8 @@ export const es = {
 
   // Overview Page
   "overview.eyebrow": "Estado del sistema y planes de salida / Plano 1 + 2 + 3",
+  "overview.consumerEyebrow": "Planes diarios y alertas / Bogotá",
+  "overview.adminShortcut": "Panel Admin",
   "overview.title": "Resumen",
   "overview.cicloviaBadge": "CICLOVÍA 07:00-14:00",
   "overview.todayPlansTitle": "Planes de salida de hoy",
@@ -177,13 +215,32 @@ export const es = {
   "overview.lastError": "Último error: {error}",
 
   // Telegram Pairing Panel
+  "telegram.sectionTitle": "Notificaciones de Telegram",
+  "telegram.sectionSubtitle":
+    "Recibe alertas de salida, avisos en vivo y usa comandos como /hoy y /llegada desde tu chat.",
+  "telegram.statusLinked": "VINCULADO",
+  "telegram.statusUnlinked": "SIN VINCULAR",
+  "telegram.linkedTo": "Chat vinculado: {label} ({target})",
+  "telegram.linkedUpdated": "Actualizado {time}",
+  "telegram.unlinkedHint":
+    "Aún no has vinculado tu cuenta con Telegram. Genera un código temporal de 6 caracteres y envíalo al bot.",
   "telegram.title": "Vincular un chat de Telegram",
   "telegram.subtitle":
-    "Genera un código de 8 caracteres de un solo uso guardado solo como hash SHA-256 (expira en 15 min).",
-  "telegram.generate": "Generar código de Telegram",
+    "Genera un código de 6 caracteres de un solo uso guardado solo como hash SHA-256 (expira en 10 min).",
+  "telegram.generate": "Generar código de vinculación",
+  "telegram.regenerate": "Generar nuevo código",
   "telegram.generating": "Generando...",
+  "telegram.unlink": "Desvincular Telegram",
+  "telegram.unlinkConfirm": "¿Confirmar desvinculación?",
+  "telegram.unlinking": "Desvinculando...",
+  "telegram.unlinkedSuccess": "Chat de Telegram desvinculado correctamente.",
   "telegram.codeHeader": "Código de vinculación único",
   "telegram.expires": "Expira {time}",
+  "telegram.stepsTitle": "Sigue estos pasos (expira en {count} minutos):",
+  "telegram.step1": "1. Abre el bot de TransMiTracker en Telegram.",
+  "telegram.step2": "2. Envía el comando exacto de abajo:",
+  "telegram.step3": "3. Cuando el bot confirme la vinculación, recarga esta página.",
+  "telegram.refreshStatus": "Actualizar estado",
   "telegram.instructionBefore": "Envía el siguiente comando a tu bot de TransMiTracker en los próximos",
   "telegram.minutesCount": "{count} minutos",
 
@@ -244,6 +301,11 @@ export const es = {
   "commutes.eyebrow": "Reglas de trayectos multitramo / Constructor GTFS",
   "commutes.title": "Trayectos",
   "commutes.countSummary": "{active} activos / {total} en total",
+  "commutes.quotaSummary": "{used} / {max} trayectos",
+  "commutes.quotaReachedTitle": "Límite de trayectos alcanzado ({used} / {max})",
+  "commutes.quotaReachedBody":
+    "Has llegado al cupo máximo de trayectos configurado para tu cuenta. Puedes editar uno existente o eliminar uno antes de crear otro.",
+  "commutes.quotaReachedButton": "Cupo lleno ({used}/{max})",
   "commutes.emptyEyebrow": "Sin programación",
   "commutes.emptyTitle": "Aún no hay trayectos configurados",
   "commutes.emptyBody":
@@ -588,7 +650,60 @@ export const es = {
   "privacy.disclaimerTitle": "No afiliación y datos abiertos",
   "privacy.disclaimerBody":
     "TransMiTracker es un proyecto independiente de código abierto bajo licencia MIT. No tiene afiliación, patrocinio ni respaldo oficial de TransMilenio S.A., SITP, TuLlave ni de la Alcaldía Mayor de Bogotá. Las rutas y horarios públicos provienen de los conjuntos de datos abiertos oficiales GTFS / GTFS-RT de Bogotá.",
-  "privacy.repoLinkLabel": "Ver código fuente en GitHub (Licencia MIT)"
+  "privacy.repoLinkLabel": "Ver código fuente en GitHub (Licencia MIT)",
+
+  // Owner Admin & Ops Dashboard (/admin)
+  "admin.eyebrow": "Consola del propietario / Acceso y telemetría operativa",
+  "admin.title": "Administración y operaciones",
+  "admin.accessSectionTitle": "Acceso y usuarios de la beta",
+  "admin.accessSectionSubtitle":
+    "Aprueba o rechaza solicitudes de la beta cerrada, ajusta cuotas de trayectos y gestiona cuentas autorizadas.",
+  "admin.requestsTitle": "Solicitudes de acceso",
+  "admin.pendingCount": "{count} pendiente(s)",
+  "admin.requestsEmpty": "No hay solicitudes de acceso registradas todavía.",
+  "admin.statusPending": "PENDIENTE",
+  "admin.statusApproved": "APROBADA",
+  "admin.statusRejected": "RECHAZADA",
+  "admin.quotaLabel": "Cuota",
+  "admin.approve": "Aprobar",
+  "admin.reject": "Rechazar",
+  "admin.reviewedAt": "Revisada: {time}",
+  "admin.usersTitle": "Usuarios autorizados",
+  "admin.usersCount": "{active} activos / {total} en total",
+  "admin.colUser": "Usuario",
+  "admin.colRole": "Rol",
+  "admin.colStatus": "Estado",
+  "admin.colQuota": "Trayectos / Cuota",
+  "admin.colActions": "Acciones",
+  "admin.roleOwner": "PROPIETARIO",
+  "admin.roleMember": "MIEMBRO",
+  "admin.userActive": "ACTIVO",
+  "admin.userSuspended": "SUSPENDIDO",
+  "admin.saveQuota": "Guardar cuota",
+  "admin.suspend": "Suspender",
+  "admin.reactivate": "Reactivar",
+  "admin.selfProtected": "Tu cuenta",
+  "admin.opsSectionTitle": "Operaciones y telemetría de diagnóstico",
+  "admin.opsSectionSubtitle":
+    "Estado de workers del Plano 3, instantánea GTFS activa, planes evaluados y telemetría cruda GTFS-RT (visible solo para el propietario).",
+  "admin.rawPlansTitle": "Planes evaluados hoy (commute_plans_today)",
+  "admin.rawPlansEmpty": "No hay planes persistidos en commute_plans_today para {date}.",
+  "admin.colCommute": "Trayecto",
+  "admin.colMode": "Modo",
+  "admin.colLeaveAt": "Salida calculada",
+  "admin.colUpdatedAt": "Actualizado (COT)",
+  "admin.gtfsrtTitle": "Telemetría cruda GTFS-RT (gtfsrt_leg_telemetry)",
+  "admin.gtfsrtCount": "{count} fila(s)",
+  "admin.gtfsrtEmpty": "No hay filas en gtfsrt_leg_telemetry todavía.",
+  "admin.colRouteStop": "Ruta / Parada origen",
+  "admin.colDir": "Sentido",
+  "admin.colVehicles": "Buses (activos/en camino)",
+  "admin.colDelay": "Ajuste vivo",
+  "admin.colAlerts": "Alertas",
+  "admin.colPolledAt": "Consultado (COT)",
+  "admin.actionSuccessApproved": "Solicitud aprobada y usuario activado.",
+  "admin.actionSuccessRejected": "Solicitud marcada como rechazada.",
+  "admin.actionSuccessUpdated": "Usuario actualizado correctamente."
 } as const;
 
 export type TranslationKey = keyof typeof es;

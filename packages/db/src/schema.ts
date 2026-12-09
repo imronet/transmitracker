@@ -2,6 +2,8 @@ export type UserRole = "owner" | "member";
 
 export type UserStatus = "active" | "suspended";
 
+export type AccessRequestStatus = "pending" | "approved" | "rejected";
+
 export interface AuthorizedUserRow {
   user_id: string;
   email: string;
@@ -10,6 +12,27 @@ export interface AuthorizedUserRow {
   max_commutes: number;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface AccessRequestRow {
+  id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  note: string;
+  status: AccessRequestStatus;
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface TelegramPairTokenRow {
+  token_hash: string;
+  user_id: string;
+  expires_at: Date;
+  used_at: Date | null;
+  created_at: Date;
 }
 
 export type TransitSystem =

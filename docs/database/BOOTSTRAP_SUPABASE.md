@@ -21,6 +21,7 @@ Apply the files under `supabase/migrations/` strictly in numeric order:
 7. `supabase/migrations/0007_commute_alert_timing.sql`
 8. `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`
 9. `supabase/migrations/0009_multi_tenant_rls.sql`
+10. `supabase/migrations/0010_invite_portal_and_telegram_tokens.sql`
 
 ### Option A: Supabase CLI (Recommended)
 
@@ -42,14 +43,16 @@ supabase db push
 8. Paste and execute the full contents of `supabase/migrations/0007_commute_alert_timing.sql`.
 9. Paste and execute the full contents of `supabase/migrations/0008_gtfsrt_leg_telemetry.sql`.
 10. Paste and execute the full contents of `supabase/migrations/0009_multi_tenant_rls.sql`.
+11. Paste and execute the full contents of `supabase/migrations/0010_invite_portal_and_telegram_tokens.sql`.
 
 ## 3. Authorize the Owner and Optional Member Accounts
 
 All tables in `public` are protected by PostgreSQL double-gate security (least-privilege `GRANT`s + Row-Level Security backed by `app_private.is_authorized_user()` and `app_private.is_owner()`).
 
 - **Shared global tables** (`gtfs_snapshots`, `tracked_routes`, `tracked_stops`, `tracked_route_patterns`, `route_leg_profiles`, `gtfsrt_leg_telemetry`): read-only (`SELECT`) for all active authorized users (`owner` and `member`).
-- **Per-user tables** (`commutes`, `commute_legs`, `holiday_overrides`, `notification_channels`, `commute_plans_today`, `trip_checkins`, `leg_observations`, `leg_calibration_state`, `notification_outbox`): strictly isolated per `user_id = auth.uid()`.
-- **Ops telemetry** (`worker_heartbeats`): read-only (`SELECT`) strictly for active `owner` accounts.
+- **Per-user tables** (`commutes`, `commute_legs`, `holiday_overrides`, `notification_channels`, `telegram_pair_tokens`, `commute_plans_today`, `trip_checkins`, `leg_observations`, `leg_calibration_state`, `notification_outbox`): strictly isolated per `user_id = auth.uid()`.
+- **Closed-beta waitlist** (`access_requests`): any signed-in Google user can submit and read their own `'pending'` request; only an active `owner` can list and review all requests atomically via `public.review_access_request(...)`.
+- **Ops telemetry** (`worker_heartbeats`): read-only (`SELECT`) strictly for active `owner` accounts (rendered exclusively in `/admin`).
 
 When upgrading an existing single-owner database, migration `0009_multi_tenant_rls.sql` automatically backfills `user_id` on all existing rows from `app_private.authorized_accounts` / `auth.users` and seeds `public.authorized_users` with `role = 'owner'` without losing any commutes or EWMA/MAD calibration state.
 
@@ -95,7 +98,7 @@ Configure your runtime environment variables (see `.env.example`):
 Run the following checks in the SQL Editor (as `postgres`) after applying migrations:
 
 ```sql
--- Confirm RLS is enabled on all 17 public tables (including authorized_users from 0009)
+-- Confirm RLS is enabled on all 19 public tables (including access_requests and telegram_pair_tokens from 0010)
 SELECT tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'public'
@@ -107,14 +110,16 @@ FROM pg_indexes
 WHERE schemaname = 'public'
   AND tablename = 'notification_outbox';
 
--- Confirm whoami, binding, and atomic commute save RPCs exist with expected security types
+-- Confirm whoami, binding, atomic commute save, and owner admin RPCs exist with expected security types
 SELECT routine_schema, routine_name, security_type
 FROM information_schema.routines
 WHERE routine_schema = 'public'
   AND routine_name IN (
     'is_current_user_authorized',
     'ensure_authorized_user_binding',
-    'save_commute_with_legs'
+    'save_commute_with_legs',
+    'review_access_request',
+    'admin_list_authorized_users'
   )
 ORDER BY routine_name;
 

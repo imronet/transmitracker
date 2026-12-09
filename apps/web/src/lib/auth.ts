@@ -119,7 +119,7 @@ export const getOwnerAuthState = getAuthorizedUserState;
 
 /**
  * Enforces active authorized user access (`owner` or `member`) for authenticated app routes.
- * Redirects unauthenticated visitors to `/login` and unauthorized/suspended users to `/unauthorized`.
+ * Redirects unauthenticated visitors to `/login` and unauthorized/suspended users to `/request-access`.
  */
 export async function requireAuthorizedUser(): Promise<AuthorizedUserContext> {
   const state = await getAuthorizedUserState();
@@ -127,7 +127,7 @@ export async function requireAuthorizedUser(): Promise<AuthorizedUserContext> {
     redirect("/login");
   }
   if (state.status === "unauthorized") {
-    redirect("/unauthorized");
+    redirect("/request-access");
   }
   return {
     user: state.user,
@@ -139,7 +139,7 @@ export async function requireAuthorizedUser(): Promise<AuthorizedUserContext> {
 
 /**
  * Enforces active owner-only access for owner/ops routes.
- * Redirects unauthenticated visitors to `/login`, unauthorized users to `/unauthorized`,
+ * Redirects unauthenticated visitors to `/login`, unauthorized users to `/request-access`,
  * and non-owner members to `/`.
  */
 export async function requireOwner(): Promise<AuthorizedUserContext> {

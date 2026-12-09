@@ -125,7 +125,8 @@ export async function createWorkerTestDb(): Promise<{ db: PGlite; sql: DbSql }> 
     "0006_commute_builder_and_grants.sql",
     "0007_commute_alert_timing.sql",
     "0008_gtfsrt_leg_telemetry.sql",
-    "0009_multi_tenant_rls.sql"
+    "0009_multi_tenant_rls.sql",
+    "0010_invite_portal_and_telegram_tokens.sql"
   ]) {
     const migrationSql = await readFile(path.join(MIGRATIONS_DIR, fileName), "utf8");
     await db.exec(migrationSql);

@@ -49,6 +49,7 @@
 ## Sprint 7 - Multi-Tenant Security & Shared GTFS Architecture
 
 - **US-021** `[Done]`: Multi-tenant `user_id` isolation across all per-user tables (`0009_multi_tenant_rls.sql`), `public.authorized_users` directory (`owner`/`member` roles, status, `max_commutes` quota), zero-loss legacy owner backfill, per-user RLS + double-gate grants, shared global GTFS catalog and live telemetry, RLS-scoped web auth helpers (`requireAuthorizedUser`, `requireOwner`), and strict multi-user worker evaluation and Telegram `chat_id -> user_id` isolation.
+- **US-022** `[Done]`: Invite-only Closed Beta access request portal (`/request-access` backed by `0010_invite_portal_and_telegram_tokens.sql`, RLS-protected `public.access_requests`, and atomic owner RPC `review_access_request`), owner-only `/admin` dashboard with user/quota management and relocated ops telemetry (all 5 worker heartbeats, GTFS snapshot, raw plans, and GTFS-RT telemetry), clean consumer Overview separation, per-user commute quota UX, and self-service 6-character Telegram linking (`public.telegram_pair_tokens` + worker `/vincular <CODE>`).
 
 ## Future / Icebox (Out of Current Scope)
 

@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import type { PGlite } from "@electric-sql/pglite";
 import { computeForwardEta, resolveServiceDay } from "@transmitracker/core";
 import {
+  createTelegramPairToken,
   createTelegramPairingRequest,
+  findVerifiedTelegramChannelByChatId,
   getCommuteById,
   listTripCheckins,
   upsertCommutePlanToday,
@@ -21,6 +23,9 @@ import {
 import {
   TELEGRAM_BOT_COMMANDS,
   UNAUTHORIZED_CHAT_REPLY,
+  VINCULAR_INVALID_REPLY,
+  VINCULAR_SUCCESS_REPLY,
+  VINCULAR_USAGE_REPLY,
   formatActiveDaysMaskEs,
   formatAlertRuleEs,
   formatCommutesListMessage,
@@ -2017,5 +2022,172 @@ describe("US-021 Multi-Tenant Telegram chat_id -> user_id Isolation", () => {
     assert.equal(checkinsBAfter.rows.length, 1);
     assert.equal(checkinsBAfter.rows[0]!.user_id, userB);
     assert.equal(checkinsBAfter.rows[0]!.event_key, "departed");
+  });
+});
+
+describe("US-022 Self-Service Telegram /vincular <CODE> Command", () => {
+  let db: PGlite;
+  let sql: DbSql;
+
+  before(async () => {
+    const setup = await createWorkerTestDb();
+    db = setup.db;
+    sql = setup.sql;
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  it("parses /vincular cleanly and verifies Spanish replies contain zero emojis", () => {
+    assert.deepEqual(parseTelegramCommand("/vincular ABC234"), { kind: "link", code: "ABC234" });
+    assert.deepEqual(parseTelegramCommand("/vincular@TransMiBot  xyz987  "), {
+      kind: "link",
+      code: "xyz987"
+    });
+    assert.deepEqual(parseTelegramCommand("/vincular"), { kind: "link", code: "" });
+    assert.ok(TELEGRAM_BOT_COMMANDS.some((cmd) => cmd.command === "vincular"));
+
+    for (const reply of [
+      UNAUTHORIZED_CHAT_REPLY,
+      VINCULAR_USAGE_REPLY,
+      VINCULAR_SUCCESS_REPLY,
+      VINCULAR_INVALID_REPLY
+    ]) {
+      assert.equal(EMOJI_REGEX.test(reply), false, `Found emoji in reply: ${reply}`);
+      assert.equal(reply.includes("\uFFFD"), false, `Found U+FFFD in reply: ${reply}`);
+    }
+  });
+
+  it("handles valid, missing-arg, invalid, expired, reused, and cross-user /vincular attempts safely", async () => {
+    const userA = DEFAULT_TEST_OWNER_ID;
+    const userB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const baseNow = new Date("2026-12-09T12:00:00.000Z");
+    const validNow = new Date("2026-12-09T12:03:00.000Z");
+
+    await db.query(
+      `INSERT INTO public.authorized_users (user_id, email, role, status, max_commutes)
+       VALUES ($1::uuid, 'beta-vincular@example.test', 'member', 'active', 5)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userB]
+    );
+
+    const tokenA = await createTelegramPairToken(sql, userA, 10, baseNow);
+    const tokenB = await createTelegramPairToken(sql, userB, 10, baseNow);
+    const expiredToken = await createTelegramPairToken(
+      sql,
+      userB,
+      1,
+      new Date("2026-12-09T11:50:00.000Z")
+    );
+
+    const chatA = { id: 910001, type: "private", username: "owner_bogota", first_name: "Owner" };
+    const chatB = { id: 920002, type: "private", username: "member_bogota", first_name: "Ana" };
+
+    const updates: TelegramUpdate[] = [
+      // 1. Missing code -> usage reply
+      {
+        update_id: 9001,
+        message: { message_id: 1, chat: chatA, date: 1700000001, text: "/vincular" }
+      },
+      // 2. Invalid code -> generic invalid reply
+      {
+        update_id: 9002,
+        message: { message_id: 2, chat: chatA, date: 1700000002, text: "/vincular NOEXIS" }
+      },
+      // 3. Expired code -> generic invalid reply
+      {
+        update_id: 9003,
+        message: {
+          message_id: 3,
+          chat: chatB,
+          date: 1700000003,
+          text: `/vincular ${expiredToken.code}`
+        }
+      },
+      // 4. Valid code for unlinked chatA (lowercase accepted) -> links userA
+      {
+        update_id: 9004,
+        message: {
+          message_id: 4,
+          chat: chatA,
+          date: 1700000004,
+          text: `/vincular ${tokenA.code.toLowerCase()}`
+        }
+      },
+      // 5. Reusing tokenA -> generic invalid reply
+      {
+        update_id: 9005,
+        message: {
+          message_id: 5,
+          chat: chatB,
+          date: 1700000005,
+          text: `/vincular ${tokenA.code}`
+        }
+      },
+      // 6. Cross-user hijack: chatA (owned by userA) submitting userB's valid token -> rejected without leaking account info
+      {
+        update_id: 9006,
+        message: {
+          message_id: 6,
+          chat: chatA,
+          date: 1700000006,
+          text: `/vincular ${tokenB.code}`
+        }
+      },
+      // 7. Legitimate chatB submitting userB's token -> succeeds!
+      {
+        update_id: 9007,
+        message: {
+          message_id: 7,
+          chat: chatB,
+          date: 1700000007,
+          text: `/vincular ${tokenB.code}`
+        }
+      }
+    ];
+
+    const server = createMockTelegramServer([updates]);
+    const api = new TelegramBotClient({ token: "test-token", fetchFn: server.fetchFn });
+
+    const res = await runTelegramPollOnce({
+      sql,
+      api,
+      workerName: "us022-vincular-poller",
+      pollTimeoutSec: 1,
+      now: () => validNow
+    });
+
+    assert.equal(res.updatesProcessed, 7);
+    assert.equal(res.pairingCompletedCount, 2);
+    assert.equal(res.unauthorizedIgnoredCount, 0);
+
+    const replies = server.calls.filter((c) => c.method === "sendMessage");
+    assert.equal(replies.length, 7);
+    assert.equal(replies[0]!.body.text, VINCULAR_USAGE_REPLY);
+    assert.equal(replies[1]!.body.text, VINCULAR_INVALID_REPLY);
+    assert.equal(replies[2]!.body.text, VINCULAR_INVALID_REPLY);
+    assert.equal(replies[3]!.body.text, VINCULAR_SUCCESS_REPLY);
+    assert.equal(replies[4]!.body.text, VINCULAR_INVALID_REPLY);
+    assert.equal(replies[5]!.body.text, VINCULAR_INVALID_REPLY);
+    assert.equal(replies[6]!.body.text, VINCULAR_SUCCESS_REPLY);
+
+    // Verify both chats are bound strictly to their own user_ids
+    const channelA = await findVerifiedTelegramChannelByChatId(sql, "910001");
+    const channelB = await findVerifiedTelegramChannelByChatId(sql, "920002");
+    assert.ok(channelA);
+    assert.ok(channelB);
+    assert.equal(channelA.user_id, userA);
+    assert.equal(channelB.user_id, userB);
+
+    // Verify both tokens are marked used_at IS NOT NULL
+    const usedTokens = await db.query<{ token_hash: string; used_at: Date | null }>(
+      `SELECT token_hash, used_at FROM public.telegram_pair_tokens WHERE token_hash IN ($1, $2)`,
+      [tokenA.tokenHash, tokenB.tokenHash]
+    );
+    assert.equal(usedTokens.rows.length, 2);
+    for (const row of usedTokens.rows) {
+      assert.ok(row.used_at !== null);
+    }
   });
 });
