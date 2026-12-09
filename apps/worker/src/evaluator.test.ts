@@ -1,14 +1,17 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { PGlite } from "@electric-sql/pglite";
-import type { DbSql } from "@transmitracker/db";
+import { ScheduleResultSchema } from "@transmitracker/core";
+import { upsertGtfsRtLegTelemetry, type DbSql } from "@transmitracker/db";
 import {
   EVALUATOR_WORKER_NAME,
+  LIVE_RESCHEDULE_DEBOUNCE_SEC,
   bogotaServiceDateSecToUtcDate,
   computeScheduledAlertAt,
   isCommuteActiveOnDay,
   runEvaluatorTick,
-  type NotificationAlertPayload
+  type NotificationAlertPayload,
+  type PlanLiveTelemetrySummary
 } from "./evaluator.js";
 import { createWorkerTestDb } from "./testDbHelper.js";
 
@@ -471,5 +474,247 @@ describe("Schedule Evaluator (US-007)", () => {
       new Date(sentRows.rows[0]!.scheduled_for).getTime(),
       expectedFixedUtc.getTime()
     );
+  });
+
+  it("applies fresh GTFS-RT live delay adjustments inside pre-departure window, falls back on stale telemetry, and debounces pending alert rescheduling (US-017)", async () => {
+    await db.query("DELETE FROM public.notification_outbox");
+    await db.query("DELETE FROM public.gtfsrt_leg_telemetry");
+
+    const commuteRes = await db.query<{ id: string }>(
+      `SELECT id FROM public.commutes WHERE name = 'Morning Office B11' LIMIT 1`
+    );
+    const commuteId = commuteRes.rows[0]!.id;
+
+    // Reset commute to dynamic 30m lead and seed canonical route pattern for direction 0
+    await db.query(
+      `UPDATE public.commutes
+       SET alert_lead_min = 30, alert_fixed_sec = NULL, target_arrival_sec = 28800, enabled = true
+       WHERE id = $1::uuid`,
+      [commuteId]
+    );
+    await db.query(
+      `INSERT INTO public.tracked_route_patterns (route_id, direction_id, headsign, stop_ids)
+       VALUES ('R-B11', 0, 'Portal Norte', ARRAY['S-PORTAL', 'S-OFFICE'])
+       ON CONFLICT (route_id, direction_id) DO UPDATE SET stop_ids = EXCLUDED.stop_ids`
+    );
+
+    // Baseline deterministic leave time outside window (05:00 COT = 10:00Z)
+    await runEvaluatorTick({ sql }, new Date("2026-07-14T10:00:00.000Z"));
+    const baselineRes = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+      breakdown_json: Record<string, unknown>;
+    }>(
+      `SELECT computed_leave_at, mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    const baselineLeaveAt = new Date(baselineRes.rows[0]!.computed_leave_at);
+    assert.equal(baselineRes.rows[0]!.mode, "theoretical_schedule");
+    assert.equal(baselineRes.rows[0]!.breakdown_json.liveTelemetry, undefined);
+
+    // 1. Fresh telemetry OUTSIDE pre-departure window (-60m) must be ignored
+    const outsideNow = new Date(baselineLeaveAt.getTime() - 60 * 60_000);
+    await upsertGtfsRtLegTelemetry(sql, [
+      {
+        routeId: "R-B11",
+        directionId: 0,
+        originStopId: "S-PORTAL",
+        status: "live",
+        feedTimestamp: new Date(outsideNow.getTime() - 20_000),
+        polledAt: new Date(outsideNow.getTime() - 10_000),
+        activeVehicleCount: 4,
+        upstreamVehicleCount: 2,
+        nearestUpstreamStopId: "S-PORTAL",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 0,
+        medianDelaySec: 300,
+        upstreamMedianDelaySec: 300,
+        liveDelayAdjustmentSec: 300,
+        activeAlerts: [
+          {
+            id: "al-1",
+            header: "Desvio NQS",
+            description: null,
+            effect: "DETOUR",
+            matchedBy: "route"
+          }
+        ]
+      }
+    ]);
+    await runEvaluatorTick({ sql }, outsideNow);
+    const outsidePlan = await db.query<{ computed_leave_at: Date; mode: string }>(
+      `SELECT computed_leave_at, mode FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    assert.equal(outsidePlan.rows[0]!.mode, "theoretical_schedule");
+    assert.equal(
+      new Date(outsidePlan.rows[0]!.computed_leave_at).getTime(),
+      baselineLeaveAt.getTime()
+    );
+
+    // 2. Inside pre-departure window (-25m) without live delay -> enqueues baseline t30 pending alert
+    await db.query("DELETE FROM public.gtfsrt_leg_telemetry");
+    const insideNow = new Date(baselineLeaveAt.getTime() - 25 * 60_000);
+    const initialTick = await runEvaluatorTick({ sql }, insideNow);
+    assert.equal(initialTick.notificationsEnqueuedCount, 1);
+
+    const outboxInitial = await db.query<{ id: string; scheduled_for: Date }>(
+      `SELECT id, scheduled_for FROM public.notification_outbox`
+    );
+    assert.equal(outboxInitial.rows.length, 1);
+    const t30OutboxId = outboxInitial.rows[0]!.id;
+    const initialScheduledMs = new Date(outboxInitial.rows[0]!.scheduled_for).getTime();
+
+    // 3. Small live delay (+2m = 120s < 180s debounce): plan shifts to live_adjusted,
+    //    ScheduleResultSchema still parses cleanly, AND pending outbox is debounced (not rescheduled)
+    assert.equal(LIVE_RESCHEDULE_DEBOUNCE_SEC, 180);
+    await upsertGtfsRtLegTelemetry(sql, [
+      {
+        routeId: "R-B11",
+        directionId: 0,
+        originStopId: "S-PORTAL",
+        status: "live",
+        feedTimestamp: new Date(insideNow.getTime() - 30_000),
+        polledAt: new Date(insideNow.getTime() - 10_000),
+        activeVehicleCount: 3,
+        upstreamVehicleCount: 1,
+        nearestUpstreamStopId: "S-PORTAL",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 0,
+        medianDelaySec: 120,
+        upstreamMedianDelaySec: 120,
+        liveDelayAdjustmentSec: 120,
+        activeAlerts: [
+          {
+            id: "al-1",
+            header: "Desvio NQS",
+            description: null,
+            effect: "DETOUR",
+            matchedBy: "route"
+          }
+        ]
+      }
+    ]);
+
+    const smallShiftTick = await runEvaluatorTick({ sql }, insideNow);
+    assert.equal(smallShiftTick.notificationsEnqueuedCount, 0);
+    assert.equal(smallShiftTick.notificationsRescheduledCount, 0);
+
+    const livePlanSmall = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+      breakdown_json: Record<string, unknown>;
+    }>(
+      `SELECT computed_leave_at, mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    assert.equal(livePlanSmall.rows[0]!.mode, "live_adjusted");
+    assert.equal(
+      new Date(livePlanSmall.rows[0]!.computed_leave_at).getTime(),
+      baselineLeaveAt.getTime() - 120_000
+    );
+    // Existing ScheduleResultSchema consumers (e.g. apps/web) must continue parsing cleanly
+    const parsedBack = ScheduleResultSchema.safeParse(livePlanSmall.rows[0]!.breakdown_json);
+    assert.equal(parsedBack.success, true);
+    const liveMeta = livePlanSmall.rows[0]!.breakdown_json.liveTelemetry as PlanLiveTelemetrySummary;
+    assert.equal(liveMeta.status, "live");
+    assert.equal(liveMeta.totalLiveDelayAdjustmentSec, 120);
+    assert.equal(liveMeta.approachingVehicleCount, 1);
+    assert.equal(liveMeta.activeAlertsCount, 1);
+    assert.deepEqual(liveMeta.activeAlertHeaders, ["Desvio NQS"]);
+
+    // Pending outbox remained untouched (debounced)
+    const outboxAfterSmall = await db.query<{ id: string; scheduled_for: Date }>(
+      `SELECT id, scheduled_for FROM public.notification_outbox`
+    );
+    assert.equal(outboxAfterSmall.rows.length, 1);
+    assert.equal(outboxAfterSmall.rows[0]!.id, t30OutboxId);
+    assert.equal(new Date(outboxAfterSmall.rows[0]!.scheduled_for).getTime(), initialScheduledMs);
+
+    // 4. Larger live delay (+5m = 300s >= 180s debounce): reschedules pending alert in place (0 duplicates)
+    await upsertGtfsRtLegTelemetry(sql, [
+      {
+        routeId: "R-B11",
+        directionId: 0,
+        originStopId: "S-PORTAL",
+        status: "live",
+        feedTimestamp: new Date(insideNow.getTime() - 20_000),
+        polledAt: new Date(insideNow.getTime() - 5_000),
+        activeVehicleCount: 3,
+        upstreamVehicleCount: 2,
+        nearestUpstreamStopId: "S-PORTAL",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 0,
+        medianDelaySec: 300,
+        upstreamMedianDelaySec: 300,
+        liveDelayAdjustmentSec: 300,
+        activeAlerts: []
+      }
+    ]);
+
+    const largeShiftTick = await runEvaluatorTick({ sql }, insideNow);
+    assert.equal(largeShiftTick.notificationsEnqueuedCount, 0);
+    assert.equal(largeShiftTick.notificationsRescheduledCount, 1);
+
+    const outboxAfterLarge = await db.query<{
+      id: string;
+      scheduled_for: Date;
+      payload_json: NotificationAlertPayload;
+    }>(`SELECT id, scheduled_for, payload_json FROM public.notification_outbox`);
+    assert.equal(outboxAfterLarge.rows.length, 1);
+    assert.equal(outboxAfterLarge.rows[0]!.id, t30OutboxId);
+    assert.equal(
+      new Date(outboxAfterLarge.rows[0]!.scheduled_for).getTime(),
+      initialScheduledMs - 300_000
+    );
+    assert.equal(outboxAfterLarge.rows[0]!.payload_json.mode, "live_adjusted");
+    assert.equal(
+      outboxAfterLarge.rows[0]!.payload_json.liveTelemetry?.totalLiveDelayAdjustmentSec,
+      300
+    );
+
+    // 5. Stale telemetry (> 300s old) falls back cleanly to deterministic baseline
+    await upsertGtfsRtLegTelemetry(sql, [
+      {
+        routeId: "R-B11",
+        directionId: 0,
+        originStopId: "S-PORTAL",
+        status: "live",
+        feedTimestamp: new Date(insideNow.getTime() - 400_000),
+        polledAt: new Date(insideNow.getTime() - 10_000),
+        activeVehicleCount: 3,
+        upstreamVehicleCount: 2,
+        nearestUpstreamStopId: "S-PORTAL",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 0,
+        medianDelaySec: 600,
+        upstreamMedianDelaySec: 600,
+        liveDelayAdjustmentSec: 600,
+        activeAlerts: []
+      }
+    ]);
+
+    await runEvaluatorTick({ sql }, insideNow);
+    const staleFallbackPlan = await db.query<{
+      computed_leave_at: Date;
+      mode: string;
+      breakdown_json: Record<string, unknown>;
+    }>(
+      `SELECT computed_leave_at, mode, breakdown_json
+       FROM public.commute_plans_today
+       WHERE commute_id = $1::uuid AND service_date = '2026-07-14'::date`,
+      [commuteId]
+    );
+    assert.equal(staleFallbackPlan.rows[0]!.mode, "theoretical_schedule");
+    assert.equal(
+      new Date(staleFallbackPlan.rows[0]!.computed_leave_at).getTime(),
+      baselineLeaveAt.getTime()
+    );
+    assert.equal(staleFallbackPlan.rows[0]!.breakdown_json.liveTelemetry, undefined);
   });
 });

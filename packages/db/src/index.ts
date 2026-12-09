@@ -96,11 +96,25 @@ export {
   type UpsertRouteLegProfilesInput
 } from "./catalog.js";
 
+export {
+  buildGtfsRtTelemetryKey,
+  listGtfsRtLegTelemetryForKeys,
+  listTrackedRoutePatternsByRouteIds,
+  listTrackedStopNamesByIds,
+  upsertGtfsRtLegTelemetry,
+  type GtfsRtTelemetryKey,
+  type UpsertGtfsRtLegTelemetryInput
+} from "./gtfsrt.js";
+
 export type {
   CommuteLegRow,
   CommutePlanTodayRow,
   CommuteRow,
   DayGroup,
+  GtfsRtActiveAlert,
+  GtfsRtAlertMatchedBy,
+  GtfsRtLegTelemetryRow,
+  GtfsRtTelemetryStatus,
   GtfsSnapshotRow,
   HolidayOverrideRow,
   JsonObject,

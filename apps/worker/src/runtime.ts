@@ -13,6 +13,12 @@ import {
   type BackfillLegProfilesSummary,
   type GtfsSyncSummary
 } from "./gtfs/sync.js";
+import {
+  DEFAULT_GTFSRT_FETCH_TIMEOUT_MS,
+  DEFAULT_GTFSRT_POLL_INTERVAL_MS,
+  runGtfsRtMonitorTick,
+  type GtfsRtMonitorTickSummary
+} from "./gtfs-rt/monitor.js";
 import { createLogger, type WorkerLogger } from "./logger.js";
 import {
   createDefaultAdapterRegistry,
@@ -38,7 +44,11 @@ export const DEFAULT_GTFS_SYNC_HOUR_BOGOTA = 3;
 export const DEFAULT_GTFS_SYNC_MINUTE_BOGOTA = 30;
 export const DEFAULT_GTFS_DATA_DIR = DEFAULT_GTFS_CACHE_DIR;
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
-export { DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC };
+export {
+  DEFAULT_GTFSRT_FETCH_TIMEOUT_MS,
+  DEFAULT_GTFSRT_POLL_INTERVAL_MS,
+  DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC
+};
 
 function parseOptionalTrimmedString(value: unknown): unknown {
   if (typeof value !== "string") {
@@ -104,7 +114,20 @@ export const WorkerEnvConfigSchema = z.object({
     .int()
     .min(1)
     .max(60)
-    .default(DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC)
+    .default(DEFAULT_TELEGRAM_POLL_TIMEOUT_SEC),
+  ENABLE_GTFSRT_MONITOR: z
+    .preprocess(parseEnvBoolean, z.boolean())
+    .default(true),
+  GTFSRT_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .default(DEFAULT_GTFSRT_POLL_INTERVAL_MS),
+  GTFSRT_FETCH_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .default(DEFAULT_GTFSRT_FETCH_TIMEOUT_MS)
 });
 
 export interface WorkerRuntimeConfig {
@@ -117,6 +140,9 @@ export interface WorkerRuntimeConfig {
   gtfsDataDir: string;
   telegramBotToken?: string | undefined;
   telegramPollTimeoutSec?: number | undefined;
+  enableGtfsRtMonitor?: boolean | undefined;
+  gtfsRtPollIntervalMs?: number | undefined;
+  gtfsRtFetchTimeoutMs?: number | undefined;
 }
 
 /**
@@ -138,7 +164,10 @@ export function parseWorkerConfig(
     GTFS_SYNC_MINUTE_BOGOTA: env.GTFS_SYNC_MINUTE_BOGOTA,
     GTFS_DATA_DIR: resolvedGtfsDir,
     TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN,
-    TELEGRAM_POLL_TIMEOUT_SEC: env.TELEGRAM_POLL_TIMEOUT_SEC
+    TELEGRAM_POLL_TIMEOUT_SEC: env.TELEGRAM_POLL_TIMEOUT_SEC,
+    ENABLE_GTFSRT_MONITOR: env.ENABLE_GTFSRT_MONITOR,
+    GTFSRT_POLL_INTERVAL_MS: env.GTFSRT_POLL_INTERVAL_MS,
+    GTFSRT_FETCH_TIMEOUT_MS: env.GTFSRT_FETCH_TIMEOUT_MS
   });
 
   return {
@@ -150,7 +179,10 @@ export function parseWorkerConfig(
     gtfsSyncMinuteBogota: parsed.GTFS_SYNC_MINUTE_BOGOTA,
     gtfsDataDir: parsed.GTFS_DATA_DIR,
     telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
-    telegramPollTimeoutSec: parsed.TELEGRAM_POLL_TIMEOUT_SEC
+    telegramPollTimeoutSec: parsed.TELEGRAM_POLL_TIMEOUT_SEC,
+    enableGtfsRtMonitor: parsed.ENABLE_GTFSRT_MONITOR,
+    gtfsRtPollIntervalMs: parsed.GTFSRT_POLL_INTERVAL_MS,
+    gtfsRtFetchTimeoutMs: parsed.GTFSRT_FETCH_TIMEOUT_MS
   };
 }
 
@@ -261,6 +293,8 @@ export interface WorkerRuntimeDependencies {
   attemptedLegTracker?: SnapshotAttemptedLegTracker | undefined;
   telegramFetch?: typeof fetch | undefined;
   telegramPoller?: TelegramPollerLoop | undefined;
+  gtfsRtMonitorTickFn?: ((now: Date) => Promise<GtfsRtMonitorTickSummary | void>) | undefined;
+  gtfsRtFetch?: typeof fetch | undefined;
 }
 
 export interface WorkerRuntime {
@@ -396,6 +430,34 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
       });
     });
 
+  const enableGtfsRtMonitor = deps.config.enableGtfsRtMonitor ?? true;
+  const gtfsRtPollIntervalMs = Math.max(
+    10,
+    Math.trunc(deps.config.gtfsRtPollIntervalMs ?? DEFAULT_GTFSRT_POLL_INTERVAL_MS)
+  );
+  const gtfsRtFetchTimeoutMs = Math.max(
+    100,
+    Math.trunc(deps.config.gtfsRtFetchTimeoutMs ?? DEFAULT_GTFSRT_FETCH_TIMEOUT_MS)
+  );
+
+  const gtfsRtMonitorTickFn:
+    | ((now: Date) => Promise<GtfsRtMonitorTickSummary | void>)
+    | null =
+    deps.gtfsRtMonitorTickFn ??
+    (deps.evaluatorTickFn === undefined && deps.outboxTickFn === undefined
+      ? async (now: Date) => {
+          await runGtfsRtMonitorTick(
+            {
+              sql: getSql(),
+              logger,
+              fetchFn: deps.gtfsRtFetch,
+              fetchTimeoutMs: gtfsRtFetchTimeoutMs
+            },
+            now
+          );
+        }
+      : null);
+
   const evaluatorLoop = createNonOverlappingLoop({
     name: "evaluator",
     intervalMs: deps.config.evaluatorIntervalMs,
@@ -454,6 +516,18 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
     }
   });
 
+  const gtfsRtMonitorLoop = createNonOverlappingLoop({
+    name: "gtfsrt-monitor",
+    intervalMs: gtfsRtPollIntervalMs,
+    logger,
+    runTick: async () => {
+      if (gtfsRtMonitorTickFn === null) {
+        return;
+      }
+      await gtfsRtMonitorTickFn(nowFn());
+    }
+  });
+
   return {
     start(): void {
       if (running || stopPromise !== null) {
@@ -467,6 +541,8 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
         gtfsSyncHourBogota: deps.config.gtfsSyncHourBogota,
         gtfsSyncMinuteBogota: deps.config.gtfsSyncMinuteBogota,
         gtfsDataDir: deps.config.gtfsDataDir,
+        enableGtfsRtMonitor,
+        gtfsRtPollIntervalMs,
         telegramEnabled,
         telegramPollTimeoutSec: telegramEnabled ? telegramPollTimeoutSec : null
       });
@@ -475,6 +551,9 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
       outboxLoop.start();
       if (deps.config.enableGtfsDailySync) {
         gtfsLoop.start();
+      }
+      if (enableGtfsRtMonitor && gtfsRtMonitorTickFn !== null) {
+        gtfsRtMonitorLoop.start();
       }
       if (telegramPoller !== null) {
         telegramPoller.start();
@@ -502,6 +581,7 @@ export function createWorkerRuntime(deps: WorkerRuntimeDependencies): WorkerRunt
           evaluatorLoop.stop(),
           outboxLoop.stop(),
           gtfsLoop.stop(),
+          gtfsRtMonitorLoop.stop(),
           telegramPoller !== null ? telegramPoller.stop() : Promise.resolve()
         ]);
 

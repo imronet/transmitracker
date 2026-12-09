@@ -68,6 +68,35 @@ export {
 } from "./gtfs/sync.js";
 
 export {
+  DEFAULT_GTFSRT_ALERTS_URL,
+  DEFAULT_GTFSRT_FETCH_TIMEOUT_MS,
+  DEFAULT_GTFSRT_POLL_INTERVAL_MS,
+  DEFAULT_GTFSRT_POSITIONS_URL,
+  DEFAULT_GTFSRT_TRIPUPDATES_URL,
+  GTFSRT_DEADBAND_DELAY_SEC,
+  GTFSRT_MAX_ACTIVE_ALERTS,
+  GTFSRT_MAX_LIVE_ADJUSTMENT_SEC,
+  GTFSRT_MAX_STALENESS_SEC,
+  GTFSRT_MAX_VALID_DELAY_SEC,
+  GTFSRT_MIN_VALID_DELAY_SEC,
+  GTFSRT_MONITOR_WORKER_NAME,
+  PRE_DEPARTURE_WINDOW_AFTER_SEC,
+  PRE_DEPARTURE_WINDOW_BEFORE_SEC,
+  computeBoundedLiveDelayAdjustmentSec,
+  evaluateGtfsRtTargetsFromPayloads,
+  isAlertActiveAt,
+  isInsidePreDepartureWindow,
+  resolveCanonicalPatternForLeg,
+  runGtfsRtMonitorTick,
+  type GtfsRtFeedUrls,
+  type GtfsRtMonitorDependencies,
+  type GtfsRtMonitorTarget,
+  type GtfsRtMonitorTickSummary,
+  type RawFeedFetchResult,
+  type ResolvedCanonicalPattern
+} from "./gtfs-rt/monitor.js";
+
+export {
   REDACTED_VALUE,
   createLogger,
   redactLogMeta,
@@ -83,11 +112,14 @@ export {
   DEPARTURE_ALERT_GRACE_MIN,
   EVALUATOR_WORKER_NAME,
   INACTIVE_SERVICE_WARNING_LEAD_MIN,
+  LIVE_RESCHEDULE_DEBOUNCE_SEC,
+  applyLiveTelemetryToSchedule,
   bogotaServiceDateSecToUtcDate,
   buildNotificationDedupeKey,
   computePlannedAlertStages,
   computeScheduledAlertAt,
   isCommuteActiveOnDay,
+  isFreshGtfsRtTelemetryRow,
   runEvaluatorTick,
   type AlertBreakdownLegSummary,
   type AlertStage,
@@ -97,6 +129,8 @@ export {
   type EvaluatorDependencies,
   type EvaluatorTickSummary,
   type NotificationAlertPayload,
+  type PlanLiveTelemetryLegSummary,
+  type PlanLiveTelemetrySummary,
   type PlannedAlertStage
 } from "./evaluator.js";
 

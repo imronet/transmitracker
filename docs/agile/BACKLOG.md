@@ -35,6 +35,7 @@
 - **US-015** `[Done]`: Interactive Telegram bot commands (`/hoy`, `/rutas`, `/hora`, `/ayuda`), bot command menu registration (`setMyCommands`), and compact inline commute controls (pause/resume, `+/-15m` arrival nudges, plan inspection).
 - **US-016** `[Done]`: Interactive `/notif` Telegram command and inline controls (`-5m`, `+5m`, `Auto`) to configure per-commute alert lead time (`alert_lead_min`) or fixed alert clock (`alert_fixed_sec`), backed by idempotent migration `0007_commute_alert_timing.sql` and safe pending outbox rescheduling.
 - **BUG-002** `[Done]`: Deterministic canonical full stop-pattern selection per `(route_id, direction_id)` in streaming GTFS ingestion (`apps/worker/src/gtfs/parser.ts`), replacing first-trip selection with memory-bounded streaming evaluation ranked by maximum distinct valid stop count, trip frequency, and lexicographical `trip_id`/`shape_id` while preserving full and short-turn trip aggregation in `route_leg_profiles`.
+- **US-017** `[Done]`: Pre-departure GTFS-RT (`.pb`) live monitor, memory-only filtering, bounded delay/alert ingestion in worker, compact `public.gtfsrt_leg_telemetry` table (`0008_gtfsrt_leg_telemetry.sql` with RLS + explicit `SELECT` grant), and debounced evaluator live-delay integration.
 
 ## Sprint 6 - Forward ETA Engine & Alpha Stage Formalization
 

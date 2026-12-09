@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PGlite, type Transaction } from "@electric-sql/pglite";
 import {
+  buildGtfsRtTelemetryKey,
   claimOutboxBatch,
   completeTelegramPairing,
   createTelegramPairingRequest,
@@ -19,9 +20,12 @@ import {
   getVerifiedTelegramChannelById,
   getWorkerHeartbeat,
   hashPairingCode,
+  listGtfsRtLegTelemetryForKeys,
   listHolidayOverrides,
   listPendingOutboxForCommuteDate,
   listSkippedCommuteIdsForDate,
+  listTrackedRoutePatternsByRouteIds,
+  listTrackedStopNamesByIds,
   listTripCheckins,
   loadEvaluationContext,
   markOutboxDeadLetter,
@@ -36,6 +40,7 @@ import {
   updateCommuteAlertTiming,
   upsertCommutePlanToday,
   upsertGtfsCatalogSync,
+  upsertGtfsRtLegTelemetry,
   upsertWorkerHeartbeat,
   type DbSql
 } from "./index.js";
@@ -121,6 +126,10 @@ async function createMigratedPglite(): Promise<PGlite> {
     path.join(MIGRATIONS_DIR, "0007_commute_alert_timing.sql"),
     "utf8"
   );
+  const migration0008 = await readFile(
+    path.join(MIGRATIONS_DIR, "0008_gtfsrt_leg_telemetry.sql"),
+    "utf8"
+  );
 
   await db.exec(migration0001);
   await db.exec(migration0002);
@@ -129,6 +138,7 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0005);
   await db.exec(migration0006);
   await db.exec(migration0007);
+  await db.exec(migration0008);
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -668,6 +678,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "commute_plans_today",
       "commutes",
       "gtfs_snapshots",
+      "gtfsrt_leg_telemetry",
       "holiday_overrides",
       "leg_calibration_state",
       "leg_observations",
@@ -681,7 +692,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "worker_heartbeats"
     ];
 
-    assert.equal(tablesRes.rows.length, 15);
+    assert.equal(tablesRes.rows.length, 16);
     assert.deepEqual(
       tablesRes.rows.map((r) => r.tablename),
       expectedTables
@@ -2319,5 +2330,221 @@ describe("US-002 SQL migrations on PGlite", () => {
     assert.equal(remaining.rows.length, 1);
     assert.equal(remaining.rows[0]!.id, sentRow.id);
     assert.equal(remaining.rows[0]!.status, "sent");
+  });
+
+  it("verifies 0008_gtfsrt_leg_telemetry.sql idempotency, check constraints, RLS/grants double-gate, and typed DB helpers (US-017)", async () => {
+    // 1. Re-running 0008_gtfsrt_leg_telemetry.sql must be completely idempotent
+    const migration0008 = await readFile(
+      path.join(MIGRATIONS_DIR, "0008_gtfsrt_leg_telemetry.sql"),
+      "utf8"
+    );
+    await db.exec(migration0008);
+
+    // 2. Domain check constraints
+    await assert.rejects(
+      db.query(
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status)
+         VALUES ('R-B11', 2, 'S-ORIG', 'live')`
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status)
+         VALUES ('R-B11', 0, 'S-ORIG', 'unknown_status')`
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status, live_delay_adjustment_sec)
+         VALUES ('R-B11', 0, 'S-ORIG', 'live', -60)`
+      ),
+      /check constraint/i
+    );
+    await assert.rejects(
+      db.query(
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status, active_alerts)
+         VALUES ('R-B11', 0, 'S-ORIG', 'live', '{"not":"an-array"}'::jsonb)`
+      ),
+      /check constraint/i
+    );
+
+    // 3. Verify typed upsert + read helpers (insert, in-place update, 5-alert cap)
+    const pgliteSql = (async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ): Promise<unknown[]> => {
+      let text = strings[0] ?? "";
+      for (let i = 0; i < values.length; i += 1) {
+        text += `$${i + 1}${strings[i + 1] ?? ""}`;
+      }
+      const res = await db.query(text, values);
+      return res.rows;
+    }) as unknown as DbSql;
+
+    const polledAt1 = new Date("2026-12-08T12:30:00.000Z");
+    const feedTs1 = new Date("2026-12-08T12:29:15.000Z");
+    const inserted = await upsertGtfsRtLegTelemetry(pgliteSql, [
+      {
+        routeId: "R-RT-B11",
+        directionId: 0,
+        originStopId: "S-RT-1",
+        status: "live",
+        feedTimestamp: feedTs1,
+        polledAt: polledAt1,
+        activeVehicleCount: 6,
+        upstreamVehicleCount: 2,
+        nearestUpstreamStopId: "S-RT-0",
+        nearestUpstreamStopName: "Portal Sur",
+        nearestUpstreamStopsAway: 1,
+        medianDelaySec: 240,
+        upstreamMedianDelaySec: 300,
+        liveDelayAdjustmentSec: 300,
+        activeAlerts: [
+          { id: "a1", header: "Desvio 1", description: "Desc 1", effect: "DETOUR", matchedBy: "route" },
+          { id: "a2", header: "Desvio 2", description: null, effect: "DETOUR", matchedBy: "stop" },
+          { id: "a3", header: "Desvio 3", description: null, effect: "DETOUR", matchedBy: "route_and_stop" },
+          { id: "a4", header: "Desvio 4", description: null, effect: "DETOUR", matchedBy: "route" },
+          { id: "a5", header: "Desvio 5", description: null, effect: "DETOUR", matchedBy: "route" },
+          { id: "a6", header: "Desvio 6 overflow", description: null, effect: "DETOUR", matchedBy: "route" }
+        ]
+      }
+    ]);
+
+    assert.equal(inserted.length, 1);
+    assert.equal(inserted[0]!.route_id, "R-RT-B11");
+    assert.equal(inserted[0]!.direction_id, 0);
+    assert.equal(inserted[0]!.status, "live");
+    assert.equal(inserted[0]!.upstream_vehicle_count, 2);
+    assert.equal(inserted[0]!.nearest_upstream_stop_name, "Portal Sur");
+    assert.equal(inserted[0]!.live_delay_adjustment_sec, 300);
+    assert.equal(inserted[0]!.active_alerts.length, 5);
+    assert.equal(
+      buildGtfsRtTelemetryKey({
+        routeId: "R-RT-B11",
+        directionId: 0,
+        originStopId: "S-RT-1"
+      }),
+      "R-RT-B11|0|S-RT-1"
+    );
+
+    // Upsert in place updates the same primary key row
+    const polledAt2 = new Date("2026-12-08T12:31:00.000Z");
+    const updated = await upsertGtfsRtLegTelemetry(pgliteSql, [
+      {
+        routeId: "R-RT-B11",
+        directionId: 0,
+        originStopId: "S-RT-1",
+        status: "no_vehicles",
+        feedTimestamp: polledAt2,
+        polledAt: polledAt2,
+        activeVehicleCount: 0,
+        upstreamVehicleCount: 0,
+        nearestUpstreamStopId: null,
+        nearestUpstreamStopName: null,
+        nearestUpstreamStopsAway: null,
+        medianDelaySec: null,
+        upstreamMedianDelaySec: null,
+        liveDelayAdjustmentSec: 0,
+        activeAlerts: []
+      }
+    ]);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0]!.status, "no_vehicles");
+    assert.equal(updated[0]!.live_delay_adjustment_sec, 0);
+    assert.deepEqual(updated[0]!.active_alerts, []);
+
+    const fetched = await listGtfsRtLegTelemetryForKeys(pgliteSql, [
+      { routeId: "R-RT-B11", directionId: 0, originStopId: "S-RT-1" },
+      { routeId: "R-MISSING", directionId: 1, originStopId: "S-NONE" }
+    ]);
+    assert.equal(fetched.length, 1);
+    assert.equal(fetched[0]!.status, "no_vehicles");
+
+    // Pattern and stop-name lookup helpers
+    const patterns = await listTrackedRoutePatternsByRouteIds(pgliteSql, ["R-PAT-1"]);
+    assert.equal(patterns.length, 1);
+    assert.deepEqual(patterns[0]!.stop_ids, ["S1", "S2", "S3"]);
+
+    const stopNames = await listTrackedStopNamesByIds(pgliteSql, ["S-ORIG", "S-DEST"]);
+    assert.equal(stopNames["S-ORIG"], "Portal Norte");
+    assert.equal(stopNames["S-DEST"], "Calle 72");
+
+    // 4. PostgreSQL double-gate RLS & Grants matrix
+    // anon: denied SELECT and write
+    await runAsRole(db, "anon", null, async (tx) => {
+      await expectTxError(
+        tx,
+        "SELECT * FROM public.gtfsrt_leg_telemetry",
+        /permission denied/i
+      );
+      await expectTxError(
+        tx,
+        `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status)
+         VALUES ('R-ANON', 0, 'S1', 'live')`,
+        /permission denied/i
+      );
+    });
+
+    // unauthorized authenticated user: 0 rows on SELECT, permission denied on write
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL },
+      async (tx) => {
+        const res = await tx.query("SELECT * FROM public.gtfsrt_leg_telemetry");
+        assert.equal(res.rows.length, 0);
+        await expectTxError(
+          tx,
+          `INSERT INTO public.gtfsrt_leg_telemetry (route_id, direction_id, origin_stop_id, status)
+           VALUES ('R-INTRUDER', 0, 'S1', 'live')`,
+          /permission denied/i
+        );
+      }
+    );
+
+    // inactive owner: 0 rows on SELECT
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: INACTIVE_UID, email: INACTIVE_EMAIL },
+      async (tx) => {
+        const res = await tx.query("SELECT * FROM public.gtfsrt_leg_telemetry");
+        assert.equal(res.rows.length, 0);
+      }
+    );
+
+    // authorized active owner: SELECT succeeds, write denied (worker-owned telemetry table)
+    await runAsRole(
+      db,
+      "authenticated",
+      { sub: OWNER_UID, email: OWNER_EMAIL },
+      async (tx) => {
+        const res = await tx.query<{ route_id: string; status: string }>(
+          "SELECT route_id, status FROM public.gtfsrt_leg_telemetry WHERE route_id = 'R-RT-B11'"
+        );
+        assert.equal(res.rows.length, 1);
+        assert.equal(res.rows[0]!.status, "no_vehicles");
+
+        await expectTxError(
+          tx,
+          `UPDATE public.gtfsrt_leg_telemetry SET status = 'live' WHERE route_id = 'R-RT-B11'`,
+          /permission denied/i
+        );
+      }
+    );
+
+    // service_role: full read/write for worker
+    await runAsRole(db, "service_role", null, async (tx) => {
+      const res = await tx.query<{ status: string }>(
+        `UPDATE public.gtfsrt_leg_telemetry
+         SET status = 'live', live_delay_adjustment_sec = 180
+         WHERE route_id = 'R-RT-B11' AND direction_id = 0 AND origin_stop_id = 'S-RT-1'
+         RETURNING status`
+      );
+      assert.equal(res.rows.length, 1);
+      assert.equal(res.rows[0]!.status, "live");
+    });
   });
 });
