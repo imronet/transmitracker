@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { FeedbackDialog } from "@/components/feedback-dialog";
 import { LocaleToggle } from "@/components/locale-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import type { TranslationKey } from "@/lib/i18n";
@@ -118,14 +119,43 @@ interface AppShellProps {
 export function AppShell({ userEmail, isOwner = false, children }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
+  const shell = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const feedbackButton = (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-label={t("feedback.trigger")}
+      title={t("feedback.trigger")}
+      onClick={(event) => {
+        trigger.current = event.currentTarget;
+        setFeedbackOpen(true);
+      }}
+      className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md text-muted hover:bg-elevated hover:text-ink-strong md:w-full md:justify-start md:px-3 md:text-sm"
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+        <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" />
+        <path d="M7 9h10M7 13h6" />
+      </svg>
+      <span className="hidden md:inline">{t("feedback.trigger")}</span>
+    </button>
+  );
   const navItems: readonly NavItem[] = isOwner
     ? [...BASE_NAV_ITEMS, OWNER_ADMIN_NAV_ITEM]
     : BASE_NAV_ITEMS;
 
   return (
-    <div className="min-h-screen bg-canvas text-ink">
+    <div ref={shell} className="min-h-screen bg-canvas text-ink">
+      <FeedbackDialog
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        backgroundRoot={shell}
+        triggerRef={trigger}
+        pathname={pathname}
+      />
       {/* Desktop Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-subtle md:flex">
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col overflow-y-auto border-r border-line bg-subtle md:flex">
         <div className="space-y-3 border-b border-line px-4 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-strong">
@@ -175,6 +205,7 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
           })}
         </nav>
 
+        <div className="px-3 pb-2">{feedbackButton}</div>
         <div className="border-t border-line p-4">
           <p className="font-mono text-[10px] uppercase tracking-wider text-faint">
             {isOwner ? t("shell.authorizedOwner") : t("shell.authorizedMember")}
@@ -224,7 +255,7 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
 
       {/* Mobile Top Bar */}
       <header className="sticky top-0 z-30 border-b border-line bg-nav backdrop-blur md:hidden pt-[env(safe-area-inset-top)]">
-        <div className="flex items-center justify-between gap-2 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-strong">
               <BrandMark size={16} />
@@ -244,7 +275,8 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {feedbackButton}
             <LocaleToggle compact />
             <ThemeToggle compact />
             <form action="/auth/signout" method="post">

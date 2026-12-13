@@ -46,7 +46,7 @@ test("WEB_VERSION matches root package.json and apps/web/package.json SemVer 2.0
   const webPkg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, "package.json"), "utf8"));
 
   assert.match(WEB_VERSION, SEMVER_2_REGEX);
-  assert.equal(WEB_VERSION, "0.6.0-beta.2");
+  assert.equal(WEB_VERSION, "0.6.1-beta.1");
   assert.equal(WEB_VERSION, webPkg.version);
   assert.equal(WEB_VERSION, rootPkg.version);
   assert.equal(WEB_VERSION_LABEL, `v${WEB_VERSION}`);
