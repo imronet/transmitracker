@@ -55,14 +55,14 @@ export function CommuteCardActions({
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/commutes/${commuteId}/simulator?mode=forward&now=1`}
-            className="rounded-md border border-emerald-border bg-emerald-bg px-3 py-1.5 font-mono text-[11px] font-semibold text-emerald-ink transition hover:bg-emerald-bg/80"
+            className="inline-flex min-h-[44px] items-center rounded-md border border-emerald-border bg-emerald-bg px-3 py-1.5 font-mono text-[11px] font-semibold text-emerald-ink transition hover:opacity-90 md:min-h-0"
           >
             {t("common.estimateArrival")}
           </Link>
 
           <Link
             href={`/commutes/${commuteId}/simulator`}
-            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] font-medium text-ink transition hover:border-line-strong hover:bg-elevated"
+            className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] font-medium text-ink transition hover:border-line-strong hover:bg-elevated md:min-h-0"
           >
             {t("common.simulateWhatIf")}
           </Link>
@@ -74,7 +74,7 @@ export function CommuteCardActions({
 
           <Link
             href={`/commutes/${commuteId}/edit`}
-            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
+            className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong md:min-h-0"
           >
             {t("common.edit")}
           </Link>
@@ -83,7 +83,7 @@ export function CommuteCardActions({
             type="button"
             onClick={handleToggleEnabled}
             disabled={isPending}
-            className="rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-subtle px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0"
           >
             {enabled ? t("common.pause") : t("common.enable")}
           </button>
@@ -120,7 +120,7 @@ export function CommuteCardActions({
                 setConfirmingDelete(true);
               }}
               disabled={isPending}
-              className="rounded-md border border-transparent px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink/85 transition hover:border-crimson-border hover:bg-crimson-bg hover:text-crimson-ink disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center rounded-md border border-transparent px-2.5 py-1.5 font-mono text-[11px] text-crimson-ink/85 transition hover:border-crimson-border hover:bg-crimson-bg hover:text-crimson-ink disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0"
             >
               {t("common.delete")}
             </button>

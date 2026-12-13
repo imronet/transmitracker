@@ -14,10 +14,6 @@ import {
   DeparturePlanCard,
   type DeparturePlanCardProps
 } from "@/components/departure-plan-card";
-import {
-  TelegramPairingPanel,
-  type LinkedTelegramChannelInfo
-} from "@/components/telegram-pairing-panel";
 import { requireAuthorizedUser } from "@/lib/auth";
 import { resolveCommuteAnchorSec, secondsToClock } from "@/lib/commutes";
 import {
@@ -48,10 +44,6 @@ import {
   type PlanTrackedStopRecord,
   type RouteLegProfileRecord
 } from "@/lib/plans";
-import {
-  formatBogotaTimestamp,
-  formatChannelDestination
-} from "@/lib/status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -72,12 +64,6 @@ interface CommutePlanTodayRecord {
 
 interface NotificationChannelRecord {
   id: string;
-  type: string;
-  destination_json: unknown;
-  verified: boolean;
-  active: boolean;
-  last_error: string | null;
-  updated_at: string;
 }
 
 function dayGroupLabel(dayGroup: string, t: Translator): string {
@@ -125,7 +111,7 @@ export default async function OverviewPage() {
       .eq("service_date", bogotaNow.isoDate),
     supabase
       .from("notification_channels")
-      .select("id, type, destination_json, verified, active, last_error, updated_at")
+      .select("id")
       .eq("type", "telegram")
       .eq("verified", true)
       .eq("active", true)
@@ -160,8 +146,6 @@ export default async function OverviewPage() {
   const nextServiceDay = resolveServiceDay(bogotaTomorrow.isoDate, holidayOverrides);
   const activeDayGroups = Array.from(new Set([serviceDay.dayGroup, nextServiceDay.dayGroup]));
 
-  // Load referenced routes, stops, today's day_group profiles, and leg calibration states
-  // for enabled commutes so we can render full stop names and live previews.
   const enabledCommuteIds = new Set(enabledCommutes.map((c) => c.id));
   const legsByCommuteId = new Map<string, CommutePlanLegRecord[]>();
   const referencedRouteIds = new Set<string>();
@@ -255,8 +239,8 @@ export default async function OverviewPage() {
     (calibrationsRes.data ?? []) as LegCalibrationStateRecord[]
   );
 
-  // Assemble Today's Departure Plan cards cleanly (raw worker timestamps stay in /admin)
-  const todayPlanCards: DeparturePlanCardProps[] = enabledCommutes.map((commute, idx) => {
+  // Assemble Today's Departure Plan cards cleanly (all cards collapsed at Level 1 by default)
+  const todayPlanCards: DeparturePlanCardProps[] = enabledCommutes.map((commute) => {
     const activeToday = isCommuteActiveOnDay(commute.active_days_mask, serviceDay.dayOfWeek);
     const isForward =
       commute.schedule_mode === "forward" &&
@@ -299,11 +283,11 @@ export default async function OverviewPage() {
         activeDaysSummary,
         source: "not_scheduled",
         persistedMode: null,
-        updatedAtLabel: null,
         schedule: null,
         forwardEta: null,
         stopNamesById,
         legStripItems,
+        nowSecOfDay: bogotaNow.secondsOfDay,
         defaultExpanded: false
       };
     }
@@ -329,13 +313,13 @@ export default async function OverviewPage() {
             activeDaysSummary,
             source: "worker_plan",
             persistedMode: persistedPlan.mode,
-            updatedAtLabel: null,
             schedule: null,
             forwardEta: parsedForward,
             stopNamesById,
             legStripItems,
             liveTelemetry,
-            defaultExpanded: idx === 0
+            nowSecOfDay: bogotaNow.secondsOfDay,
+            defaultExpanded: false
           };
         }
       } else {
@@ -357,13 +341,13 @@ export default async function OverviewPage() {
             activeDaysSummary,
             source: "worker_plan",
             persistedMode: persistedPlan.mode,
-            updatedAtLabel: null,
             schedule: parsedBreakdown,
             forwardEta: null,
             stopNamesById,
             legStripItems,
             liveTelemetry,
-            defaultExpanded: idx === 0
+            nowSecOfDay: bogotaNow.secondsOfDay,
+            defaultExpanded: false
           };
         }
       }
@@ -380,11 +364,11 @@ export default async function OverviewPage() {
         activeDaysSummary,
         source: "incomplete",
         persistedMode: null,
-        updatedAtLabel: null,
         schedule: null,
         forwardEta: null,
         stopNamesById,
         legStripItems,
+        nowSecOfDay: bogotaNow.secondsOfDay,
         errorMessage: mapped.reason,
         defaultExpanded: false
       };
@@ -415,11 +399,11 @@ export default async function OverviewPage() {
           activeDaysSummary,
           source: "incomplete",
           persistedMode: null,
-          updatedAtLabel: null,
           schedule: null,
           forwardEta: null,
           stopNamesById,
           legStripItems,
+          nowSecOfDay: bogotaNow.secondsOfDay,
           errorMessage: t("overview.livePreviewError"),
           defaultExpanded: false
         };
@@ -442,13 +426,13 @@ export default async function OverviewPage() {
         activeDaysSummary,
         source: "live_preview",
         persistedMode: null,
-        updatedAtLabel: null,
         schedule: null,
         forwardEta: previewForwardEta,
         stopNamesById,
         legStripItems,
         liveTelemetry,
-        defaultExpanded: idx === 0
+        nowSecOfDay: bogotaNow.secondsOfDay,
+        defaultExpanded: false
       };
     }
 
@@ -476,11 +460,11 @@ export default async function OverviewPage() {
         activeDaysSummary,
         source: "incomplete",
         persistedMode: null,
-        updatedAtLabel: null,
         schedule: null,
         forwardEta: null,
         stopNamesById,
         legStripItems,
+        nowSecOfDay: bogotaNow.secondsOfDay,
         errorMessage: t("overview.livePreviewError"),
         defaultExpanded: false
       };
@@ -503,32 +487,17 @@ export default async function OverviewPage() {
       activeDaysSummary,
       source: "live_preview",
       persistedMode: null,
-      updatedAtLabel: null,
       schedule: previewSchedule,
       forwardEta: null,
       stopNamesById,
       legStripItems,
       liveTelemetry,
-      defaultExpanded: idx === 0
+      nowSecOfDay: bogotaNow.secondsOfDay,
+      defaultExpanded: false
     };
   });
 
-  const activeChannel = ((channelsRes.data ?? []) as NotificationChannelRecord[])[0] ?? null;
-  const linkedTelegram: LinkedTelegramChannelInfo | null = activeChannel
-    ? (() => {
-        const formatted = formatChannelDestination(
-          activeChannel.type,
-          activeChannel.destination_json
-        );
-        return {
-          id: activeChannel.id,
-          label: formatted.label,
-          maskedTarget: formatted.maskedTarget,
-          updatedAtLabel: formatBogotaTimestamp(activeChannel.updated_at),
-          lastError: activeChannel.last_error
-        };
-      })()
-    : null;
+  const hasLinkedTelegram = ((channelsRes.data ?? []) as NotificationChannelRecord[]).length > 0;
 
   return (
     <div className="space-y-6">
@@ -544,22 +513,41 @@ export default async function OverviewPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-ink">
+          <span className="rounded border border-line bg-surface px-2.5 py-1 text-ink">
             {bogotaNow.isoDate} {formatLocalClock(bogotaNow.secondsOfDay)} COT
           </span>
-          <span className="rounded-md border border-line bg-surface px-2.5 py-1 text-muted">
+          <span className="rounded border border-line bg-surface px-2.5 py-1 text-muted">
             {dayGroupLabel(serviceDay.dayGroup, t)}
           </span>
           {serviceDay.defaultCicloviaActive ? (
-            <span className="rounded-md border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
+            <span className="rounded border border-amber-border bg-amber-bg px-2.5 py-1 text-amber-ink">
               {t("overview.cicloviaBadge")}
             </span>
           ) : null}
         </div>
       </div>
 
+      {/* Compact Telegram Linking CTA Banner (shown ONLY when Telegram is not linked yet) */}
+      {!hasLinkedTelegram ? (
+        <aside
+          aria-label={t("telegram.ctaTitle")}
+          className="cards-callout cards-callout--warning flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-amber-ink">{t("telegram.ctaTitle")}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-ink">{t("telegram.ctaBody")}</p>
+          </div>
+          <Link
+            href="/commutes#telegram"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-md border border-line-strong bg-cta-bg px-3.5 py-2 font-mono text-xs font-semibold text-cta-ink transition hover:bg-cta-hover md:min-h-0 md:py-1.5"
+          >
+            {t("telegram.ctaAction")}
+          </Link>
+        </aside>
+      ) : null}
+
       {/* Today's Departure Plans Section */}
-      <section className="space-y-3">
+      <section className="space-y-3.5">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold tracking-tight text-ink-strong">
@@ -576,13 +564,13 @@ export default async function OverviewPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/commutes/new"
-              className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink transition hover:border-line-strong hover:bg-elevated"
+              className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated md:min-h-0 md:px-2.5 md:py-1.5 md:text-[11px]"
             >
               {t("common.newCommute")}
             </Link>
             <Link
               href="/holidays"
-              className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:text-ink-strong"
+              className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-surface px-3 py-2 font-mono text-xs text-muted transition hover:border-line-strong hover:text-ink-strong md:min-h-0 md:px-2.5 md:py-1.5 md:text-[11px]"
             >
               {t("overview.holidayOverridesLink")}
             </Link>
@@ -590,7 +578,7 @@ export default async function OverviewPage() {
         </div>
 
         {todayPlanCards.length === 0 ? (
-          <div className="rounded-xl border border-line bg-surface p-5">
+          <div className="cards-card p-5">
             <p className="text-xs leading-relaxed text-muted">
               {commutes.length === 0 ? (
                 <>
@@ -618,16 +606,13 @@ export default async function OverviewPage() {
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {todayPlanCards.map((card) => (
               <DeparturePlanCard key={card.commuteId} {...card} />
             ))}
           </div>
         )}
       </section>
-
-      {/* Self-Service Telegram Notifications Panel */}
-      <TelegramPairingPanel linkedChannel={linkedTelegram} />
     </div>
   );
 }

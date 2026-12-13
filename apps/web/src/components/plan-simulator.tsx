@@ -477,7 +477,7 @@ export function PlanSimulator({
       </div>
 
       {/* Read-Only Dry-Run Notice */}
-      <div className="rounded-xl border border-info-border bg-info-bg px-4 py-3 text-xs text-info-ink">
+      <div className="cards-callout cards-callout--info px-4 py-3 text-xs text-info-ink">
         <span className="font-mono text-[10px] uppercase tracking-wider text-info-ink">
           {t("sim.dryRunBadge")}
         </span>
@@ -488,7 +488,7 @@ export function PlanSimulator({
 
       {/* Live Output Summary Header */}
       {direction === "backward" ? (
-        <section className="rounded-xl border border-line bg-surface p-5">
+        <section className="cards-card p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
@@ -591,7 +591,7 @@ export function PlanSimulator({
           </div>
         </section>
       ) : (
-        <section className="rounded-xl border border-line bg-surface p-5">
+        <section className="cards-card p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-faint">
@@ -736,7 +736,7 @@ export function PlanSimulator({
       )}
 
       {/* Interactive Parameter Controls */}
-      <section className="rounded-xl border border-line bg-surface p-5">
+      <section className="cards-card p-5">
         <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
           {t("sim.paramsTitle")}
         </h2>
@@ -1005,7 +1005,7 @@ export function PlanSimulator({
       </section>
 
       {/* Detailed Per-Leg + RSS + Safety Margin Breakdown */}
-      <section className="rounded-xl border border-line bg-surface p-5">
+      <section className="cards-card p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">

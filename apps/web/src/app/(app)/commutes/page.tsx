@@ -241,14 +241,14 @@ export default async function CommutesPage() {
             type="button"
             disabled
             aria-disabled="true"
-            className="inline-flex shrink-0 cursor-not-allowed items-center justify-center rounded-lg border border-line bg-subtle px-4 py-2 text-xs font-semibold text-faint opacity-80"
+            className="inline-flex min-h-[44px] shrink-0 cursor-not-allowed items-center justify-center rounded-md border border-line bg-subtle px-4 py-2 text-xs font-semibold text-faint opacity-80 md:min-h-0"
           >
             {t("commutes.quotaReachedButton", { used: quota.used, max: quota.max })}
           </button>
         ) : (
           <Link
             href="/commutes/new"
-            className="inline-flex shrink-0 items-center justify-center rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-md border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal md:min-h-0"
           >
             {t("common.newCommute")}
           </Link>
@@ -258,7 +258,7 @@ export default async function CommutesPage() {
       {quota.reached ? (
         <div
           role="status"
-          className="rounded-xl border border-amber-border bg-amber-bg/50 px-4 py-3 text-xs text-amber-ink"
+          className="cards-callout cards-callout--warning px-4 py-3 text-xs text-amber-ink"
         >
           <p className="font-semibold">
             {t("commutes.quotaReachedTitle", { used: quota.used, max: quota.max })}
@@ -270,7 +270,7 @@ export default async function CommutesPage() {
       ) : null}
 
       {commutes.length === 0 ? (
-        <section className="rounded-xl border border-line bg-surface p-6 sm:p-8">
+        <section className="cards-card p-6 sm:p-8">
           <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">
             {t("commutes.emptyEyebrow")}
           </p>
@@ -342,7 +342,7 @@ export default async function CommutesPage() {
             return (
               <article
                 key={commute.id}
-                className="rounded-xl border border-line bg-surface p-5"
+                className="cards-card p-5"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 space-y-1.5">

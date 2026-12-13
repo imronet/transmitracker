@@ -1,6 +1,6 @@
 {
   "name": "@transmitracker/web",
-  "version": "0.6.0-beta.1",
+  "version": "0.6.0-beta.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,9 +8,12 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs tests/theme-and-version.test.mjs tests/i18n-and-presets.test.mjs tests/pwa-manifest.test.mjs tests/oss-and-privacy.test.mjs tests/gtfsrt-live-telemetry.test.mjs tests/invite-portal-and-admin.test.mjs tests/closed-beta-ux.test.mjs"
+    "test": "tsc -p tsconfig.test.json && node --test tests/smoke.test.mjs tests/redirect.test.mjs tests/status.test.mjs tests/commutes.test.mjs tests/plans-and-holidays.test.mjs tests/theme-and-version.test.mjs tests/i18n-and-presets.test.mjs tests/pwa-manifest.test.mjs tests/oss-and-privacy.test.mjs tests/gtfsrt-live-telemetry.test.mjs tests/invite-portal-and-admin.test.mjs tests/closed-beta-ux.test.mjs tests/cards-migration-ux.test.mjs"
   },
   "dependencies": {
+    "@cards/core": "file:../../vendor/cards/cards-core-v1.2.2.tar.gz",
+    "@cards/css": "file:../../vendor/cards/cards-css-v1.2.2.tar.gz",
+    "@cards/react": "file:../../vendor/cards/cards-react-v1.2.2.tar.gz",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "@transmitracker/core": "workspace:*",

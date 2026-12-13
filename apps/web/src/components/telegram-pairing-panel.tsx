@@ -73,7 +73,7 @@ export function TelegramPairingPanel({ linkedChannel }: TelegramPairingPanelProp
   return (
     <section
       id="telegram"
-      className="rounded-xl border border-line bg-surface p-5"
+      className="cards-card p-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -189,7 +189,7 @@ export function TelegramPairingPanel({ linkedChannel }: TelegramPairingPanelProp
           type="button"
           onClick={handleGenerate}
           disabled={isGenerating}
-          className="shrink-0 rounded-lg border border-line-strong bg-cta-bg px-3.5 py-2 text-xs font-medium text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal disabled:cursor-not-allowed disabled:opacity-60"
+          className="min-h-[44px] shrink-0 rounded-md border border-line-strong bg-cta-bg px-3.5 py-2 text-xs font-medium text-cta-ink transition hover:bg-cta-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal disabled:cursor-not-allowed disabled:opacity-60 md:min-h-0"
         >
           {isGenerating
             ? t("telegram.generating")

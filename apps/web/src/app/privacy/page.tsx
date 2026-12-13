@@ -92,7 +92,7 @@ export default async function PrivacyPage() {
       </header>
 
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6 md:py-10">
-        <section className="rounded-xl border border-line bg-surface p-6 sm:p-8">
+        <section className="cards-card p-6 sm:p-8">
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted">
               {t("privacy.eyebrow")}
@@ -116,7 +116,7 @@ export default async function PrivacyPage() {
             {t("privacy.guaranteesTitle")}
           </h2>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-line bg-surface p-4">
+            <div className="cards-card p-4">
               <p className="font-mono text-xs font-semibold uppercase tracking-wider text-ink-strong">
                 {t("privacy.guaranteeNoGpsTitle")}
               </p>
@@ -124,7 +124,7 @@ export default async function PrivacyPage() {
                 {t("privacy.guaranteeNoGpsBody")}
               </p>
             </div>
-            <div className="rounded-xl border border-line bg-surface p-4">
+            <div className="cards-card p-4">
               <p className="font-mono text-xs font-semibold uppercase tracking-wider text-ink-strong">
                 {t("privacy.guaranteeNoAdsTitle")}
               </p>
@@ -132,7 +132,7 @@ export default async function PrivacyPage() {
                 {t("privacy.guaranteeNoAdsBody")}
               </p>
             </div>
-            <div className="rounded-xl border border-line bg-surface p-4">
+            <div className="cards-card p-4">
               <p className="font-mono text-xs font-semibold uppercase tracking-wider text-ink-strong">
                 {t("privacy.guaranteeRlsTitle")}
               </p>
@@ -143,7 +143,7 @@ export default async function PrivacyPage() {
           </div>
         </section>
 
-        <section className="rounded-xl border border-line bg-surface p-6">
+        <section className="cards-card p-6">
           <h2 className="font-mono text-xs uppercase tracking-[0.16em] text-muted">
             {t("privacy.dataTableTitle")}
           </h2>
@@ -176,7 +176,7 @@ export default async function PrivacyPage() {
         </section>
 
         <section className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-xl border border-line bg-surface p-6">
+          <div className="cards-card p-6">
             <h2 className="font-mono text-xs uppercase tracking-[0.16em] text-muted">
               {t("privacy.retentionTitle")}
             </h2>
@@ -184,7 +184,7 @@ export default async function PrivacyPage() {
               {t("privacy.retentionBody")}
             </p>
           </div>
-          <div className="rounded-xl border border-line bg-surface p-6">
+          <div className="cards-card p-6">
             <h2 className="font-mono text-xs uppercase tracking-[0.16em] text-muted">
               {t("privacy.disclaimerTitle")}
             </h2>

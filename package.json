@@ -1,11 +1,18 @@
 {
   "name": "transmitracker",
-  "version": "0.6.0-beta.1",
+  "version": "0.6.0-beta.2",
   "private": true,
   "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=22.0.0",
     "pnpm": ">=10.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@cards/core": "file:./vendor/cards/cards-core-v1.2.2.tar.gz",
+      "@cards/css": "file:./vendor/cards/cards-css-v1.2.2.tar.gz",
+      "@cards/react": "file:./vendor/cards/cards-react-v1.2.2.tar.gz"
+    }
   },
   "scripts": {
     "typecheck": "pnpm --filter \"./packages/*\" build && pnpm -r --if-present typecheck",

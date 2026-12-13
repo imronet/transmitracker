@@ -157,3 +157,74 @@ export function summarizeCalibrationLegInsight(
     latestUpdatedAt
   };
 }
+
+export type RelativeCountdownTone = "urgent" | "upcoming" | "passed";
+
+export interface RelativeCountdownView {
+  label: string;
+  tone: RelativeCountdownTone;
+  deltaMin: number;
+}
+
+/**
+ * Formats a deterministic relative countdown from `nowSecOfDay` to `targetSec`
+ * (taking optional day offset into account) for calm commuter scanning.
+ */
+export function formatRelativeCountdown(params: {
+  targetSec: number;
+  dayOffset?: number;
+  nowSecOfDay: number;
+  isForward: boolean;
+  t: Translator;
+}): RelativeCountdownView {
+  const effectiveTargetSec = (params.dayOffset ?? 0) * 86_400 + params.targetSec;
+  const diffSec = effectiveTargetSec - params.nowSecOfDay;
+  const diffMin = Math.round(diffSec / 60);
+
+  if (Math.abs(diffMin) <= 1) {
+    return {
+      label: params.isForward
+        ? params.t("plan.countdownDepartingNow")
+        : params.t("plan.countdownLeaveNow"),
+      tone: "urgent",
+      deltaMin: diffMin
+    };
+  }
+
+  if (diffMin > 1) {
+    if (diffMin < 60) {
+      return {
+        label: params.t("plan.countdownInMin", { min: diffMin }),
+        tone: diffMin <= 15 ? "urgent" : "upcoming",
+        deltaMin: diffMin
+      };
+    }
+
+    const hours = Math.floor(diffMin / 60);
+    const remMin = diffMin % 60;
+    return {
+      label:
+        remMin === 0
+          ? params.t("plan.countdownInHours", { hours })
+          : params.t("plan.countdownInHoursMin", { hours, min: remMin }),
+      tone: "upcoming",
+      deltaMin: diffMin
+    };
+  }
+
+  const absMin = Math.abs(diffMin);
+  if (absMin < 60) {
+    return {
+      label: params.t("plan.countdownPassedMin", { min: absMin }),
+      tone: "passed",
+      deltaMin: diffMin
+    };
+  }
+
+  const hours = Math.max(1, Math.round(absMin / 60));
+  return {
+    label: params.t("plan.countdownPassedHours", { hours }),
+    tone: "passed",
+    deltaMin: diffMin
+  };
+}

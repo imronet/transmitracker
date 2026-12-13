@@ -2,114 +2,69 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Mythic Signal 02 Transit Pack Bridge
+ * Single source of truth: @cards/css tokens (--cards-*), with semantic separation
+ * between sober TransMilenio crimson (--cards-accent-*) and TuLlave emerald
+ * (--cards-accent-secondary / --cards-status-success-*).
+ */
 :root,
-[data-theme="dark"] {
-  color-scheme: dark;
+[data-cards-theme="dark"],
+[data-cards-theme="light"] {
+  --bg-canvas: var(--cards-bg-canvas);
+  --bg-surface: var(--cards-bg-surface);
+  --bg-subtle: var(--cards-bg-surface-subtle);
+  --bg-elevated: var(--cards-bg-surface-elevated);
+  --bg-nav: color-mix(in srgb, var(--cards-bg-surface-subtle) 92%, transparent);
 
-  --bg-canvas: #000000;
-  --bg-surface: #111111;
-  --bg-subtle: #0a0a0a;
-  --bg-elevated: #181818;
-  --bg-nav: rgba(10, 10, 10, 0.95);
+  --border-default: var(--cards-border-default);
+  --border-subtle: var(--cards-border-subtle);
+  --border-strong: var(--cards-border-strong);
 
-  --border-default: #262626;
-  --border-subtle: #1f1f1f;
-  --border-strong: #3f3f46;
+  --ink-strong: var(--cards-text-primary);
+  --ink-primary: var(--cards-text-primary);
+  --ink-muted: var(--cards-text-secondary);
+  --ink-faint: var(--cards-text-muted);
 
-  --ink-strong: #f5f5f5;
-  --ink-primary: #ede9dd;
-  --ink-muted: #a1a1aa;
-  --ink-faint: #71717a;
+  --cta-bg: var(--cards-text-primary);
+  --cta-bg-hover: color-mix(in srgb, var(--cards-text-primary) 88%, var(--cards-bg-canvas));
+  --cta-ink: var(--cards-text-inverse);
 
-  --cta-bg: #ede9dd;
-  --cta-bg-hover: #f5f5f5;
-  --cta-ink: #000000;
+  /* Sober TransMilenio Crimson (trunk routes & destructive/critical alerts) */
+  --tm-crimson: var(--cards-accent-solid);
+  --tm-crimson-bg: var(--cards-accent-bg);
+  --tm-crimson-border: var(--cards-accent-border);
+  --tm-crimson-ink: var(--cards-accent-text);
 
-  /* TransMilenio Crimson */
-  --tm-crimson: #d92b2b;
-  --tm-crimson-bg: rgba(185, 28, 28, 0.22);
-  --tm-crimson-border: rgba(217, 43, 43, 0.55);
-  --tm-crimson-ink: #fca5a5;
+  /* TuLlave Emerald (LIVE / calibrated / positive active transit signals) */
+  --tl-emerald: var(--cards-accent-secondary);
+  --tl-emerald-bg: var(--cards-status-success-bg);
+  --tl-emerald-border: var(--cards-status-success-border);
+  --tl-emerald-ink: var(--cards-status-success);
 
-  /* TuLlave Emerald */
-  --tl-emerald: #10b981;
-  --tl-emerald-bg: rgba(5, 150, 105, 0.2);
-  --tl-emerald-border: rgba(16, 185, 129, 0.45);
-  --tl-emerald-ink: #6ee7b7;
+  /* Signal Amber (theoretical / pending / Ciclovia warnings) */
+  --sig-amber: var(--cards-status-warning);
+  --sig-amber-bg: var(--cards-status-warning-bg);
+  --sig-amber-border: var(--cards-status-warning-border);
+  --sig-amber-ink: var(--cards-status-warning);
 
-  /* Signal Amber */
-  --sig-amber: #f59e0b;
-  --sig-amber-bg: rgba(180, 83, 9, 0.22);
-  --sig-amber-border: rgba(217, 119, 6, 0.48);
-  --sig-amber-ink: #fcd34d;
+  /* Signal Info */
+  --sig-info-bg: var(--cards-status-info-bg);
+  --sig-info-border: var(--cards-status-info-border);
+  --sig-info-ink: var(--cards-status-info);
 
-  /* Signal Info / Zonal */
-  --sig-info-bg: rgba(3, 105, 161, 0.22);
-  --sig-info-border: rgba(14, 165, 233, 0.45);
-  --sig-info-ink: #7dd3fc;
+  /* Bogota Dual & TransMiCable accents */
+  --sig-dual-bg: color-mix(in srgb, #a21caf 16%, var(--cards-bg-surface));
+  --sig-dual-border: color-mix(in srgb, #d946ef 42%, var(--cards-border-default));
+  --sig-dual-ink: #e879f9;
 
-  /* Dual & TransMiCable */
-  --sig-dual-bg: rgba(162, 28, 175, 0.22);
-  --sig-dual-border: rgba(217, 70, 239, 0.45);
-  --sig-dual-ink: #f0abfc;
-
-  --sig-cable-bg: rgba(14, 116, 144, 0.22);
-  --sig-cable-border: rgba(6, 182, 212, 0.45);
-  --sig-cable-ink: #67e8f9;
+  --sig-cable-bg: color-mix(in srgb, #0e7490 16%, var(--cards-bg-surface));
+  --sig-cable-border: color-mix(in srgb, #06b6d4 42%, var(--cards-border-default));
+  --sig-cable-ink: #22d3ee;
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-
-  --bg-canvas: #f6f4ee;
-  --bg-surface: #ffffff;
-  --bg-subtle: #efece3;
-  --bg-elevated: #e7e2d6;
-  --bg-nav: rgba(246, 244, 238, 0.95);
-
-  --border-default: #d8d3c6;
-  --border-subtle: #e5e0d4;
-  --border-strong: #b8b1a1;
-
-  --ink-strong: #111111;
-  --ink-primary: #161616;
-  --ink-muted: #57534e;
-  --ink-faint: #78716c;
-
-  --cta-bg: #161616;
-  --cta-bg-hover: #292524;
-  --cta-ink: #f6f4ee;
-
-  /* TransMilenio Crimson */
-  --tm-crimson: #b91c1c;
-  --tm-crimson-bg: rgba(217, 43, 43, 0.1);
-  --tm-crimson-border: rgba(185, 28, 28, 0.35);
-  --tm-crimson-ink: #991b1b;
-
-  /* TuLlave Emerald */
-  --tl-emerald: #059669;
-  --tl-emerald-bg: rgba(5, 150, 105, 0.1);
-  --tl-emerald-border: rgba(5, 150, 105, 0.35);
-  --tl-emerald-ink: #047857;
-
-  /* Signal Amber */
-  --sig-amber: #d97706;
-  --sig-amber-bg: rgba(217, 119, 6, 0.12);
-  --sig-amber-border: rgba(180, 83, 9, 0.35);
-  --sig-amber-ink: #92400e;
-
-  /* Signal Info / Zonal */
-  --sig-info-bg: rgba(2, 132, 199, 0.1);
-  --sig-info-border: rgba(3, 105, 161, 0.35);
-  --sig-info-ink: #0369a1;
-
-  /* Dual & TransMiCable */
-  --sig-dual-bg: rgba(162, 28, 175, 0.1);
-  --sig-dual-border: rgba(162, 28, 175, 0.35);
+[data-cards-theme="light"] {
   --sig-dual-ink: #86198f;
-
-  --sig-cable-bg: rgba(8, 145, 178, 0.1);
-  --sig-cable-border: rgba(14, 116, 144, 0.35);
   --sig-cable-ink: #0e7490;
 }
 
@@ -119,8 +74,8 @@ html {
 
 html,
 body {
-  background-color: var(--bg-canvas);
-  color: var(--ink-primary);
+  background-color: var(--cards-bg-canvas);
+  color: var(--cards-text-primary);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -135,6 +90,125 @@ body {
 }
 
 ::selection {
-  background-color: var(--tl-emerald);
-  color: #ffffff;
+  background-color: var(--cards-accent-secondary);
+  color: var(--cards-text-inverse);
+}
+
+/*
+ * Tailwind v3 preflight compatibility bridge for @cards/css primitives & calendar.
+ * Ensures unlayered Tailwind reset rules do not strip @layer cards.components borders
+ * or button surfaces.
+ */
+.cards-surface,
+.cards-card {
+  border: var(--cards-border-width-thin) solid var(--cards-border-default);
+  border-radius: var(--cards-radius-lg);
+  background-color: var(--cards-bg-surface);
+}
+
+.cards-callout {
+  border: var(--cards-border-width-thin) solid var(--cards-border-default);
+  border-radius: var(--cards-radius-lg);
+  background-color: var(--cards-bg-surface);
+}
+
+.cards-callout--warning {
+  border-color: var(--cards-status-warning-border);
+  background-color: var(--cards-status-warning-bg);
+}
+
+.cards-callout--success {
+  border-color: var(--cards-status-success-border);
+  background-color: var(--cards-status-success-bg);
+}
+
+.cards-callout--info {
+  border-color: var(--cards-status-info-border);
+  background-color: var(--cards-status-info-bg);
+}
+
+.cards-callout--danger {
+  border-color: var(--cards-status-danger-border);
+  background-color: var(--cards-status-danger-bg);
+}
+
+/* Smooth 0fr / 1fr progressive disclosure container backed by CARDS motion tokens */
+.cards-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--cards-duration-base) var(--cards-ease-standard),
+    opacity var(--cards-duration-fast) var(--cards-ease-standard),
+    visibility var(--cards-duration-base) var(--cards-ease-standard);
+}
+
+.cards-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+}
+
+.cards-disclosure__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* C.A.R.D.S. Calendar day cell Tailwind preflight bridge (>=44px touch target) */
+.cards-calendar__day {
+  min-height: 2.75rem;
+  border: var(--cards-border-width-thin) solid var(--cards-border-subtle);
+  border-radius: var(--cards-radius-md);
+  background-color: var(--cards-bg-surface-subtle);
+  color: var(--cards-text-primary);
+}
+
+.cards-calendar__day:hover:not(:disabled) {
+  border-color: var(--cards-border-strong);
+  background-color: var(--cards-bg-surface-elevated);
+}
+
+.cards-calendar__day[data-cards-day="outside"] {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--cards-text-muted);
+  opacity: 0.48;
+}
+
+.cards-calendar__day[data-cards-day="active"] {
+  border-color: var(--cards-accent-border);
+  background-color: var(--cards-accent-bg);
+  color: var(--cards-accent-text);
+}
+
+.cards-calendar__day[data-cards-day="today"] {
+  border-color: var(--cards-accent-secondary);
+  box-shadow: inset 0 -2px 0 0 var(--cards-accent-secondary);
+}
+
+.cards-calendar__day[aria-pressed="true"] {
+  border-color: var(--cards-accent-secondary);
+  background-color: var(--cards-status-success-bg);
+  color: var(--cards-status-success);
+  box-shadow: 0 0 0 1px var(--cards-accent-secondary);
+}
+
+.cards-calendar__day[data-cards-day="active"][aria-pressed="true"] {
+  border-color: var(--cards-accent-solid);
+  background-color: var(--cards-accent-bg);
+  color: var(--cards-accent-text);
+  box-shadow: 0 0 0 1px var(--cards-accent-solid);
+}
+
+.cards-calendar__dot[data-cards-status="accent"] {
+  background-color: var(--cards-accent-solid);
+}
+
+.cards-calendar__dot[data-cards-status="success"] {
+  background-color: var(--cards-accent-secondary);
+}
+
+.cards-calendar__dot[data-cards-status="warning"] {
+  background-color: var(--cards-status-warning);
 }

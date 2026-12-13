@@ -22,6 +22,7 @@ tmp/gtfsrt-audit/
 *.db
 *.zip
 *.tar.gz
+!vendor/cards/*.tar.gz
 
 # Logs and OS files
 logs/

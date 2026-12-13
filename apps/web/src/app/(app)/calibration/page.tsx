@@ -235,7 +235,7 @@ export default async function CalibrationPage() {
       </div>
 
       {/* Friendly 2-Step Explainer Card */}
-      <section className="rounded-xl border border-line bg-surface p-5">
+      <section className="cards-card p-5">
         <p className="text-sm font-semibold tracking-tight text-ink-strong">
           {t("cal.explainerTitle")}
         </p>
@@ -278,7 +278,7 @@ export default async function CalibrationPage() {
         </div>
 
         {commutesWithTransitLegs.length === 0 ? (
-          <div className="rounded-xl border border-line bg-surface p-5 text-xs leading-relaxed text-muted">
+          <div className="cards-card p-5 text-xs leading-relaxed text-muted">
             {t("cal.emptyBefore")}{" "}
             <Link
               href="/commutes/new"
@@ -296,7 +296,7 @@ export default async function CalibrationPage() {
               return (
                 <article
                   key={commute.id}
-                  className="rounded-xl border border-line bg-surface p-5"
+                  className="cards-card p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle pb-3">
                     <div className="flex flex-wrap items-center gap-2">
@@ -527,7 +527,7 @@ export default async function CalibrationPage() {
       </section>
 
       {/* Collapsible Recent Observations Audit Log */}
-      <details className="rounded-xl border border-line bg-surface p-5">
+      <details className="cards-card p-5">
         <summary className="flex cursor-pointer select-none flex-wrap items-center justify-between gap-2">
           <div>
             <span className="text-sm font-semibold tracking-tight text-ink-strong">

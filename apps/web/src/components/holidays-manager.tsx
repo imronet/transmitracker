@@ -287,7 +287,7 @@ export function HolidaysManager({
         {/* Form Card */}
         <section
           ref={formSectionRef}
-          className="rounded-xl border border-line bg-surface p-5 lg:col-span-5"
+          className="cards-card p-5 lg:col-span-5"
         >
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -453,7 +453,7 @@ export function HolidaysManager({
             <button
               type="submit"
               disabled={isPending}
-              className="w-full rounded-lg border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover disabled:cursor-not-allowed disabled:opacity-50"
+              className="min-h-[44px] w-full rounded-md border border-line-strong bg-cta-bg px-4 py-2 text-xs font-semibold text-cta-ink transition hover:bg-cta-hover disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0"
             >
               {isPending
                 ? t("common.saving")
@@ -465,7 +465,7 @@ export function HolidaysManager({
         </section>
 
         {/* Saved Overrides List Card */}
-        <section className="rounded-xl border border-line bg-surface p-5 lg:col-span-7">
+        <section className="cards-card p-5 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
@@ -592,8 +592,8 @@ export function HolidaysManager({
         </section>
       </div>
 
-      {/* Section B: Colombian Official Holiday Calendar & Monthly Grid */}
-      <section className="rounded-xl border border-line bg-surface p-5">
+      {/* Section B: Colombian Official Holiday Calendar & Monthly Grid (C.A.R.D.S. Calendar Language) */}
+      <section className="cards-card cards-calendar p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-ink-strong">
@@ -620,7 +620,7 @@ export function HolidaysManager({
                 role="tab"
                 aria-selected={viewMode === "calendar"}
                 onClick={() => setViewMode("calendar")}
-                className={`rounded-md px-3 py-1 transition ${
+                className={`min-h-[44px] rounded-md px-3 py-1 transition md:min-h-0 ${
                   viewMode === "calendar"
                     ? "bg-cta-bg font-semibold text-cta-ink"
                     : "text-muted hover:text-ink-strong"
@@ -633,7 +633,7 @@ export function HolidaysManager({
                 role="tab"
                 aria-selected={viewMode === "list"}
                 onClick={() => setViewMode("list")}
-                className={`rounded-md px-3 py-1 transition ${
+                className={`min-h-[44px] rounded-md px-3 py-1 transition md:min-h-0 ${
                   viewMode === "list"
                     ? "bg-cta-bg font-semibold text-cta-ink"
                     : "text-muted hover:text-ink-strong"
@@ -669,54 +669,61 @@ export function HolidaysManager({
 
         {viewMode === "calendar" ? (
           <div className="mt-4 grid gap-5 lg:grid-cols-12">
-            {/* Monthly Calendar Grid */}
+            {/* Monthly Calendar Grid (C.A.R.D.S. Calendar Archetype) */}
             <div className="space-y-3 lg:col-span-8">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-subtle px-3 py-2">
-                <div className="flex items-center gap-1.5">
+              <div className="cards-calendar__header rounded-md border border-line-subtle bg-subtle px-3 py-2">
+                <div className="cards-calendar__controls">
                   <button
                     type="button"
                     onClick={goToPrevMonth}
-                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
+                    className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated md:min-h-0"
                   >
                     &lt; {t("holidays.prevMonth")}
                   </button>
                   <button
                     type="button"
                     onClick={goToNextMonth}
-                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated"
+                    className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs text-ink transition hover:border-line-strong hover:bg-elevated md:min-h-0"
                   >
                     {t("holidays.nextMonth")} &gt;
                   </button>
                 </div>
 
-                <p className="font-mono text-sm font-semibold tabular-nums text-ink-strong">
+                <p className="cards-calendar__month">
                   {t(`month.${calendarMonth}` as TranslationKey)} {calendarYear}
                 </p>
 
                 <button
                   type="button"
                   onClick={goToToday}
-                  className="rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 font-mono text-xs font-medium text-emerald-ink transition hover:bg-emerald-bg/80"
+                  className="inline-flex min-h-[44px] items-center rounded-md border border-emerald-border bg-emerald-bg px-2.5 py-1 font-mono text-xs font-medium text-emerald-ink transition hover:opacity-90 md:min-h-0"
                 >
                   {t("holidays.todayBadge")}
                 </button>
               </div>
 
               {/* Monday-to-Sunday Column Headers */}
-              <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] uppercase tracking-wider text-faint">
+              <div className="cards-calendar__weekdays">
                 {[1, 2, 3, 4, 5, 6, 0].map((dow) => (
-                  <div key={dow} className="py-1">
+                  <div key={dow} className="cards-calendar__weekday">
                     {t(`day.short.${dow}` as TranslationKey)}
                   </div>
                 ))}
               </div>
 
               {/* Calendar Day Cells */}
-              <div className="grid grid-cols-7 gap-1">
+              <div className="cards-calendar__grid">
                 {monthCells.map((cell) => {
                   const isSelected = selectedCell?.isoDate === cell.isoDate;
                   const hasOfficialHoliday = cell.statutoryHolidayName !== null;
                   const hasOverride = cell.override !== null;
+                  const dayState = !cell.inCurrentMonth
+                    ? "outside"
+                    : cell.isToday
+                      ? "today"
+                      : cell.effectiveIsHoliday
+                        ? "active"
+                        : undefined;
 
                   return (
                     <button
@@ -724,75 +731,61 @@ export function HolidaysManager({
                       type="button"
                       onClick={() => setSelectedIsoDate(cell.isoDate)}
                       aria-pressed={isSelected}
+                      data-cards-day={dayState}
                       title={cell.statutoryHolidayName ?? cell.isoDate}
-                      className={`group relative flex min-h-[3.5rem] flex-col justify-between rounded-lg border p-1.5 text-left transition ${
-                        isSelected
-                          ? "border-emerald-signal bg-emerald-bg/35 ring-1 ring-emerald-signal"
-                          : cell.isToday
-                            ? "border-emerald-border bg-subtle"
-                            : cell.inCurrentMonth
-                              ? "border-line-subtle bg-subtle hover:border-line-strong hover:bg-elevated"
-                              : "border-transparent bg-subtle/40 opacity-45 hover:opacity-75"
-                      }`}
+                      className="cards-calendar__day"
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          className={`font-mono text-xs tabular-nums ${
-                            cell.isToday
-                              ? "font-bold text-emerald-ink"
-                              : cell.effectiveIsHoliday
-                                ? "font-semibold text-crimson-ink"
-                                : "font-medium text-ink"
-                          }`}
-                        >
-                          {cell.dayOfMonth}
-                        </span>
-                        {hasOverride ? (
-                          <span
-                            aria-label={t("holidays.legendOverride")}
-                            className="h-1.5 w-1.5 rounded-full bg-emerald-signal"
-                          />
-                        ) : null}
-                      </div>
+                      <span className="font-mono text-xs tabular-nums">
+                        {cell.dayOfMonth}
+                      </span>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <span className="cards-calendar__dots">
                         {hasOfficialHoliday ? (
                           <span
                             aria-label={t("holidays.legendHoliday")}
-                            className="h-1.5 w-1.5 rounded-full bg-crimson"
+                            data-cards-status="accent"
+                            className="cards-calendar__dot"
                           />
                         ) : null}
                         {cell.effectiveCicloviaActive ? (
                           <span
                             aria-label={t("holidays.legendCiclovia")}
-                            className="h-1.5 w-1.5 rounded-full bg-amber-signal"
+                            data-cards-status="warning"
+                            className="cards-calendar__dot"
                           />
                         ) : null}
-                      </div>
+                        {hasOverride ? (
+                          <span
+                            aria-label={t("holidays.legendOverride")}
+                            data-cards-status="success"
+                            className="cards-calendar__dot"
+                          />
+                        ) : null}
+                      </span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Compact Legend */}
+              {/* Compact C.A.R.D.S. Legend */}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 font-mono text-[11px] text-muted">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-crimson" />
+                  <span data-cards-status="accent" className="cards-calendar__dot" />
                   {t("holidays.legendHoliday")}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-amber-signal" />
+                  <span data-cards-status="warning" className="cards-calendar__dot" />
                   {t("holidays.legendCiclovia")}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-signal" />
+                  <span data-cards-status="success" className="cards-calendar__dot" />
                   {t("holidays.legendOverride")}
                 </span>
               </div>
             </div>
 
             {/* Selected Date Detail Panel */}
-            <aside className="flex flex-col justify-between rounded-xl border border-line-subtle bg-subtle p-4 lg:col-span-4">
+            <aside className="flex flex-col justify-between rounded-md border border-line-subtle bg-subtle p-4 lg:col-span-4">
               {selectedCell ? (
                 <div className="space-y-3">
                   <div className="border-b border-line-subtle pb-3">
@@ -863,7 +856,7 @@ export function HolidaysManager({
                 <button
                   type="button"
                   onClick={() => prefillFromCalendarCell(selectedCell)}
-                  className="mt-4 w-full rounded-lg border border-line-strong bg-cta-bg px-3 py-2 font-mono text-xs font-semibold text-cta-ink transition hover:bg-cta-hover"
+                  className="mt-4 min-h-[44px] w-full rounded-md border border-line-strong bg-cta-bg px-3 py-2 font-mono text-xs font-semibold text-cta-ink transition hover:bg-cta-hover md:min-h-0"
                 >
                   {selectedCell.override
                     ? t("holidays.editOverrideBtn")
