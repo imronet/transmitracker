@@ -159,6 +159,7 @@ async function createMigratedPglite(): Promise<PGlite> {
   await db.exec(migration0009);
   await db.exec(migration0010);
   await db.exec(migration0011);
+  await db.exec(await readFile(path.join(MIGRATIONS_DIR, "0012_feedback_reports.sql"), "utf8"));
 
   await db.query(
     `INSERT INTO app_private.authorized_accounts (email, display_name, active)
@@ -703,7 +704,7 @@ describe("US-002 SQL migrations on PGlite", () => {
     assert.equal(staleCount, 0);
   });
 
-  it("verifies 0003 and 0004 migrations and RLS enforcement on all 15 public tables", async () => {
+  it("verifies 0003 and 0004 migrations and RLS enforcement on all public tables", async () => {
     const tablesRes = await db.query<{ tablename: string; rowsecurity: boolean }>(
       `SELECT tablename, rowsecurity
        FROM pg_tables
@@ -717,6 +718,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "commute_legs",
       "commute_plans_today",
       "commutes",
+      "feedback_reports",
       "gtfs_snapshots",
       "gtfsrt_leg_telemetry",
       "holiday_overrides",
@@ -733,7 +735,7 @@ describe("US-002 SQL migrations on PGlite", () => {
       "worker_heartbeats"
     ];
 
-    assert.equal(tablesRes.rows.length, 19);
+    assert.equal(tablesRes.rows.length, expectedTables.length);
     assert.deepEqual(
       tablesRes.rows.map((r) => r.tablename),
       expectedTables
@@ -2614,6 +2616,68 @@ describe("US-002 SQL migrations on PGlite", () => {
       assert.equal(res.rows[0]!.status, "live");
     });
   });
+});
+
+it("US-029 isolates feedback and limits owner writes to the triage workflow", async () => {
+  const db = await createMigratedPglite();
+  const member = { sub: MEMBER_UID, email: MEMBER_EMAIL };
+  const owner = { sub: OWNER_UID, email: OWNER_EMAIL };
+  const insert = `INSERT INTO feedback_reports (kind, title, description)
+                  VALUES ('bug', 'Missing map', 'Map never loads')`;
+  const read = "SELECT user_id, status FROM feedback_reports";
+  const triage = "UPDATE feedback_reports SET status = 'triaged', updated_at = now()";
+  try {
+    await db.query("INSERT INTO authorized_users (user_id, email) VALUES ($1, $2)", [
+      MEMBER_UID, MEMBER_EMAIL
+    ]);
+    await runAsRole(db, "anon", null, async (tx) => {
+      await expectTxError(tx, read, /permission denied/);
+      await expectTxError(tx, insert, /permission denied/);
+    });
+    await runAsRole(db, "authenticated", owner, (tx) => tx.query(insert));
+    await runAsRole(db, "authenticated", member, async (tx) => {
+      const result = await tx.query(`${insert} RETURNING user_id, status, metadata`);
+      assert.deepEqual(result.rows, [{ user_id: MEMBER_UID, status: "open", metadata: {} }]);
+      assert.deepEqual((await tx.query(read)).rows, [{ user_id: MEMBER_UID, status: "open" }]);
+      await expectTxError(tx,
+        `INSERT INTO feedback_reports (user_id, kind, title, description)
+         VALUES ($1, 'feature', 'New map', 'Add a new map')`,
+        /row-level security/, [OWNER_UID]);
+      await expectTxError(tx,
+        `INSERT INTO feedback_reports (status, kind, title, description)
+         VALUES ('resolved', 'bug', 'New map', 'Add a new map')`, /permission denied/);
+      await expectTxError(tx,
+        `INSERT INTO feedback_reports (kind, title, description, metadata)
+         VALUES ('bug', 'New map', 'Add a new map', jsonb_build_object('path', repeat('a', 513)))`,
+        /check constraint/);
+      assert.equal((await tx.query(triage)).affectedRows, 0);
+    });
+    for (const claims of [
+      { sub: INACTIVE_UID, email: INACTIVE_EMAIL },
+      { sub: INTRUDER_UID, email: INTRUDER_EMAIL }
+    ]) {
+      await runAsRole(db, "authenticated", claims, async (tx) => {
+        assert.equal((await tx.query(read)).rows.length, 0);
+        await expectTxError(tx, insert, /row-level security/);
+        assert.equal((await tx.query(triage)).affectedRows, 0);
+      });
+    }
+    await runAsRole(db, "authenticated", owner, async (tx) => {
+      assert.equal((await tx.query(read)).rows.length, 2);
+      await expectTxError(tx, "UPDATE feedback_reports SET title = 'Changed'", /permission denied/);
+      await expectTxError(tx, "DELETE FROM feedback_reports", /permission denied/);
+      await expectTxError(tx, "UPDATE feedback_reports SET status = 'resolved'", /Invalid feedback/);
+      assert.equal((await tx.query(triage)).affectedRows, 2);
+      await tx.query(`UPDATE feedback_reports SET status =
+        CASE WHEN user_id = auth.uid() THEN 'dismissed' ELSE 'resolved' END`);
+      await expectTxError(tx, triage, /Invalid feedback/);
+    });
+    await runAsRole(db, "authenticated", member, async (tx) => {
+      assert.deepEqual((await tx.query(read)).rows, [{ user_id: MEMBER_UID, status: "resolved" }]);
+    });
+  } finally {
+    await db.close();
+  }
 });
 
 describe("US-021 Multi-Tenant RLS, Legacy Backfill & Shared Global GTFS Catalog on PGlite", () => {

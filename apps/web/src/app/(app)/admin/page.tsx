@@ -17,6 +17,7 @@ import {
   type WorkerHealthStatus
 } from "@/lib/status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { FeedbackInbox } from "./feedback-inbox";
 
 export const metadata: Metadata = {
   title: "Admin"
@@ -131,7 +132,9 @@ function telemetryStatusBadge(status: string): string {
   }
 }
 
-export default async function AdminPage() {
+export default async function AdminPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { user } = await requireOwner();
   const locale = await getServerLocale();
   const t = createTranslator(locale);
@@ -278,7 +281,9 @@ export default async function AdminPage() {
         <AdminAccessManager requests={accessRequests} users={authorizedUsers} />
       </section>
 
-      {/* Section 2: Operations & Debug Telemetry (Relocated from Overview) */}
+      <FeedbackInbox supabase={supabase} params={await searchParams} t={t} />
+
+      {/* Operations & Debug Telemetry */}
       <section className="space-y-5 border-t border-line pt-6">
         <div>
           <h2 className="text-base font-semibold tracking-tight text-ink-strong">
