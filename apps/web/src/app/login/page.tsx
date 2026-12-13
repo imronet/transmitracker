@@ -50,7 +50,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         <ThemeToggle />
       </div>
 
-      <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-6 sm:p-8">
+      <div className="cards-card w-full max-w-sm p-6 sm:p-8">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-subtle text-ink-strong">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">

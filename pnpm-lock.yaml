@@ -4,12 +4,26 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@cards/core': file:./vendor/cards/cards-core-v1.2.2.tar.gz
+  '@cards/css': file:./vendor/cards/cards-css-v1.2.2.tar.gz
+  '@cards/react': file:./vendor/cards/cards-react-v1.2.2.tar.gz
+
 importers:
 
   .: {}
 
   apps/web:
     dependencies:
+      '@cards/core':
+        specifier: file:../../vendor/cards/cards-core-v1.2.2.tar.gz
+        version: file:vendor/cards/cards-core-v1.2.2.tar.gz
+      '@cards/css':
+        specifier: file:../../vendor/cards/cards-css-v1.2.2.tar.gz
+        version: file:vendor/cards/cards-css-v1.2.2.tar.gz
+      '@cards/react':
+        specifier: file:../../vendor/cards/cards-react-v1.2.2.tar.gz
+        version: file:vendor/cards/cards-react-v1.2.2.tar.gz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@supabase/ssr':
         specifier: ^0.12.7
         version: 0.12.7(@supabase/supabase-js@2.120.0)
@@ -139,6 +153,24 @@ packages:
   '@babel/types@7.29.17':
     resolution: {integrity: sha512-kzo3lZUbI0gARA4QvhmOTH/aws2SrZ880ECQRIjPPSrdfBM0bZCkj1U7UN2fB0GNeXayqCiLVXa2+1jAhn377Q==}
     engines: {node: '>=6.9.0'}
+
+  '@cards/core@file:vendor/cards/cards-core-v1.2.2.tar.gz':
+    resolution: {integrity: sha512-VT4Smn2AGERXW70Cp4sa+hpqH5PfnXDJGdiEPKENTIibnVEQ/ZEv7yU6zvT24N7kg9Y7OOlMAHBXwpFQLOueBw==, tarball: file:vendor/cards/cards-core-v1.2.2.tar.gz}
+    version: 1.2.2
+    engines: {node: '>=22.0.0'}
+
+  '@cards/css@file:vendor/cards/cards-css-v1.2.2.tar.gz':
+    resolution: {integrity: sha512-A9wGGURqmd6bGyKlHuItcsx/r08TDAWiP83pKgaoJCX8Lnu15LI9R50TSH/3KNWnd1lilXwe36ExucAfLyPVwg==, tarball: file:vendor/cards/cards-css-v1.2.2.tar.gz}
+    version: 1.2.2
+    engines: {node: '>=22.0.0'}
+
+  '@cards/react@file:vendor/cards/cards-react-v1.2.2.tar.gz':
+    resolution: {integrity: sha512-ODY0svOweP6qW6JrIhFD/Negcg6699FLJNsIGHg+JCSDxnWn6Y44glJg103QjJtBcZBVobZyJlmBiS+d8p5oBg==, tarball: file:vendor/cards/cards-react-v1.2.2.tar.gz}
+    version: 1.2.2
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      react: '>=19.0.0'
+      react-dom: '>=19.0.0'
 
   '@electric-sql/pglite@0.3.16':
     resolution: {integrity: sha512-mZkZfOd9OqTMHsK+1cje8OSzfAQcpD7JmILXTl5ahdempjUDdmg4euf1biDex5/LfQIDJ3gvCu6qDgdnDxfJmA==}
@@ -1043,6 +1075,17 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 7.29.17
       '@babel/helper-validator-identifier': 7.29.17
+
+  '@cards/core@file:vendor/cards/cards-core-v1.2.2.tar.gz': {}
+
+  '@cards/css@file:vendor/cards/cards-css-v1.2.2.tar.gz': {}
+
+  '@cards/react@file:vendor/cards/cards-react-v1.2.2.tar.gz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@cards/core': file:vendor/cards/cards-core-v1.2.2.tar.gz
+      '@cards/css': file:vendor/cards/cards-css-v1.2.2.tar.gz
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   '@electric-sql/pglite@0.3.16': {}
 

@@ -18,7 +18,9 @@ function readDomTheme(): ThemeMode {
   if (typeof document === "undefined") {
     return DEFAULT_THEME;
   }
-  return parseTheme(document.documentElement.getAttribute("data-theme"));
+  const cardsTheme = document.documentElement.getAttribute("data-cards-theme");
+  const legacyTheme = document.documentElement.getAttribute("data-theme");
+  return parseTheme(cardsTheme ?? legacyTheme);
 }
 
 export function ThemeToggle({ compact = false }: ThemeToggleProps) {
@@ -40,6 +42,7 @@ export function ThemeToggle({ compact = false }: ThemeToggleProps) {
   function handleToggle() {
     const next: ThemeMode = theme === "dark" ? "light" : "dark";
     setTheme(next);
+    document.documentElement.setAttribute("data-cards-theme", next);
     document.documentElement.setAttribute("data-theme", next);
     document.cookie = serializeThemeCookie(next);
     try {
@@ -59,7 +62,7 @@ export function ThemeToggle({ compact = false }: ThemeToggleProps) {
       aria-label={ariaLabel}
       title={ariaLabel}
       className={`inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface font-mono text-[11px] text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-signal ${
-        compact ? "h-8 w-8 p-0" : "px-2.5 py-1.5"
+        compact ? "min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 md:w-8 p-0" : "min-h-[44px] px-3 py-2 md:min-h-0 md:px-2.5 md:py-1.5"
       }`}
     >
       {isDark ? (

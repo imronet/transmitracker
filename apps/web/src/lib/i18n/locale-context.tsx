@@ -36,6 +36,7 @@ export function LocaleProvider({ initialLocale, children }: LocaleProviderProps)
       setLocaleState(safe);
       if (typeof document !== "undefined") {
         document.documentElement.lang = safe;
+        document.documentElement.setAttribute("data-cards-locale", safe);
         document.cookie = serializeLocaleCookie(safe);
       }
       router.refresh();

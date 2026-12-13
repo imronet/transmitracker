@@ -92,7 +92,7 @@ export default async function RequestAccessPage() {
         <ThemeToggle />
       </div>
 
-      <div className={`w-full max-w-md rounded-xl border ${badgeTone.border} bg-surface p-6 sm:p-8`}>
+      <div className={`cards-card w-full max-w-md border ${badgeTone.border} p-6 sm:p-8`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <span

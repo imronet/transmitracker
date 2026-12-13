@@ -216,7 +216,7 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
               </a>
             </div>
             <p className="text-[9px] uppercase tracking-[0.14em] text-faint">
-              Mythic Signal 02
+              C.A.R.D.S. / Mythic Signal 02
             </p>
           </div>
         </div>
@@ -250,7 +250,7 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
             <form action="/auth/signout" method="post">
               <button
                 type="submit"
-                className="rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
+                className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-muted transition hover:border-line-strong hover:bg-elevated hover:text-ink-strong"
               >
                 {t("shell.signOut")}
               </button>
@@ -295,7 +295,7 @@ export function AppShell({ userEmail, isOwner = false, children }: AppShellProps
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] transition ${
+                className={`flex min-h-[52px] flex-col items-center justify-center gap-1 py-2 text-[11px] transition ${
                   active ? "text-ink-strong" : "text-faint hover:text-muted"
                 }`}
               >

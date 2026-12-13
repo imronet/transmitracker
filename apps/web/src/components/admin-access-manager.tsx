@@ -150,7 +150,7 @@ export function AdminAccessManager({ requests, users }: AdminAccessManagerProps)
       ) : null}
 
       {/* Access Requests Card */}
-      <div className="rounded-xl border border-line bg-surface p-5">
+      <div className="cards-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
             {t("admin.requestsTitle")}
@@ -259,7 +259,7 @@ export function AdminAccessManager({ requests, users }: AdminAccessManagerProps)
       </div>
 
       {/* Authorized Beta Users Table */}
-      <div className="rounded-xl border border-line bg-surface p-5">
+      <div className="cards-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
             {t("admin.usersTitle")}

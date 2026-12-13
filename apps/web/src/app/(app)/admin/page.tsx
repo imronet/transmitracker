@@ -290,7 +290,7 @@ export default async function AdminPage() {
         </div>
 
         {/* Worker Health (all 5 workers) */}
-        <div className="rounded-xl border border-line bg-surface p-5">
+        <div className="cards-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
@@ -346,7 +346,7 @@ export default async function AdminPage() {
         </div>
 
         {/* Active GTFS Snapshot */}
-        <div className="rounded-xl border border-line bg-surface p-5">
+        <div className="cards-card p-5">
           <div className="flex items-center justify-between gap-3">
             <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
               {t("overview.gtfsTitle")}
@@ -426,7 +426,7 @@ export default async function AdminPage() {
         </div>
 
         {/* Raw Plans Today Inspection Table */}
-        <div className="rounded-xl border border-line bg-surface p-5">
+        <div className="cards-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
               {t("admin.rawPlansTitle")}
@@ -473,7 +473,7 @@ export default async function AdminPage() {
         </div>
 
         {/* Raw GTFS-RT Telemetry Inspection Table */}
-        <div className="rounded-xl border border-line bg-surface p-5">
+        <div className="cards-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold tracking-tight text-ink-strong">
               {t("admin.gtfsrtTitle")}

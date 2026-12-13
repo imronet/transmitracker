@@ -111,7 +111,7 @@ export function InfoTooltip({ label, content, className = "" }: InfoTooltipProps
             setPinned(false);
           }
         }}
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface font-mono text-[10px] font-semibold leading-none text-muted transition hover:border-emerald-border hover:bg-elevated hover:text-ink-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-signal"
+        className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface font-mono text-[10px] font-semibold leading-none text-muted transition after:absolute after:-inset-3 after:content-[''] hover:border-emerald-border hover:bg-elevated hover:text-ink-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-signal md:after:-inset-1"
       >
         ?
       </button>

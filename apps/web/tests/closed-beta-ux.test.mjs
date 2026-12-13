@@ -126,8 +126,8 @@ test("formatHumanInactiveReason maps internal codes to friendly ES and EN messag
   assert.equal(syncingEs.includes("route_leg_profiles"), false);
 });
 
-test("SemVer is graduated to 0.6.0-beta.1 with BETA release stage", () => {
-  assert.equal(WEB_VERSION, "0.6.0-beta.1");
+test("SemVer is synchronized at 0.6.0-beta.2 with BETA release stage", () => {
+  assert.equal(WEB_VERSION, "0.6.0-beta.2");
   assert.equal(RELEASE_STAGE, "beta");
   assert.equal(RELEASE_STAGE_LABEL, "BETA");
 });
