@@ -1,7 +1,7 @@
 import { access, constants as fsConstants, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { toBogotaDateParts } from "@transmitracker/core";
+import { toBogotaDateParts, type DayGroup } from "@transmitracker/core";
 import {
   createDbClient,
   getActiveGtfsSnapshot,
@@ -11,6 +11,7 @@ import {
   upsertRouteLegProfiles,
   upsertWorkerHeartbeat,
   type DbSql,
+  type RouteLegProfileUpsertInput,
   type TransitLegTarget
 } from "@transmitracker/db";
 import { createLogger, type WorkerLogger } from "../logger.js";
@@ -248,6 +249,28 @@ function mergeTransitLegTargets(
     }
   }
   return Array.from(merged.values());
+}
+
+// Decide before batching. A single operating hour replaces the entire day,
+// while 24 inactive markers and a completely absent leg both mean no samples.
+export function findMissingServiceDays(
+  targets: readonly TransitLegTarget[],
+  profiles: readonly RouteLegProfileUpsertInput[]
+) {
+  const operating = new Map<string, Set<DayGroup>>();
+  for (const profile of profiles) {
+    if (!profile.operates) continue;
+    const key = buildTransitLegTargetKey(profile);
+    const days = operating.get(key) ?? new Set<DayGroup>();
+    days.add(profile.dayGroup);
+    operating.set(key, days);
+  }
+
+  const groups: DayGroup[] = ["weekday", "saturday", "sunday_holiday"];
+  return targets.flatMap((target) => {
+    const days = operating.get(buildTransitLegTargetKey(target));
+    return groups.filter((group) => !days?.has(group)).map((dayGroup) => ({ ...target, dayGroup }));
+  });
 }
 
 async function ensureValidCachedZip(options: {
@@ -625,6 +648,8 @@ export async function runGtfsSync(options: RunGtfsSyncOptions): Promise<GtfsSync
       stops: parsed.stops,
       routePatterns: parsed.routePatterns,
       legProfiles: parsed.legProfiles,
+      missingServiceDays: findMissingServiceDays(mergedTargets, parsed.legProfiles),
+      missingWeekdayTrips: parsed.stats.tripsByDayGroup.weekday === 0,
       batchSize: options.batchSize
     });
 
@@ -632,6 +657,19 @@ export async function runGtfsSync(options: RunGtfsSyncOptions): Promise<GtfsSync
     options.attemptedLegTracker?.markAttempted(syncResult.snapshot.id, mergedTargets);
 
     const durationMs = Date.now() - startedAt;
+    const coverage = {
+      trips_by_day_group: parsed.stats.tripsByDayGroup,
+      routes_refreshed: syncResult.routesUpserted,
+      routes_carried_forward: syncResult.routesCarriedForward,
+      patterns_refreshed: syncResult.routePatternsUpserted,
+      patterns_carried_forward: syncResult.routePatternsCarriedForward,
+      operating_hours_refreshed: syncResult.operatingHoursRefreshed,
+      operating_hours_carried_forward: syncResult.operatingHoursCarriedForward
+    };
+    options.logger?.info("gtfs-sync", "GTFS service coverage", {
+      snapshot_id: syncResult.snapshot.id,
+      ...coverage
+    });
 
     await upsertWorkerHeartbeat(options.sql, {
       workerName,
@@ -646,6 +684,7 @@ export async function runGtfsSync(options: RunGtfsSyncOptions): Promise<GtfsSync
         skipped_catalog_sync: false,
         backfilled_missing_targets: 0,
         targets_count: mergedTargets.length,
+        ...coverage,
         routes_upserted: syncResult.routesUpserted,
         stops_upserted: syncResult.stopsUpserted,
         route_patterns_upserted: syncResult.routePatternsUpserted,

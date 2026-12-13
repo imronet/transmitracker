@@ -51,6 +51,7 @@ export interface ParseGtfsStats {
   routesParsed: number;
   stopsParsed: number;
   tripsScanned: number;
+  tripsByDayGroup: Record<DayGroup, number>;
   representativeTripsSelected: number;
   targetTripsIndexed: number;
   stopTimesScanned: number;
@@ -1221,6 +1222,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     const tripShapeIdx: number[] = [];
     const tripHeadsignIdx: number[] = [];
 
+    const tripsByDayGroup = { weekday: 0, saturday: 0, sunday_holiday: 0 };
     const targetTripsMap = new Map<string, TargetTripMeta>();
     let tripsScanned = 0;
 
@@ -1239,6 +1241,10 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
       const dayGroupSet = serviceDayGroups.get(serviceId);
 
       if (routesById.has(routeId) && !tripIndexById.has(tripId)) {
+        // A holiday feed can still declare every service in calendar.txt.
+        if (dayGroupSet) {
+          for (const group of dayGroupSet) tripsByDayGroup[group] += 1;
+        }
         const routeDirKey = `${routeId}|${String(directionId)}`;
         let rdIdx = routeDirIndexByKey.get(routeDirKey);
         if (rdIdx === undefined) {
@@ -1302,7 +1308,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
     // =========================================================================
     const recordCompletedTripPattern = (
       tripIdx: number,
-      rawStops: readonly { seq: number; stopId: string }[]
+      rawStops: { seq: number; stopId: string }[]
     ): void => {
       if (rawStops.length === 0) {
         return;
@@ -1317,10 +1323,19 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
         return;
       }
 
+      // Both passes discard this trip's buffer after this call. Compact it in
+      // place to avoid looking up each stop twice and allocating a filtered copy.
+      if (rawStops.length < state.maxDistinctStopCount) return;
       const distinctValidStops = new Set<string>();
+      let validCount = 0;
+      let lastSeq = -Infinity;
+      let ordered = true;
       for (const item of rawStops) {
         if (stopsById.has(item.stopId)) {
           distinctValidStops.add(item.stopId);
+          if (item.seq < lastSeq) ordered = false;
+          lastSeq = item.seq;
+          rawStops[validCount++] = item;
         }
       }
 
@@ -1329,10 +1344,10 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
         return;
       }
 
-      const validStops = rawStops.filter((item) => stopsById.has(item.stopId));
-      validStops.sort((a, b) => a.seq - b.seq);
+      rawStops.length = validCount;
+      if (!ordered) rawStops.sort((a, b) => a.seq - b.seq);
 
-      const stopIds = validStops.map((item) => item.stopId);
+      const stopIds = rawStops.map((item) => item.stopId);
       const signature = stopIds.join("\u001f");
       const tripId = tripIds[tripIdx] ?? "";
       const sIdx = tripShapeIdx[tripIdx] ?? -1;
@@ -1737,6 +1752,7 @@ export async function parseGtfsZip(options: ParseGtfsZipOptions): Promise<Parsed
         routesParsed: routes.length,
         stopsParsed: stops.length,
         tripsScanned,
+        tripsByDayGroup,
         representativeTripsSelected: routePatterns.length,
         targetTripsIndexed: targetTripsMap.size,
         stopTimesScanned,
