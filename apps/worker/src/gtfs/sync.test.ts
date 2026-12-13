@@ -6,8 +6,11 @@ import path from "node:path";
 import type { PGlite } from "@electric-sql/pglite";
 import {
   getMissingTransitLegTargets,
+  getWorkerHeartbeat,
   type DbSql
 } from "@transmitracker/db";
+import { runEvaluatorTick } from "../evaluator.js";
+import { createLogger } from "../logger.js";
 import { createWorkerTestDb, DEFAULT_TEST_OWNER_ID } from "../testDbHelper.js";
 import { DEFAULT_MANIFEST_URL, validateZipFile } from "./downloader.js";
 import {
@@ -16,6 +19,7 @@ import {
   SnapshotAttemptedLegTracker,
   backfillMissingLegProfiles,
   createAsyncMutex,
+  findMissingServiceDays,
   resolveGtfsCacheDir,
   resolveGtfsZipPath,
   runGtfsSync
@@ -73,6 +77,180 @@ function buildSyntheticFeedZip(extraHeadsignSuffix: string): Buffer {
     }
   ]);
 }
+
+// The calendar is deliberately identical across feeds. Only actual trips
+// reveal that weekday service disappeared on one or both routes.
+function serviceFeed(stage: "full" | "holiday" | "reduced" | "restored"): Buffer {
+  const routes = ["route_id,route_short_name,route_type", "A,B11,3"];
+  const trips = ["route_id,service_id,trip_id,trip_headsign,direction_id"];
+  const times = ["trip_id,arrival_time,departure_time,stop_id,stop_sequence"];
+  const frequencies = ["trip_id,start_time,end_time,headway_secs"];
+  function trip(route: string, service: number, minutes: number, via = false) {
+    const id = `${route}-${service}`;
+    trips.push(`${route},${service},${id},${stage},0`);
+    times.push(`${id},07:00:00,07:00:00,S1,1`);
+    if (via) times.push(`${id},07:05:00,07:05:00,M,2`);
+    times.push(`${id},07:${minutes}:00,07:${minutes}:00,S2,3`);
+    const end = service === 1 && stage === "full" ? "09:00:00" : "08:00:00";
+    frequencies.push(`${id},07:00:00,${end},600`);
+  }
+  if (stage !== "holiday") {
+    routes.push("W,C25,3");
+    trip("W", 1, stage === "restored" ? 12 : 15);
+  }
+  if (stage === "full" || stage === "restored") {
+    trip("A", 1, stage === "full" ? 20 : 14, stage === "full");
+    trip("A", 2, 18);
+  }
+  trip("A", 3, stage === "full" ? 25 : 16);
+
+  return buildTestZipBuffer([
+    { name: "routes.txt", content: routes.join("\n") },
+    { name: "stops.txt", content: [
+      "stop_id,stop_name,stop_lat,stop_lon",
+      "S1,Origin,4.60,-74.10", "M,Middle,4.61,-74.11", "S2,End,4.62,-74.12"
+    ].join("\n") },
+    { name: "calendar.txt", content: [
+      "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date",
+      "1,1,1,1,1,1,0,0,20260101,20261231",
+      "2,0,0,0,0,0,1,0,20260101,20261231",
+      "3,0,0,0,0,0,0,1,20260101,20261231"
+    ].join("\n") },
+    { name: "trips.txt", content: trips.join("\n") },
+    { name: "frequencies.txt", content: frequencies.join("\n") },
+    { name: "stop_times.txt", content: times.join("\n") }
+  ]);
+}
+
+describe("BUG-003 service-day coverage", () => {
+  const a = { routeId: "A", originStopId: "S1", destStopId: "S2" };
+  const w = { ...a, routeId: "W" };
+
+  it("treats zero observations and 24 inactive hours alike, but one operating hour refreshes only that leg and day", () => {
+    const inactive = Array.from({ length: 24 }, (_, hourBucket) => ({
+      ...a, dayGroup: "weekday" as const, hourBucket, operates: false,
+      schedHeadwayMin: null, schedRuntimeMin: null, firstDepSec: null, lastDepSec: null
+    }));
+    const missing = findMissingServiceDays([a], []);
+    assert.equal(missing.length, 3);
+    assert.deepEqual(findMissingServiceDays([a], inactive), missing);
+    const other = { ...a, destStopId: "M" };
+    const operating = { ...inactive[23]!, operates: true, schedRuntimeMin: 12 };
+    assert.deepEqual(findMissingServiceDays([a, other], [...inactive.slice(0, 23), operating]), [
+      { ...a, dayGroup: "saturday" }, { ...a, dayGroup: "sunday_holiday" },
+      { ...other, dayGroup: "weekday" }, { ...other, dayGroup: "saturday" },
+      { ...other, dayGroup: "sunday_holiday" }
+    ]);
+  });
+
+  it("preserves Monday plans through partial feeds and replaces obsolete hours on recovery", async (t) => {
+    const { db, sql } = await createWorkerTestDb();
+    t.after(() => db.close());
+    const dir = await mkdtemp(path.join(os.tmpdir(), "transmitracker-coverage-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const zipPath = path.join(dir, "GTFS.zip");
+    const log: string[] = [];
+    const sync = (stage: Parameters<typeof serviceFeed>[0], date: string) => runGtfsSync({
+      sql, zipPath, batchSize: 5,
+      extraTargets: stage === "full" ? [a, w] : [],
+      now: () => new Date(`${date}T13:00:00Z`),
+      logger: createLogger({ write: (line) => log.push(line) }),
+      downloadOptions: {
+        fetchFn: async (input) => String(input) === DEFAULT_MANIFEST_URL
+          ? Response.json({ static_url: "https://example.test/GTFS.zip", version_date: date })
+          : new Response(new Uint8Array(serviceFeed(stage)))
+      }
+    });
+    const plans = async () => {
+      const result = await runEvaluatorTick({ sql }, new Date("2026-12-14T10:00:00Z"));
+      assert.equal(result.plansUpsertedCount, 2);
+      return (await db.query<{ mode: string; seconds: number }>(`
+        SELECT c.schedule_mode AS mode,
+               coalesce(p.breakdown_json->>'recommendedLeaveSec',
+                        p.breakdown_json->>'expectedArrivalSec')::int AS seconds
+        FROM public.commute_plans_today p JOIN public.commutes c ON c.id = p.commute_id
+        WHERE p.service_date = '2026-12-14' AND p.mode <> 'inactive_service'
+        ORDER BY c.schedule_mode
+      `)).rows;
+    };
+    const profiles = async (snapshotId: string) => (await db.query<{
+      route_id: string; day_group: string; hour_bucket: number; minutes: number
+    }>(`
+      SELECT route_id, day_group, hour_bucket, sched_runtime_min::int AS minutes
+      FROM public.route_leg_profiles WHERE snapshot_id = $1 AND operates
+      ORDER BY route_id, day_group, hour_bucket
+    `, [snapshotId])).rows;
+    const patterns = async () => (await db.query(`
+      SELECT route_id, stop_ids, headsign FROM public.tracked_route_patterns ORDER BY route_id
+    `)).rows;
+
+    const full = await sync("full", "2026-12-11");
+    await db.query(`
+      WITH commutes AS (
+        INSERT INTO public.commutes (user_id, name, schedule_mode, target_arrival_sec,
+                                     target_departure_sec, active_days_mask)
+        VALUES ($1, 'A', 'backward', 28200, NULL, 62), ($1, 'W', 'forward', 28800, 25800, 62)
+        RETURNING id, name, user_id
+      )
+      INSERT INTO public.commute_legs (user_id, commute_id, seq, leg_type, route_id,
+                                      origin_stop_id, dest_stop_id, default_minutes)
+      SELECT user_id, id, 1, 'transit', name, 'S1', 'S2', 20 FROM commutes
+    `, [DEFAULT_TEST_OWNER_ID]);
+    await db.exec(`
+      INSERT INTO public.leg_calibration_state (leg_id, user_id, day_group, hour_bucket, n_valid)
+      SELECT id, user_id, 'weekday', 7, 3 FROM public.commute_legs;
+      INSERT INTO public.leg_observations (leg_id, user_id, day_group, hour_bucket,
+                                         raw_minutes, sched_minutes, status)
+      SELECT id, user_id, 'weekday', 7, 20, 20, 'accepted' FROM public.commute_legs;
+    `);
+    const history = async () => (await db.query(`
+      SELECT l.id, s.n_valid, o.id AS observation FROM public.commute_legs l
+      JOIN public.leg_calibration_state s ON s.leg_id = l.id
+      JOIN public.leg_observations o ON o.leg_id = l.id ORDER BY l.id
+    `)).rows;
+    const originalHistory = await history();
+    const originalPlans = await plans();
+    assert.deepEqual(originalPlans.map((p) => p.mode), ["backward", "forward"]);
+    assert.ok(originalPlans.every((p) => p.seconds > 0));
+    const originalPatterns = await patterns();
+    const original = await profiles(full.snapshotId);
+    assert.equal(original.length, 6);
+
+    const holiday = await sync("holiday", "2026-12-12");
+    assert.deepEqual(holiday.parseStats?.tripsByDayGroup, { weekday: 0, saturday: 0, sunday_holiday: 1 });
+    assert.deepEqual(await profiles(holiday.snapshotId), original.map((row) =>
+      row.day_group === "sunday_holiday" ? { ...row, minutes: 16 } : row
+    ));
+    assert.deepEqual(await patterns(), originalPatterns);
+    assert.deepEqual(await plans(), originalPlans);
+    assert.deepEqual(await getMissingTransitLegTargets(sql, holiday.snapshotId), []);
+    assert.equal((await backfillMissingLegProfiles({ sql, zipPath })).status, "no_missing_targets");
+    const meta = (await getWorkerHeartbeat(sql, GTFS_SYNC_WORKER_NAME))!.meta_json;
+    assert.equal(meta.routes_carried_forward, 1);
+    assert.equal(meta.patterns_carried_forward, 2);
+    assert.deepEqual(meta.operating_hours_carried_forward, { weekday: 4, saturday: 1, sunday_holiday: 0 });
+    assert.deepEqual(meta.operating_hours_refreshed, { weekday: 0, saturday: 0, sunday_holiday: 1 });
+    assert.equal(log.filter((line) => line.includes("operating_hours_carried_forward")).length, 2);
+
+    // Other routes operating on weekdays do not invalidate A's carry-forward.
+    const reduced = await sync("reduced", "2026-12-13");
+    assert.equal(reduced.parseStats?.tripsByDayGroup.weekday, 1);
+    assert.deepEqual((await patterns())[0], originalPatterns[0]);
+    assert.deepEqual(await plans(), originalPlans);
+
+    const restored = await sync("restored", "2026-12-14");
+    assert.deepEqual((await profiles(restored.snapshotId)).filter((r) => r.day_group === "weekday"), [
+      { route_id: "A", day_group: "weekday", hour_bucket: 7, minutes: 14 },
+      { route_id: "W", day_group: "weekday", hour_bucket: 7, minutes: 12 }
+    ]);
+    assert.deepEqual((await patterns())[0], { route_id: "A", stop_ids: ["S1", "S2"], headsign: "restored" });
+    assert.deepEqual((await db.query(`
+      SELECT 1 FROM public.route_leg_profiles WHERE day_group = 'weekday' AND hour_bucket <> 7
+    `)).rows, []);
+    assert.notDeepEqual(await plans(), originalPlans);
+    assert.deepEqual(await history(), originalHistory);
+  });
+});
 
 describe("GTFS end-to-end streaming sync orchestrator on PGlite (US-006)", () => {
   let db: PGlite;

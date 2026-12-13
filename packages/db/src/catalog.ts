@@ -45,11 +45,11 @@ export interface TrackedRoutePatternUpsertInput {
   stopIds: string[];
 }
 
-export interface RouteLegProfileUpsertInput {
-  routeId: string;
-  originStopId: string;
-  destStopId: string;
+interface LegServiceDay extends TransitLegTarget {
   dayGroup: DayGroup;
+}
+
+export interface RouteLegProfileUpsertInput extends LegServiceDay {
   hourBucket: number;
   schedHeadwayMin: number | null;
   schedRuntimeMin: number | null;
@@ -64,6 +64,8 @@ export interface GtfsCatalogSyncPayload {
   stops: TrackedStopUpsertInput[];
   routePatterns: TrackedRoutePatternUpsertInput[];
   legProfiles: RouteLegProfileUpsertInput[];
+  missingServiceDays?: readonly LegServiceDay[];
+  missingWeekdayTrips?: boolean;
   batchSize?: number | undefined;
 }
 
@@ -73,6 +75,10 @@ export interface GtfsCatalogSyncResult {
   stopsUpserted: number;
   routePatternsUpserted: number;
   legProfilesUpserted: number;
+  routesCarriedForward: number;
+  routePatternsCarriedForward: number;
+  operatingHoursRefreshed: Record<DayGroup, number>;
+  operatingHoursCarriedForward: Record<DayGroup, number>;
 }
 
 export interface UpsertRouteLegProfilesInput {
@@ -221,6 +227,49 @@ export async function getMissingTransitLegTargets(
   }));
 }
 
+// The profile primary key excludes snapshot_id. Reassign the previous active
+// operating hours in place, preserving their values and original updated_at.
+async function carryForwardServiceDays(
+  tx: DbSql,
+  previousId: string | undefined,
+  snapshotId: string,
+  missing: readonly LegServiceDay[],
+  batchSize: number
+) {
+  const days = new Set<string>();
+  const weekdayRoutes = new Set<string>();
+  const hours = { weekday: 0, saturday: 0, sunday_holiday: 0 };
+  if (!previousId) return { days, weekdayRoutes, hours };
+  for (const chunk of chunkArray(missing, batchSize)) {
+    const json = toJsonbText(chunk);
+    const rows = await tx<(LegServiceDay & { hours: number })[]>`
+      WITH carried AS (
+        UPDATE public.route_leg_profiles AS p
+        SET snapshot_id = ${snapshotId}::uuid
+        FROM jsonb_to_recordset((${json}::text)::jsonb) AS d(
+          "routeId" text, "originStopId" text, "destStopId" text, "dayGroup" text
+        )
+        WHERE p.snapshot_id = ${previousId}::uuid AND p.operates
+          AND p.route_id = d."routeId" AND p.origin_stop_id = d."originStopId"
+          AND p.dest_stop_id = d."destStopId" AND p.day_group = d."dayGroup"
+        RETURNING d.*
+      )
+      SELECT carried.*, count(*)::int AS hours FROM carried
+      GROUP BY "routeId", "originStopId", "destStopId", "dayGroup"
+    `;
+    for (const row of rows) {
+      days.add(serviceDayKey(row));
+      if (row.dayGroup === "weekday") weekdayRoutes.add(row.routeId);
+      hours[row.dayGroup] += row.hours;
+    }
+  }
+  return { days, weekdayRoutes, hours };
+}
+
+function serviceDayKey(p: LegServiceDay): string {
+  return JSON.stringify([p.routeId, p.originStopId, p.destStopId, p.dayGroup]);
+}
+
 async function upsertRouteLegProfileChunks(
   tx: DbSql,
   snapshotId: string,
@@ -293,6 +342,24 @@ async function upsertRouteLegProfileChunks(
         updated_at = now()
     `;
   }
+
+  // Evaluator and web lookups read across snapshots. Remove superseded hours
+  // only for refreshed leg-days, after all chunks have been applied.
+  const refreshedDays = dedupeByKey(uniqueProfiles, serviceDayKey);
+  for (const chunk of chunkArray(refreshedDays, batchSize)) {
+    const json = toJsonbText(chunk.map(({ routeId, originStopId, destStopId, dayGroup }) => ({
+      routeId, originStopId, destStopId, dayGroup
+    })));
+    await tx`
+      DELETE FROM public.route_leg_profiles AS p
+      USING jsonb_to_recordset((${json}::text)::jsonb) AS t(
+        "routeId" text, "originStopId" text, "destStopId" text, "dayGroup" text
+      )
+      WHERE p.route_id = t."routeId" AND p.origin_stop_id = t."originStopId"
+        AND p.dest_stop_id = t."destStopId" AND p.day_group = t."dayGroup"
+        AND p.snapshot_id IS DISTINCT FROM ${snapshotId}::uuid
+    `;
+  }
 }
 
 /**
@@ -352,10 +419,11 @@ export async function upsertGtfsCatalogSync(
   );
 
   return runInTransaction(sql, async (tx) => {
-    await tx`
+    const previous = await tx<{ id: string }[]>`
       UPDATE public.gtfs_snapshots
       SET is_active = false
       WHERE is_active = true
+      RETURNING id
     `;
 
     const snapshotRows = await tx<GtfsSnapshotRow[]>`
@@ -481,6 +549,15 @@ export async function upsertGtfsCatalogSync(
       `;
     }
 
+    const carried = await carryForwardServiceDays(
+      tx,
+      previous[0]?.id,
+      snapshot.id,
+      payload.missingServiceDays ?? [],
+      batchSize
+    );
+    const protectedRoutes = toJsonbText([...carried.weekdayRoutes]);
+    let routePatternsUpserted = 0;
     for (const chunk of chunkArray(uniquePatterns, batchSize)) {
       const jsonRows = toJsonbText(
         chunk.map((p) => ({
@@ -491,8 +568,10 @@ export async function upsertGtfsCatalogSync(
         }))
       );
 
-      await tx`
-        INSERT INTO public.tracked_route_patterns (
+      // BUG-002 selects one canonical corridor per direction. A weekend
+      // short turn must not displace stops served by the missing weekdays.
+      const written = await tx`
+        INSERT INTO public.tracked_route_patterns AS existing (
           route_id,
           direction_id,
           headsign,
@@ -515,17 +594,38 @@ export async function upsertGtfsCatalogSync(
           headsign = EXCLUDED.headsign,
           stop_ids = EXCLUDED.stop_ids,
           updated_at = now()
+        WHERE (NOT ${payload.missingWeekdayTrips ?? false}::boolean
+               AND NOT ((${protectedRoutes}::text)::jsonb ? existing.route_id))
+           OR EXCLUDED.stop_ids = existing.stop_ids
+           OR (EXCLUDED.stop_ids @> existing.stop_ids AND NOT existing.stop_ids @> EXCLUDED.stop_ids)
+        RETURNING 1
       `;
+      routePatternsUpserted += written.length;
     }
 
-    await upsertRouteLegProfileChunks(tx, snapshot.id, uniqueProfiles, batchSize);
+    const operatingHoursRefreshed = { weekday: 0, saturday: 0, sunday_holiday: 0 };
+    const refreshed = uniqueProfiles.filter((p) => {
+      if (p.operates) operatingHoursRefreshed[p.dayGroup] += 1;
+      return p.operates || !carried.days.has(serviceDayKey(p));
+    });
+    await upsertRouteLegProfileChunks(tx, snapshot.id, refreshed, batchSize);
+
+    // Routes and patterns absent from this feed remain in the global catalog.
+    const [totals] = await tx<{ routes: number; patterns: number }[]>`
+      SELECT (SELECT count(*)::int FROM public.tracked_routes) AS routes,
+             (SELECT count(*)::int FROM public.tracked_route_patterns) AS patterns
+    `;
 
     return {
       snapshot,
       routesUpserted: uniqueRoutes.length,
       stopsUpserted: uniqueStops.length,
-      routePatternsUpserted: uniquePatterns.length,
-      legProfilesUpserted: uniqueProfiles.length
+      routePatternsUpserted,
+      legProfilesUpserted: refreshed.length,
+      routesCarriedForward: totals!.routes - uniqueRoutes.length,
+      routePatternsCarriedForward: totals!.patterns - routePatternsUpserted,
+      operatingHoursRefreshed,
+      operatingHoursCarriedForward: carried.hours
     };
   });
 }
